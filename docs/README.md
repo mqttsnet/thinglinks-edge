@@ -10,6 +10,7 @@
 | [部署说明](architecture/deployment.md) | 在线启动、不同现场的部署方式、数据与交付边界 |
 | [协议组件与采集控制](guides/protocol-components.md) | 组件准备、设备点位配置、物模型映射与控制限制 |
 | [现场设备状态](guides/field-device-presence.md) | 多采集来源、在线判断、流程失联与云端状态同步 |
+| [云平台统一租户](guides/cloud-tenant.md) | 固定租户归属、连接一致性校验、升级隔离及联动取值约定 |
 | [系统设置](guides/system-settings.md) | 会话与两步验证、设置保存保护、数据空间策略及运维事件云端联动 |
 | [审计日志](guides/audit-log.md) | 管理操作追溯、字段差异、导出、权限与保留边界 |
 | [设备 HTTP 接入](guides/device-http-ingress.md) | 固定流程入口、设备签名、重放防护与转发边界 |
