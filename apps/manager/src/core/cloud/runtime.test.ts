@@ -32,6 +32,7 @@ class FakeClient extends EventEmitter {
 }
 
 const config = (over: Partial<CloudConfig> = {}): CloudConfig => ({
+  tenantId: '1',
   enabled: true,
   brokerUrl: 'mqtt://127.0.0.1:1883',
   clientId: '2130020836696064@1',
@@ -238,4 +239,37 @@ test('only complete matching models enter a bounded cache which resets with clou
  await fetch();const cached=runtime.getCachedModel('product','version');assert.equal(cached?.services?.[0]?.serviceCode,'env');
  cached!.services=[];assert.equal(runtime.getCachedModel('product','version')?.services?.length,1);
  await runtime.apply(config({enabled:false}));assert.equal(runtime.getCachedModel('product','version'),undefined);await runtime.close();
+});
+
+
+test('tenant mismatch is rejected before disconnecting the valid MQTT session', async () => {
+  const { runtime, last, clients } = harness();
+  await runtime.apply(config()); last().goOnline();
+  const original = last(), revision = runtime.connectionRevision;
+  await assert.rejects(runtime.apply(config({ tenantId: '2' })), /租户后缀/);
+  assert.equal(original.ended, false);
+  assert.equal(clients.length, 1);
+  assert.equal(runtime.connectionRevision, revision);
+  assert.equal(runtime.status().tenantId, '1');
+  await runtime.close();
+});
+
+test('runtime also preserves the fixed tenant across clearing the connection', async () => {
+  const { runtime, clients } = harness();
+  await runtime.apply(config({ enabled: false }));
+  await runtime.apply(undefined);
+  await assert.rejects(runtime.apply(config({ tenantId: '2', clientId: 'registered@2', enabled: false })), /固定绑定/);
+  assert.equal(runtime.status().tenantId, '1');
+  assert.equal(runtime.state, 'unconfigured');
+  assert.equal(clients.length, 0);
+  await runtime.apply(config({ enabled: false, clientId: 'replacement@1' }));
+  assert.equal(runtime.state, 'disabled');
+  await runtime.close();
+});
+
+test('unidentified tenant never starts a MQTT connection', async () => {
+  const { runtime, clients } = harness();
+  await assert.rejects(runtime.apply({ ...config(), tenantId: undefined } as unknown as CloudConfig), /租户 ID/);
+  assert.equal(clients.length, 0);
+  assert.equal(runtime.state, 'unconfigured');
 });

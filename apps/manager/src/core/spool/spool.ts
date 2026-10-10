@@ -107,6 +107,8 @@ export class Spool {
 
   get maxBytes(): number { return this.#maxBytes; }
   get policy(): FullPolicy { return this.#policy; }
+  /** Recovered durable queue count, available before any filesystem capacity scan. */
+  get pendingCount(): number { return this.#stats.pending; }
 
   /** Available even when capacity scanning fails; no filesystem IO or state changes. */
   get writeHealth(): SpoolMetrics['writeHealth'] {

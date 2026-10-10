@@ -2989,6 +2989,7 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
     const configured = await this.api('/api/cloud', {
       method: 'PUT', timeoutMs: 20_000,
       body: {
+        tenantId: '1',
         enabled: true, brokerUrl: `mqtt://${name}:1883`,
         clientId: '2130020836696064@1', deviceIdentification: `task11-${this.instancePrefix}`,
         username: '', password: '', cipherFlag: 0, signKey: 'task11-sign-key',

@@ -386,6 +386,7 @@ async function main() {
   check('管理员登录并完成首次改密', sess.ok, `HTTP ${sess.status}`);
 
   const base = {
+    tenantId: '1',
     enabled: true, clientId: CLIENT_ID, deviceIdentification: DEVICE,
     username: MQTT_USER, password: MQTT_PASS, cipherFlag: 0, signKey: SIGN_KEY,
   };

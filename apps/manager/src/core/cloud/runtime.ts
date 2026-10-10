@@ -21,12 +21,14 @@ import type { ProtocolMid } from './mid.ts';
 import { isTlsScheme, type TlsMode } from './tls.ts';
 import type { ModelQueryRequest, ProductModel } from './model-client.ts';
 import type { CloudConfig } from './config-repo.ts';
+import { assertClientTenant, PlatformTenantError, validateTenantId } from './platform-tenant.ts';
 import type { SubDeviceStatus } from './topo.ts';
 
 /** 对外的连接状态。比 GatewayState 多两档，用来区分「没配」和「配了但关着」 */
 export type CloudState = GatewayState | 'unconfigured' | 'disabled';
 
 export interface CloudStatus {
+  tenantId: string | null;
   state: CloudState;
   /** 配置存在且启用 —— ingest 据此判断该说「未配置」还是「发送失败」 */
   configured: boolean;
@@ -63,6 +65,7 @@ export interface CloudRuntimeOptions {
 }
 
 export class CloudRuntime {
+  #tenantId: string | null = null;
   #connectionRevision = 0;
   #gateway: CloudGateway | undefined;
   #models = new Map<string, ProductModel>();
@@ -102,6 +105,14 @@ export class CloudRuntime {
    * 不 await 连接结果 —— 见文件头第 1 点。返回的 promise 只表示「拆旧建新做完了」。
    */
   async apply(config: CloudConfig | undefined): Promise<void> {
+    if (config) {
+      const tenantId = validateTenantId(config.tenantId);
+      assertClientTenant(config.clientId, tenantId);
+      if (this.#tenantId !== null && this.#tenantId !== tenantId) {
+        throw new PlatformTenantError('locked', '此 Edge 已固定绑定一个租户，不能切换租户');
+      }
+      this.#tenantId = tenantId;
+    }
     this.#connectionRevision += 1;
     this.#models.clear();
     await this.#teardown();
@@ -231,7 +242,7 @@ export class CloudRuntime {
     if (this.#gateway !== gateway) throw new Error('云连接在模型查询期间发生变化，请重新查询');
     if (request.productIdentification && request.versionNo && !request.serviceCodes?.length && !request.serviceOffset
         && Buffer.byteLength(JSON.stringify(response.model)) <= 2 * 1024 * 1024) {
-      const key = JSON.stringify([request.productIdentification, request.versionNo]);
+      const key = JSON.stringify([this.#tenantId, request.productIdentification, request.versionNo]);
       this.#models.delete(key);
       this.#models.set(key, structuredClone(response.model));
       if (this.#models.size > 16) this.#models.delete(this.#models.keys().next().value!);
@@ -262,13 +273,14 @@ export class CloudRuntime {
   }
 
   getCachedModel(productIdentification: string, versionNo: string): ProductModel | undefined {
-    const model = this.#models.get(JSON.stringify([productIdentification, versionNo]));
+    const model = this.#models.get(JSON.stringify([this.#tenantId, productIdentification, versionNo]));
     return model ? structuredClone(model) : undefined;
   }
 
   status(): CloudStatus {
     const c = this.#config;
     return {
+      tenantId: this.#tenantId,
       state: this.state,
       configured: this.configured,
       brokerUrl: c?.brokerUrl ?? '',

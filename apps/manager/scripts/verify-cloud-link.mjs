@@ -386,6 +386,7 @@ async function main() {
 
   // ── 2. 非法参数当场拒绝，且不落库 ──────────────────────
   const base = {
+    tenantId: '1',
     enabled: true, brokerUrl: BROKER, clientId: CLIENT_ID, deviceIdentification: DEVICE,
     username: MQTT_USER, password: MQTT_PASS, cipherFlag: 2,
     signKey: SIGN_KEY, encryptKey: ENC_KEY, encryptVector: ENC_IV,

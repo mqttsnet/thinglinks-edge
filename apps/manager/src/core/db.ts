@@ -16,6 +16,7 @@ import { SERVICE_SCOPED_FIELDS_SCHEMA } from './edge/service-schema.ts';
 import { DATA_POLICY_SCHEMA } from './system/data-policy/schema.ts';
 import { ALERTS_SCHEMA } from './system/alerts/schema.ts';
 import { AUDIT_SCHEMA } from './audit/schema.ts';
+import { PLATFORM_TENANT_SCHEMA } from './cloud/platform-tenant-schema.ts';
 import { writeAudit, type AuditEntry } from './audit/write.ts';
 
 export type Db = Database.Database;
@@ -478,6 +479,8 @@ const MIGRATIONS: string[] = [
   `${DATA_POLICY_SCHEMA}\n${ALERTS_SCHEMA}`,
   // v25 — queryable audit attribution and durable management request outcomes.
   AUDIT_SCHEMA,
+  // v26 — one persistent platform tenant, independent of connection credentials.
+  PLATFORM_TENANT_SCHEMA,
 ];
 export function openDb(file: string): Db {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
