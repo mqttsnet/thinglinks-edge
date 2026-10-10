@@ -3,6 +3,7 @@ import { ref, onMounted } from 'vue';
 import { NTabs, NTab, NAlert } from 'naive-ui';
 import SecuritySettingsPanel from './settings/SecuritySettingsPanel.vue';
 import DataPolicyPanel from './settings/DataPolicyPanel.vue';
+import AuditRetentionCard from '../audit/AuditRetentionCard.vue';
 import OperationsAlertsPanel from './settings/OperationsAlertsPanel.vue';
 import { usePermissions } from '../../api/permissions';
 import RefreshButton from '../../components/RefreshButton.vue';
@@ -27,7 +28,7 @@ onMounted(() => { void refreshPermissions(); });
     </NAlert>
     <NTabs v-model:value="tab" type="line" animated><NTab name="security">安全与会话</NTab><NTab name="data">数据与空间</NTab><NTab v-if="permissions.canManage.value" name="alerts">运维通知</NTab></NTabs>
     <SecuritySettingsPanel v-show="tab === 'security'" />
-    <DataPolicyPanel v-show="tab === 'data'" />
+    <div v-show="tab === 'data'"><DataPolicyPanel /><AuditRetentionCard v-if="permissions.canManage.value" /></div>
     <OperationsAlertsPanel v-if="permissions.canManage.value" v-show="tab === 'alerts'" />
   </div>
 </template>

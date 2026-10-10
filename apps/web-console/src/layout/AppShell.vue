@@ -64,6 +64,7 @@ const NAV_GROUPS: NavGroup[] = [
     // 整组挂 need 会把「备份」也一起藏掉
     items: [
       { name: 'users', title: '用户与权限', need: 'user:manage', icon: 'M2.6 16.5a5 5 0 0 1 9.8 0M7.5 8.6a2.9 2.9 0 1 0 0-5.8 2.9 2.9 0 0 0 0 5.8Zm6.2 0a2.4 2.4 0 1 0 0-4.8M14 11.4a4.4 4.4 0 0 1 3.4 5.1' },
+      { name: 'audit', title: '审计日志', need: 'system:manage', icon: 'M4 2.5h8l3 3V17H4ZM12 2.5V6h3M7 9h5M7 12h5M7 15h3' },
       // 放在「系统」而不是「运行」：这一页的主体是「允许装什么」，
       // 和用户与权限一样是治理动作，不是产线上的日常操作。
       // 用 node:view（三种角色都有）—— 排障时要能查这台装了什么

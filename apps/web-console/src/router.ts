@@ -9,6 +9,7 @@ const routes: RouteRecordRaw[] = [
     component: () => import('./layout/AppShell.vue'),
     children: [
       { path: '', redirect: '/instances' },
+      { path: 'audit', name: 'audit', component: () => import('./views/audit/AuditView.vue'), meta: { need: 'system:manage' } },
       { path: 'about', name: 'about', component: () => import('./views/about/AboutView.vue') },
       { path: 'instances', name: 'instances', component: () => import('./views/instance/InstancesView.vue') },
       { path: 'health', name: 'health', component: () => import('./views/health/HealthView.vue') },
