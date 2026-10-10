@@ -15,6 +15,8 @@ import { PRESENCE_OBSERVERS_SCHEMA } from './edge/presence-observers/schema.ts';
 import { SERVICE_SCOPED_FIELDS_SCHEMA } from './edge/service-schema.ts';
 import { DATA_POLICY_SCHEMA } from './system/data-policy/schema.ts';
 import { ALERTS_SCHEMA } from './system/alerts/schema.ts';
+import { AUDIT_SCHEMA } from './audit/schema.ts';
+import { writeAudit, type AuditEntry } from './audit/write.ts';
 
 export type Db = Database.Database;
 
@@ -474,6 +476,8 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE device_http_binding ADD COLUMN flow_revision TEXT NOT NULL DEFAULT '';`,
   // v24 — revisioned data policy and durable operations alerts/outbox.
   `${DATA_POLICY_SCHEMA}\n${ALERTS_SCHEMA}`,
+  // v25 — queryable audit attribution and durable management request outcomes.
+  AUDIT_SCHEMA,
 ];
 export function openDb(file: string): Db {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
@@ -506,11 +510,6 @@ export function migrate(db: Db, targetVersion = MIGRATIONS.length): number {
   return current;
 }
 
-export function recordAudit(
-  db: Db,
-  entry: { actor: string; action: string; target?: string; detail?: string; result: string },
-): void {
-  db.prepare(
-    'INSERT INTO audit (actor, action, target, detail, result) VALUES (?, ?, ?, ?, ?)',
-  ).run(entry.actor, entry.action, entry.target ?? '', entry.detail ?? '', entry.result);
+export function recordAudit(db: Db, entry: AuditEntry): void {
+  writeAudit(db, entry);
 }
