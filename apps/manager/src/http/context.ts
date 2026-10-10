@@ -190,7 +190,7 @@ export function createContext(deps: ServerDeps): HttpContext {
   const users = new UserRepo(deps.db);
   const settings = new SettingsRepo(deps.db);
   const currentUser = (req: { cookies: Record<string, string | undefined> }) =>
-    auth.resolve(req.cookies[SID]);
+    auth.peek(req.cookies[SID]);
   const editorAccess = new EditorAccessStore({ credentialFor: id => {
     const credential = deps.repo.credentials(id)[0];
     const instance = deps.repo.get(id);
@@ -303,6 +303,7 @@ export function createContext(deps: ServerDeps): HttpContext {
           reply.code(403).send({ error: `权限不足：${opts.need} 于实例 ${opts.instance}` });
           return undefined;
         }
+        if (opts.csrf) auth.resolve(req.cookies[SID]);
         return user;
       }
 
@@ -310,6 +311,7 @@ export function createContext(deps: ServerDeps): HttpContext {
         reply.code(403).send({ error: `权限不足：${opts.need}` });
         return undefined;
       }
+      if (opts.csrf) auth.resolve(req.cookies[SID]);
       return user;
     },
     fail: (reply, e) => reply

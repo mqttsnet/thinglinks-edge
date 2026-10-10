@@ -5,7 +5,7 @@
  *   口令明文写死在源码、WebSocket 完全无鉴权、containerId 未校验归属。
  */
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import type { Db } from '../db.ts';
+import { recordAudit, type Db } from '../db.ts';
 import { hashPassword, verifyPassword, encryptSecret, decryptSecret } from './crypto.ts';
 import { SettingsRepo } from './settings.ts';
 import {
@@ -567,6 +567,40 @@ export class AuthService {
       'SELECT COUNT(*) AS n FROM recovery_code WHERE username = ? AND used_at IS NULL',
     ).get(username) as { n: number };
     return r.n;
+  }
+
+  /** Replace recovery codes after password and a fresh second-factor proof, without disabling MFA. */
+  rotateRecoveryCodes(username: string, password: string, code: string, client = ''): string[] {
+    const failureKey = `recovery:${AuthService.failureKey(username, client)}`;
+    const now = Date.now();
+    if (this.lockRemaining(failureKey, now) > 0) throw new AuthError('验证失败次数过多，已锁定，请稍后再试');
+    try {
+      const codes = this.db.transaction(() => {
+        const row = this.db.prepare('SELECT * FROM app_user WHERE username = ?').get(username) as Record<string, unknown> | undefined;
+        if (!row || row['disabled'] === 1 || !verifyPassword(password, { hash: String(row['pwd_hash']), salt: String(row['pwd_salt']) })) {
+          throw new AuthError('口令不正确');
+        }
+        if (row['totp_enabled'] !== 1) throw new AuthError('请先开启两步验证');
+        const result = verifyTotp(this.readSecret(row), code.trim(), { lastStep: Number(row['totp_last_step'] ?? 0) });
+        if (result.ok) {
+          this.db.prepare('UPDATE app_user SET totp_last_step = ? WHERE username = ?').run(result.step, username);
+        } else if (!this.consumeRecoveryCode(username, code.trim())) {
+          throw new AuthError('验证码或恢复码不正确，已使用的验证码不能重复使用');
+        }
+        const replacement = generateRecoveryCodes();
+        this.db.prepare('DELETE FROM recovery_code WHERE username = ?').run(username);
+        const insert = this.db.prepare('INSERT INTO recovery_code (username, code_hash) VALUES (?, ?)');
+        for (const value of replacement) insert.run(username, hashRecoveryCode(value));
+        recordAudit(this.db, { actor: username, action: 'totp-recovery-rotate', target: username,
+          detail: '恢复码已换新，旧恢复码全部失效', result: 'ok' });
+        return replacement;
+      }).immediate();
+      this.failures.delete(failureKey);
+      return codes;
+    } catch (error) {
+      if (error instanceof AuthError) this.noteFailure(failureKey, now);
+      throw error;
+    }
   }
 
   /**

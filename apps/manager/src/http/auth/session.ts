@@ -75,6 +75,16 @@ export function registerSession(api: FastifyInstance, ctx: HttpContext): void {
     return user ? reply.send({ user }) : reply.code(401).send({ error: '未登录' });
   });
 
+  // Only a trusted browser interaction triggers this endpoint; reads and polling use peek().
+  api.post(`${config.basePath}/api/session/activity`, async (req, reply) => {
+    if (!currentUser(req)) return reply.code(401).send({ error: '未登录' });
+    if (!AuthService.csrfOk(req.headers['x-csrf-token'] as string | undefined, req.cookies[CSRF])) {
+      return reply.code(403).send({ error: 'CSRF 校验失败' });
+    }
+    if (!auth.resolve(req.cookies[SID])) return reply.code(401).send({ error: '会话已失效，请重新登录' });
+    return reply.code(204).send();
+  });
+
   api.post(`${config.basePath}/api/change-password`, async (req, reply) => {
     const user = currentUser(req);
     if (!user) return reply.code(401).send({ error: '未登录' });

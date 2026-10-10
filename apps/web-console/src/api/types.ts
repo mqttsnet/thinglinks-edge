@@ -31,6 +31,7 @@ export interface SystemSettings {
   updateCheckEnabled: boolean;
   updatedAt: string;
   updatedBy: string;
+  revision: string;
 }
 
 export interface SettingsView {

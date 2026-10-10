@@ -20,6 +20,7 @@ async function fixture() {
   const auth = new AuthService(db, Buffer.alloc(32, 1));
   let user: ReturnType<AuthService['resolve']> = { username: 'operator', role: 'operator', totpEnabled: false, mustChangePassword: false, mustEnroll2fa: false };
   auth.resolve = () => user;
+  auth.peek = () => user;
   let calls = 0;
   const service = { async start() { calls++; return { id: 'task' }; }, list() { calls++; return []; }, get() { calls++; return { id: 'task' }; }, async cancel() { calls++; return { id: 'task', cleanup: 'done' }; }, claim(id: string) { calls++; if (id !== 'a')
       throw new DiagnosticError('TASK_NOT_FOUND', '试读任务不存在。', 404); return { leaseToken: 'fake-lease', deadline: 1 }; }, complete() { calls++; return { id: 'task' }; } } as unknown as ProtocolDiagnosticService;

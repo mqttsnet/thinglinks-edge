@@ -40,6 +40,40 @@ function enroll(auth: AuthService, username = 'admin') {
  */
 const nextCode = (secret: string) => codeAt(secret, stepAt() + 1);
 
+test('recovery code rotation works under required MFA and invalidates all previous codes', () => {
+  const { auth, settings, db } = fresh();
+  try {
+    const { codes, secret } = enroll(auth);
+    settings.save({ require2fa: true }, 'admin');
+    assert.throws(() => auth.rotateRecoveryCodes('admin', 'wrong', codes[0]!), /口令/);
+    assert.throws(() => auth.rotateRecoveryCodes('admin', PW, 'invalid-code'), /验证码/);
+    assert.equal(auth.recoveryCodesLeft('admin'), 10);
+    const replacement = auth.rotateRecoveryCodes('admin', PW, nextCode(secret));
+    assert.equal(replacement.length, 10);
+    assert.throws(() => auth.rotateRecoveryCodes('admin', PW, nextCode(secret)), /验证码/);
+    assert.throws(() => auth.rotateRecoveryCodes('admin', PW, codes[0]!), /验证码/);
+    const second = auth.rotateRecoveryCodes('admin', PW, replacement[0]!);
+    assert.equal(second.length, 10);
+    assert.throws(() => auth.rotateRecoveryCodes('admin', PW, replacement[1]!), /验证码/);
+    assert.equal(auth.recoveryCodesLeft('admin'), 10);
+  } finally { db.close(); }
+});
+
+test('failed recovery replacement rolls back consumed authorization code and audit', () => {
+  const { auth, db } = fresh();
+  try {
+    const { codes } = enroll(auth);
+    db.exec("CREATE TRIGGER reject_rotate_audit BEFORE INSERT ON audit WHEN NEW.action = 'totp-recovery-rotate' BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END");
+    assert.throws(() => auth.rotateRecoveryCodes('admin', PW, codes[0]!), /audit unavailable/);
+    assert.equal(auth.recoveryCodesLeft('admin'), 10);
+    db.exec('DROP TRIGGER reject_rotate_audit');
+    assert.equal(auth.rotateRecoveryCodes('admin', PW, codes[0]!).length, 10);
+    const audit = db.prepare("SELECT detail FROM audit WHERE action = 'totp-recovery-rotate'").all();
+    assert.equal(audit.length, 1);
+    assert.ok(!JSON.stringify(audit).includes(codes[0]!));
+  } finally { db.close(); }
+});
+
 function hasEncryptedTotpSecret(row: unknown): row is { totp_secret_enc: string } {
   return typeof row === 'object'
     && row !== null

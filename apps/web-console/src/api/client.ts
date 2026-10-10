@@ -40,10 +40,12 @@ export const basePath: string =
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly payload: unknown;
+  constructor(status: number, message: string, payload?: unknown) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.payload = payload;
   }
 }
 
@@ -51,7 +53,7 @@ function csrfToken(): string {
   return /(?:^|;\s*)tle_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? '';
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase();
   const headers = new Headers(init.headers);
   if (method !== 'GET' && method !== 'HEAD') {
@@ -71,7 +73,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const message = isJson && payload && typeof payload === 'object' && 'error' in payload
       ? String((payload as { error: unknown }).error)
       : `请求失败（HTTP ${res.status}）`;
-    throw new ApiError(res.status, message);
+    throw new ApiError(res.status, message, payload);
   }
   return payload as T;
 }
@@ -141,7 +143,9 @@ export const api = {
 
   settings: () => request<SettingsView>('/api/settings'),
 
-  saveSettings: (input: Partial<SystemSettings>) =>
+  sessionActivity: () => request<void>('/api/session/activity', { method: 'POST' }),
+
+  saveSettings: (input: Partial<SystemSettings> & { expectedRevision: string }) =>
     request<{ settings: SystemSettings }>('/api/settings', {
       method: 'PUT', body: JSON.stringify(input),
     }),
@@ -160,6 +164,9 @@ export const api = {
     request<void>('/api/me/totp', {
       method: 'DELETE', body: JSON.stringify({ password }),
     }),
+
+  totpRotateRecovery: (password: string, code: string) =>
+    request<{ codes: string[] }>('/api/me/totp/recovery-codes', { method: 'POST', body: JSON.stringify({ password, code }) }),
 
   /** 管理员强制解绑别人。用于「手机丢了、恢复码也没了」 */
   totpReset: (username: string) =>

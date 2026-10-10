@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { NConfigProvider, NMessageProvider, NDialogProvider, darkTheme, zhCN, dateZhCN } from 'naive-ui';
 import { computed, onMounted, ref } from 'vue';
+import { useSessionActivity } from './composables/useSessionActivity';
+
+useSessionActivity();
 
 const prefersDark = ref(false);
 onMounted(() => {
