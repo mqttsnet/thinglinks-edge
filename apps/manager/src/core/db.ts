@@ -13,6 +13,8 @@ import { COMMAND_SCHEMA } from './cloud/commands/schema.ts';
 import { PRESENCE_SCHEMA } from './cloud/presence/schema.ts';
 import { PRESENCE_OBSERVERS_SCHEMA } from './edge/presence-observers/schema.ts';
 import { SERVICE_SCOPED_FIELDS_SCHEMA } from './edge/service-schema.ts';
+import { DATA_POLICY_SCHEMA } from './system/data-policy/schema.ts';
+import { ALERTS_SCHEMA } from './system/alerts/schema.ts';
 
 export type Db = Database.Database;
 
@@ -470,6 +472,8 @@ const MIGRATIONS: string[] = [
   `,
   // v23 — existing URL-only bindings fail closed until explicitly recreated.
   `ALTER TABLE device_http_binding ADD COLUMN flow_revision TEXT NOT NULL DEFAULT '';`,
+  // v24 — revisioned data policy and durable operations alerts/outbox.
+  `${DATA_POLICY_SCHEMA}\n${ALERTS_SCHEMA}`,
 ];
 export function openDb(file: string): Db {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });

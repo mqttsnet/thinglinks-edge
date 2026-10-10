@@ -37,11 +37,13 @@ import { InstanceBusyError, type InstanceOperationGate } from '../core/instance/
 import type { ProxySessionRegistry } from '../core/instance/proxy-session-registry.ts';
 import type { InstanceAdminRuntime } from '../core/instance/admin-runtime.ts';
 import type { PlatformMigrationService } from '../core/nodes/platform-migration.ts';
+import type { DataPolicyService } from '../core/system/data-policy/service.ts';
 
 export const SID = 'tle_sid';
 export const CSRF = 'tle_csrf';
 
 export interface ServerDeps {
+  dataPolicy?: DataPolicyService;
   config: EdgeConfig;
   db: Db;
   auth: AuthService;

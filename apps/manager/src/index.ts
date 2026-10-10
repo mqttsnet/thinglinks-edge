@@ -62,6 +62,8 @@ import {
 } from './core/nodes/platform-migration.ts';
 import type { RegistryDeps } from './http/nodes/registry.ts';
 import { ValueHistory, limitsFromEnv } from './core/edge/history.ts';
+import { DataPolicyRepo } from './core/system/data-policy/repo.ts';
+import { DataPolicyService } from './core/system/data-policy/service.ts';
 import {
   readProxySettings, proxyConfigured, proxyEnvFor, proxyHasCredentials, missingInternalNoProxy,
 } from './core/proxy.ts';
@@ -560,7 +562,10 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
    * 只有条数直接对应这两者。EDGE_HISTORY_MAX_ROWS=0 即彻底关闭记录，
    * 给最低配的设备留一条退路。理由详见 core/edge/history.ts。
    */
-  const historyLimits = limitsFromEnv();
+  const savedDataPolicy = new DataPolicyRepo(db).read()?.config;
+  const historyLimits = savedDataPolicy
+    ? { maxRows: savedDataPolicy.historyMaxRows, minGapSec: savedDataPolicy.historyMinGapSec }
+    : limitsFromEnv();
   const valueHistory = new ValueHistory(db, historyLimits);
   console.log(
     valueHistory.enabled
@@ -674,12 +679,12 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
    * 断网缓存。写满时必须产生**严重告警并记审计**（08 号文第 7 节）——
    * 数据取舍这种事发生了却没人知道，是最糟的情况。
    */
-  const fullPolicy = resolveFullPolicy();
+  const fullPolicy = savedDataPolicy?.spoolFullPolicy ?? resolveFullPolicy();
   /** 同一个磁盘故障原因只告警一次，恢复正常后由下一次不同的原因重置 */
   let lastWriteErrorKey = '';
   const spool = await Spool.open({
     dir: join(config.dataDir, 'spool'),
-    maxBytes: Number(process.env['EDGE_SPOOL_MAX_BYTES'] ?? 2 * 1024 * 1024 * 1024),
+    maxBytes: savedDataPolicy?.spoolMaxBytes ?? Number(process.env['EDGE_SPOOL_MAX_BYTES'] ?? 2 * 1024 * 1024 * 1024),
     fullPolicy,
     /*
      * 落盘失败告警。与 onFull 走同一条通道 —— 早先只有「逻辑写满」会告警，
@@ -831,7 +836,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
     spool,
     send: (payload) => cloud.publish(payload),
     ready: () => cloud.configured && cloud.state === 'online',
-    ratePerSec: Number(process.env['EDGE_REPLAY_RATE'] ?? 50),
+    ratePerSec: savedDataPolicy?.replayRatePerSec ?? Number(process.env['EDGE_REPLAY_RATE'] ?? 50),
     intervalMs: Number(process.env['EDGE_REPLAY_INTERVAL_MS'] ?? 60_000),
     onRound: (r) => {
       if (r.sent > 0) console.log(`[replay] 补传 ${r.sent} 条（触发：${r.trigger}）`);
@@ -855,6 +860,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
     },
   });
   drainerRef = drainer;
+  const dataPolicy = new DataPolicyService({ db, history: valueHistory, spool, drainer });
   const commandBridge = new CommandBridge({ db, cloud });
   const presence = new PresenceSynchronizer({
     db, cloud, listInstances: signal => service.list(signal),
@@ -897,6 +903,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
         config, db, auth, repo, service, operationGate, migrationService, proxySessions,
         upstreamFor: instanceUpstreamFor,
         spool, metrics, drainer, outages,
+        dataPolicy,
         cloud, cloudConfig, commandBridge, presence, presenceObservers, protocolDiagnostics,
         cloudSink: (payload) => cloud.publish(payload),
         webRoot: process.env['WEB_ROOT']?.trim() || undefined,

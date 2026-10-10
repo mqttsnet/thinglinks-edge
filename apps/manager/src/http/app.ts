@@ -40,6 +40,7 @@ import { registerProtocols } from './protocols/catalog.ts';
 import { registerEditorOriginGate } from './editor-origin-server.ts';
 import { registerEditorOriginEntry } from './instance/editor-origin-entry.ts';
 import { registerEditorAccess } from './instance/editor-access.ts';
+import { registerDataPolicyRoutes } from './system/data-policy.ts';
 
 export type { ServerDeps } from './context.ts';
 
@@ -100,6 +101,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     registerSetup(api, ctx);
     registerSession(api, ctx);
     registerSettings(api, ctx);
+    if (deps.dataPolicy) registerDataPolicyRoutes(api, ctx, deps.dataPolicy);
     registerInstances(api, ctx);
     registerMetrics(api, ctx);
     registerSso(api, ctx);
