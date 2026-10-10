@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Db } from '../../db.ts';
+import { recordAudit, type Db } from '../../db.ts';
 import type { DownlinkCommand } from '../gateway.ts';
 import { midKey, normalizeMid } from '../mid.ts';
 import { validateModelCommand } from './model-validation.ts';
@@ -163,8 +163,14 @@ export class CommandBridge {
             }
             if (!error && this.#count('pending') >= this.#limits.maxPending)
                 error = '命令等待队列已满，未执行';
+            const commandId = randomUUID();
             this.#db.prepare(`INSERT INTO cloud_command(id,gateway_id,mid,instance_id,consumer_id,device_id,service_code,cmd,params_json,status,error,created_at,completed_at,queue_deadline,reply_pending,product_id,version_no,model_checked)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(randomUUID(), command.gatewayId, mid, binding?.instance_id ?? '', binding?.consumer_id ?? '', body.deviceId, body.serviceCode, body.cmd, JSON.stringify(body.params), error ? 'rejected' : 'queued', error, now, error ? now : null, now + this.#limits.queueMs, error ? 1 : 0, body.productIdentification, body.versionNo, modelChecked ? 1 : 0);
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(commandId, command.gatewayId, mid, binding?.instance_id ?? '', binding?.consumer_id ?? '', body.deviceId, body.serviceCode, body.cmd, JSON.stringify(body.params), error ? 'rejected' : 'queued', error, now, error ? now : null, now + this.#limits.queueMs, error ? 1 : 0, body.productIdentification, body.versionNo, modelChecked ? 1 : 0);
+            recordAudit(this.#db, { actor: 'cloud', source: 'cloud', module: 'commands', action: 'command-received',
+                operationId: commandId, instanceId: binding?.instance_id ?? '', target: body.deviceId,
+                result: error ? 'rejected' : 'queued', detail: JSON.stringify({ gatewayId: command.gatewayId, mid,
+                    serviceCode: body.serviceCode, cmd: body.cmd, status: error ? 'rejected' : 'queued',
+                    note: error ? '命令在执行前被拒绝；未下发设备' : '已进入队列，尚未执行' }) });
             this.#prune();
         })();
         if (retired) {
@@ -210,6 +216,7 @@ export class CommandBridge {
             const leaseToken = randomUUID();
             const leaseDeadline = this.#now() + this.#limits.leaseMs;
             this.#db.prepare("UPDATE cloud_command SET status='leased',lease_hash=?,lease_deadline=? WHERE id=? AND status='queued'").run(digest(leaseToken), leaseDeadline, candidates.id);
+            this.#auditCommand(candidates, 'leased');
             return { id: candidates.id, leaseToken, leaseDeadline, mid: normalizeMid(candidates.mid), deviceIdentification: candidates.device_id, serviceCode: candidates.service_code, cmd: candidates.cmd, params: JSON.parse(candidates.params_json) };
         })();
     }
@@ -248,7 +255,18 @@ export class CommandBridge {
     #targets(device: string, service: string, cmd: string): Binding[] { return (this.#db.prepare('SELECT * FROM cloud_command_binding WHERE node_id=? AND service_code=? AND last_seen>=?').all(device, service, this.#now() - this.#limits.bindingTtlMs) as Binding[]).filter(binding => (JSON.parse(binding.commands_json) as {
         cmd: string;
     }[]).some(item => item.cmd === cmd)); }
-    #terminal(row: Row, status: CommandStatus, error: string, result: unknown = null): void { this.#db.prepare('UPDATE cloud_command SET status=?,error=?,result_json=?,completed_at=?,reply_pending=1 WHERE id=?').run(status, error, result === null ? null : JSON.stringify(result), this.#now(), row.id); }
+    #auditCommand(row: Row, status: CommandStatus): void {
+        recordAudit(this.#db, { actor: 'cloud', source: 'cloud', module: 'commands', action: 'command-result',
+            operationId: row.id, instanceId: row.instance_id, target: row.device_id, result: status,
+            detail: JSON.stringify({ gatewayId: row.gateway_id, mid: row.mid, serviceCode: row.service_code, cmd: row.cmd,
+                before: { status: row.status }, after: { status },
+                note: status === 'unknown' ? '设备执行结果未确认，不会自动重执行' : status === 'leased' ? '已交给执行器，尚未确认设备结果' : '执行结果已记录，云端回执单独重试；不记录参数与返回值' }) });
+    }
+    #terminal(row: Row, status: CommandStatus, error: string, result: unknown = null): void {
+        this.#db.prepare('UPDATE cloud_command SET status=?,error=?,result_json=?,completed_at=?,reply_pending=1 WHERE id=?')
+            .run(status, error, result === null ? null : JSON.stringify(result), this.#now(), row.id);
+        this.#auditCommand(row, status);
+    }
     #expire(): void {
         for (const row of this.#db.prepare("SELECT * FROM cloud_command WHERE status='queued' AND queue_deadline<=? OR status='leased' AND lease_deadline<=?").all(this.#now(), this.#now()) as Row[]) {
             this.#terminal(row, row.status === 'leased' ? 'unknown' : 'failed', row.status === 'leased' ? '执行租约超时，设备执行结果未知，禁止自动重试' : '等待执行器超时，命令未发给执行器');

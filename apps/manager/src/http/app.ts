@@ -10,6 +10,10 @@ import { registerEdgeProtocolDiagnostics } from './edge/protocol-diagnostics.ts'
 import Fastify, { type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { AuditStore } from '../core/audit/store.ts';
+import { registerAudit } from './system/audit.ts';
+import { registerAuditHooks } from './system/audit-hooks.ts';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { createContext, type ServerDeps } from './context.ts';
@@ -75,6 +79,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const app = Fastify({ logger: false, trustProxy: trustProxySetting() });
 
   app.register(cookie);
+  const audit = new AuditStore(deps.db, randomUUID());
+  registerAuditHooks(app, ctx, audit);
+  let auditTimer: NodeJS.Timeout | undefined;
+  const maintainAudit = () => { try { audit.prune(); } catch { app.log.error('审计自动清理失败，原记录已保留'); } };
+  app.addHook('onReady', async () => { maintainAudit(); auditTimer = setInterval(maintainAudit, 60_000); auditTimer.unref(); });
+  app.addHook('onClose', async () => { if (auditTimer) clearInterval(auditTimer); });
   registerEditorOriginGate(app, ctx);
   registerEditorOriginEntry(app, ctx);
 
@@ -102,6 +112,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     registerSetup(api, ctx);
     registerSession(api, ctx);
     registerSettings(api, ctx);
+    registerAudit(api, ctx, audit);
     if (deps.dataPolicy) registerDataPolicyRoutes(api, ctx, deps.dataPolicy);
     if (deps.alerts) registerSystemAlerts(api, ctx, deps.alerts);
     registerInstances(api, ctx);
