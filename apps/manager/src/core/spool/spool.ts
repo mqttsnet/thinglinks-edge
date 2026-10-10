@@ -63,26 +63,82 @@ export interface SpoolMetrics {
   replayed: number;
   /** 最近一次刷盘失败原因；空串表示落盘正常 */
   lastFlushError: string;
+  /** 最近一次追加失败；只有后续追加成功才清除，不代表 fsync 已恢复。 */
+  lastAppendError: string;
+  /** Read/reclamation errors during replay; cleared only by a subsequent successful storage traversal. */
+  lastReplayError: string;
+  /** No healthy claim until this open lifecycle has completed both append and fsync. */
+  writeHealth: 'unknown' | 'healthy' | 'failed';
+}
+
+export class SpoolCapacityError extends Error {
+  constructor() {
+    super('缓存容量不能小于当前占用；请等待补传释放空间后重试');
+    this.name = 'SpoolCapacityError';
+  }
 }
 
 export class Spool {
   readonly dir: string;
-  readonly maxBytes: number;
-  readonly policy: FullPolicy;
+  #maxBytes: number;
+  #policy: FullPolicy;
+  // Capacity checks, writes, and policy commits share one queue. Otherwise an enqueue
+  // already awaiting filesystem IO could pass an obsolete capacity check during a save.
+  #writes: Promise<unknown> = Promise.resolve();
+  #closed = false;
 
   #log: SegmentLog;
   #db: Database.Database;
   #o: SpoolOptions;
   #full = false;
+  #lastAppendError = '';
+  #lastReplayError = '';
+  #hasSuccessfulAppend = false;
   #stats = { pending: 0, droppedOldest: 0, droppedNewest: 0, rejected: 0, replayed: 0 };
 
   private constructor(opts: SpoolOptions, log: SegmentLog, db: Database.Database) {
     this.dir = opts.dir;
-    this.maxBytes = opts.maxBytes ?? 2 * 1024 * 1024 * 1024;
-    this.policy = opts.fullPolicy ?? 'drop-oldest';
+    this.#maxBytes = opts.maxBytes ?? 2 * 1024 * 1024 * 1024;
+    this.#policy = opts.fullPolicy ?? 'drop-oldest';
     this.#o = opts;
     this.#log = log;
     this.#db = db;
+  }
+
+  get maxBytes(): number { return this.#maxBytes; }
+  get policy(): FullPolicy { return this.#policy; }
+
+  /** Available even when capacity scanning fails; no filesystem IO or state changes. */
+  get writeHealth(): SpoolMetrics['writeHealth'] {
+    if (this.#lastAppendError || this.#lastReplayError || this.#log.lastFlushError) return 'failed';
+    return this.#hasSuccessfulAppend && this.#log.hasSuccessfulFlush ? 'healthy' : 'unknown';
+  }
+
+  #serialize<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.#closed) return Promise.reject(new Error('缓存已关闭'));
+    const next = this.#writes.then(operation);
+    this.#writes = next.catch(() => undefined);
+    return next;
+  }
+
+  /**
+   * Reconfigure without dropping records. The synchronous commit callback lets the
+   * application persist configuration and audit before publishing the new policy.
+   * If persistence fails, the old runtime policy remains in force.
+   */
+  configure(options: { maxBytes: number; fullPolicy: FullPolicy }, commit: () => void = () => {}): Promise<void> {
+    if (!Number.isSafeInteger(options.maxBytes) || options.maxBytes <= 0
+      || !['drop-oldest', 'drop-newest', 'stop-accepting'].includes(options.fullPolicy)) {
+      return Promise.reject(new Error('缓存策略无效'));
+    }
+    return this.#serialize(async () => {
+      const bytes = await this.#log.totalBytes();
+      if (options.maxBytes < this.maxBytes && options.maxBytes < bytes) throw new SpoolCapacityError();
+      commit();
+      this.#maxBytes = options.maxBytes;
+      this.#policy = options.fullPolicy;
+      // Full-state events are emitted by the next write, never by the settings transaction.
+    });
   }
 
   static async open(opts: SpoolOptions): Promise<Spool> {
@@ -128,11 +184,16 @@ export class Spool {
   }
 
   #bumpPending(delta: number): void {
-    this.#stats.pending = Math.max(0, this.#stats.pending + delta);
+    const next = Math.max(0, this.#stats.pending + delta);
+    this.#persistPending(next);
+    this.#stats.pending = next;
+  }
+
+  #persistPending(next: number): void {
     this.#db.prepare(
       `INSERT INTO counters (name, value) VALUES ('pending', ?)
        ON CONFLICT(name) DO UPDATE SET value = excluded.value`,
-    ).run(this.#stats.pending);
+    ).run(next);
   }
 
   #signalFull(full: boolean, bytes: number): void {
@@ -149,6 +210,25 @@ export class Spool {
    */
   async enqueue(payload: unknown): Promise<EnqueueResult> {
     const body = Buffer.from(JSON.stringify(payload), 'utf8');
+    return this.#serialize(() => this.#enqueue(body));
+  }
+
+  async #enqueue(body: Buffer): Promise<EnqueueResult> {
+    try { return await this.#appendWithCapacity(body); }
+    catch (e) {
+      // Capacity IO, segment rotation, append and index updates are all part of
+      // accepting a durable record. An early IO failure must stay observable too.
+      const code = e && typeof e === 'object' && 'code' in e ? e.code : undefined;
+      const knownCode = typeof code === 'string'
+        && ['ENOSPC', 'EIO', 'EROFS', 'EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EMFILE', 'ENFILE', 'EBADF', 'EDQUOT'].includes(code)
+        ? code : 'IO_ERROR';
+      this.#lastAppendError = `缓存写入失败（${knownCode}）`;
+      this.#o.onWriteError?.({ phase: 'append', error: (e as Error).message });
+      throw e;
+    }
+  }
+
+  async #appendWithCapacity(body: Buffer): Promise<EnqueueResult> {
     let bytes = await this.#log.totalBytes();
 
     if (bytes + body.length > this.maxBytes) {
@@ -179,34 +259,42 @@ export class Spool {
       this.#signalFull(false, bytes);
     }
 
-    try {
-      await this.#log.append(body);
-    } catch (e) {
-      /*
-       * 写不进去就是**丢数据**。告警之后照样抛 —— 上层要据此知道这一批没保住，
-       * 不能因为「已经告警过了」就把异常吞掉当成功。
-       */
-      this.#o.onWriteError?.({ phase: 'append', error: (e as Error).message });
-      throw e;
-    }
+    await this.#log.append(body);
     this.#bumpPending(1);
+    this.#lastAppendError = '';
+    this.#hasSuccessfulAppend = true;
     return 'stored';
   }
 
   /** 丢掉一整段。若补传进度还指向它，进度要跟着前移，否则会读到已删的段 */
   async #dropSegment(id: number): Promise<void> {
     let dropped = 0;
-    for await (const r of this.#log.read({ segment: id, offset: 0 })) {
-      if (r.segment !== id) break;
-      dropped += 1;
+    const progress = this.#progress();
+    // Already acknowledged records occupy disk until the whole segment is reclaimed,
+    // but must not be subtracted from the pending counter a second time.
+    if (!progress || progress.segment <= id) {
+      for await (const r of this.#log.read({ segment: id, offset: progress?.segment === id ? progress.offset : 0 })) {
+        if (r.segment !== id) break;
+        dropped += 1;
+      }
     }
     await this.#log.removeSegment(id);
     this.#stats.droppedOldest += dropped;
     this.#bumpPending(-dropped);
     const p = this.#progress();
-    if (p && p.segment <= id) {
+    if (!p || p.segment <= id) {
       const next = this.#log.segments.find((s) => s > id);
       if (next !== undefined) this.#setProgress({ segment: next, offset: 0 });
+    }
+  }
+
+  /** Retry previously failed cleanup even when no new data arrives after recovery. */
+  async #reclaimAcknowledged(): Promise<void> {
+    const progress = this.#progress();
+    if (!progress) return;
+    for (const id of this.#log.segments) {
+      if (id >= progress.segment) break;
+      await this.#log.removeSegment(id);
     }
   }
 
@@ -225,28 +313,43 @@ export class Spool {
     const gap = opts.ratePerSec && opts.ratePerSec > 0 ? 1000 / opts.ratePerSec : 0;
     let sent = 0;
     let failed = 0;
-    let lastSegment: number | undefined;
-
-    for await (const rec of this.#log.read(this.#progress())) {
-      if (opts.maxRecords !== undefined && sent >= opts.maxRecords) break;
-      try {
-        await send(JSON.parse(rec.payload.toString('utf8')));
-      } catch {
-        failed += 1;
-        break;                                       // 链路又断了，保住进度等下次
+    try {
+      await this.#serialize(() => this.#reclaimAcknowledged());
+      for await (const rec of this.#log.read(this.#progress())) {
+        if (opts.maxRecords !== undefined && sent >= opts.maxRecords) break;
+        try {
+          await send(JSON.parse(rec.payload.toString('utf8')));
+        } catch {
+          failed += 1;
+          break;                                     // 链路又断了，保住进度等下次
+        }
+        sent += 1;
+        await this.#serialize(async () => {
+          const progress = this.#progress();
+          // Enqueue may have intentionally reclaimed a full segment while cloud IO
+          // was in flight. Never move that progress backwards or decrement twice.
+          if (!progress || rec.segment > progress.segment
+            || rec.segment === progress.segment && rec.nextOffset > progress.offset) {
+            const pending = Math.max(0, this.#stats.pending - 1);
+            this.#db.transaction(() => {
+              this.#setProgress({ segment: rec.segment, offset: rec.nextOffset });
+              this.#persistPending(pending);
+            })();
+            this.#stats.pending = pending;
+          }
+          this.#stats.replayed += 1;
+          await this.#reclaimAcknowledged();
+        });
+        if (gap > 0) await new Promise((r) => setTimeout(r, gap));
       }
-      this.#setProgress({ segment: rec.segment, offset: rec.nextOffset });
-      this.#bumpPending(-1);
-      this.#stats.replayed += 1;
-      sent += 1;
-
-      // 跨到新段说明上一段已整段传完，可以回收
-      if (lastSegment !== undefined && rec.segment !== lastSegment) {
-        await this.#log.removeSegment(lastSegment).catch(() => undefined);
-      }
-      lastSegment = rec.segment;
-
-      if (gap > 0) await new Promise((r) => setTimeout(r, gap));
+      this.#lastReplayError = '';
+    } catch (e) {
+      const code = e && typeof e === 'object' && 'code' in e ? e.code : undefined;
+      const knownCode = typeof code === 'string'
+        && ['EIO', 'EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EMFILE', 'ENFILE', 'EBADF', 'EROFS'].includes(code)
+        ? code : 'IO_ERROR';
+      this.#lastReplayError = `缓存补传存储访问失败（${knownCode}）`;
+      failed += 1;
     }
     return { sent, failed };
   }
@@ -266,11 +369,16 @@ export class Spool {
       rejected: this.#stats.rejected,
       /** 最近一次刷盘失败原因，空表示落盘正常。诊断包与控制台据此判断磁盘健康 */
       lastFlushError: this.#log.lastFlushError ?? '',
+      lastAppendError: this.#lastAppendError,
+      lastReplayError: this.#lastReplayError,
+      writeHealth: this.writeHealth,
       replayed: this.#stats.replayed,
     };
   }
 
   async close(): Promise<void> {
+    this.#closed = true;
+    await this.#writes;
     await this.#log.close();
     this.#db.close();
   }

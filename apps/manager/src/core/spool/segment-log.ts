@@ -57,6 +57,11 @@ export interface SegmentLogOptions {
    * 与 MicroBatcher 的 setTimer / CloudGateway 的 connectFn 是同一类做法。
    */
   fsyncFn?: (handle: FileHandle) => Promise<void>;
+  /** Isolated IO-fault tests; production uses fs.stat. */
+  statFn?: (path: string) => Promise<{ size: number }>;
+  /** Isolated read/reclamation IO-fault tests; production uses fs.open/fs.unlink. */
+  readOpenFn?: (path: string) => Promise<FileHandle>;
+  unlinkFn?: (path: string) => Promise<void>;
 }
 
 export interface RecordRef {
@@ -91,8 +96,12 @@ export class SegmentLog {
   #dirty = false;
   #flushTimer: NodeJS.Timeout | undefined;
   #lastFlushError: string | undefined;
+  #hasSuccessfulFlush = false;
   readonly #onFlushError: ((e: Error) => void) | undefined;
   readonly #fsync: (h: FileHandle) => Promise<void>;
+  readonly #stat: (path: string) => Promise<{ size: number }>;
+  readonly #readOpen: (path: string) => Promise<FileHandle>;
+  readonly #unlink: (path: string) => Promise<void>;
   /** 连续刷盘失败时的退避间隔；成功一次即归零。0 表示用正常间隔 */
   #flushBackoff = 0;
   #closed = false;
@@ -103,6 +112,9 @@ export class SegmentLog {
     this.flushIntervalMs = opts.flushIntervalMs ?? 200;
     this.#onFlushError = opts.onFlushError;
     this.#fsync = opts.fsyncFn ?? ((h) => h.sync());
+    this.#stat = opts.statFn ?? stat;
+    this.#readOpen = opts.readOpenFn ?? ((path) => open(path, 'r'));
+    this.#unlink = opts.unlinkFn ?? unlink;
   }
 
   static async open(opts: SegmentLogOptions): Promise<SegmentLog> {
@@ -164,7 +176,14 @@ export class SegmentLog {
   async totalBytes(): Promise<number> {
     let sum = 0;
     for (const id of this.#segments) {
-      sum += await stat(this.#path(id)).then((s) => s.size).catch(() => 0);
+      try { sum += (await this.#stat(this.#path(id))).size; }
+      catch (e) {
+        // A concurrently reclaimed segment may disappear after the list snapshot.
+        // Missing current files and IO/permission failures are unknown capacity, never zero.
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT' && id !== this.#currentId
+          && !this.#segments.includes(id)) continue;
+        throw e;
+      }
     }
     return sum;
   }
@@ -237,11 +256,12 @@ export class SegmentLog {
    * 就再也不会被尝试刷盘了。
    */
   async flush(): Promise<void> {
-    if (!this.#dirty) return;
+    if (!this.#dirty || !this.#handle) return;
     this.#dirty = false;
     try {
-      if (this.#handle) await this.#fsync(this.#handle);
+      await this.#fsync(this.#handle);
       this.#lastFlushError = undefined;
+      this.#hasSuccessfulFlush = true;
     } catch (e) {
       this.#dirty = true;
       this.#lastFlushError = (e as Error).message;
@@ -253,6 +273,9 @@ export class SegmentLog {
   get lastFlushError(): string | undefined {
     return this.#lastFlushError;
   }
+
+  /** Evidence belongs to this open lifecycle; reading/reopening a file is not a write probe. */
+  get hasSuccessfulFlush(): boolean { return this.#hasSuccessfulFlush; }
 
   /**
    * 从指定位置起顺序读。不给起点则从最旧的段开头读。
@@ -267,9 +290,13 @@ export class SegmentLog {
       let off = id === startSeg ? (from?.offset ?? 0) : 0;
       let fh: FileHandle;
       try {
-        fh = await open(this.#path(id), 'r');
-      } catch {
-        continue;                                            // 段已被回收
+        fh = await this.#readOpen(this.#path(id));
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT' && id !== this.#currentId
+          && !this.#segments.includes(id)) continue;
+        // Skipping an unreadable segment would advance the caller's ACK past data
+        // that was never delivered. Preserve the read position by failing the round.
+        throw e;
       }
       try {
         const size = (await fh.stat()).size;
@@ -295,7 +322,8 @@ export class SegmentLog {
   /** 整段回收。当前正在写的段不允许删 */
   async removeSegment(id: number): Promise<void> {
     if (id === this.#currentId) throw new SegmentLogError(`段 ${id} 正在写入，不能回收`);
-    await unlink(this.#path(id)).catch(() => undefined);
+    try { await this.#unlink(this.#path(id)); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
     this.#segments = this.#segments.filter((s) => s !== id);
   }
 

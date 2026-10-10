@@ -17,6 +17,51 @@ const freshSpool = () => Spool.open({
   flushIntervalMs: 5, fullPolicy: 'drop-oldest',
 });
 
+test('热改限速只影响下一轮，不改变当前已经开始的轮次', async () => {
+  const spool = await freshSpool();
+  for (let i = 0; i < 3; i++) await spool.enqueue({ i });
+  let enter: () => void = () => {};
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  let release: () => void = () => {};
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  const rates: number[] = [];
+  const replay = spool.replay.bind(spool);
+  spool.replay = (send, options) => {
+    rates.push(options?.ratePerSec ?? 0);
+    return replay(send, options);
+  };
+  let first = true;
+  const drainer = new SpoolDrainer({ spool, ready: () => true, maxRecords: 1, ratePerSec: 50,
+    send: async () => { if (first) { first = false; enter(); await hold; } } });
+  try {
+    const running = drainer.trigger();
+    await entered;
+    drainer.configure(100);
+    assert.equal(drainer.running, true);
+    assert.equal(drainer.ratePerSec, 100);
+    release();
+    await running;
+    await drainer.trigger();
+    assert.deepEqual(rates, [50, 100]);
+    assert.equal((await spool.metrics()).pending, 1);
+  } finally { release(); await spool.close(); }
+});
+
+test('补传存储异常不能记成空成功，失败轮次可见且下轮可恢复', async (t) => {
+  const spool = await freshSpool();
+  t.after(async () => { await spool.close(); });
+  const { drainer, state } = harness(spool);
+  state.up = true;
+  const failed = t.mock.method(spool, 'replay', async () => { throw new Error('fixture IO failure'); });
+  assert.deepEqual(await drainer.trigger(), { sent: 0, failed: 1 });
+  assert.equal(drainer.lastRound?.failed, 1);
+  assert.equal(drainer.running, false);
+  failed.mock.restore();
+  await spool.enqueue({ n: 1 });
+  assert.deepEqual(await drainer.trigger(), { sent: 1, failed: 0 });
+  assert.equal(drainer.lastRound?.failed, 0);
+});
+
 /** 造一个可控的链路：ready 与 send 都能随时切换 */
 function harness(spool: Spool, over: Record<string, unknown> = {}) {
   const sent: unknown[] = [];

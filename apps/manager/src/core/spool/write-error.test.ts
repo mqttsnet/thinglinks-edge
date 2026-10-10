@@ -86,6 +86,12 @@ test('刷盘失败会告警，并留在指标里供诊断包看见', async () =>
   assert.equal(alarms[0]!.phase, 'flush');
   assert.match(alarms[0]!.error, /EIO/);
   assert.match((await spool.metrics()).lastFlushError, /EIO/, '指标里要看得见，诊断包据此判断磁盘健康');
+  assert.equal((await spool.metrics()).writeHealth, 'failed');
+  // A successful append only demonstrates writes to the page cache; it cannot
+  // clear a still-failing fsync condition.
+  await spool.enqueue({ c: 3 });
+  assert.equal((await spool.metrics()).writeHealth, 'failed');
+  await spool.close();
 });
 
 test('刷盘恢复后 lastFlushError 会被清掉，不会一直挂着旧错误', async () => {
@@ -99,6 +105,7 @@ test('刷盘恢复后 lastFlushError 会被清掉，不会一直挂着旧错误'
     await new Promise((r) => setTimeout(r, 15));
   }
   assert.match((await spool.metrics()).lastFlushError, /EIO/);
+  assert.equal((await spool.metrics()).writeHealth, 'failed');
 
   brokenDisk = false;
   await spool.enqueue({ b: 2 });
@@ -106,6 +113,7 @@ test('刷盘恢复后 lastFlushError 会被清掉，不会一直挂着旧错误'
     await new Promise((r) => setTimeout(r, 15));
   }
   assert.equal((await spool.metrics()).lastFlushError, '', '恢复后必须清空，否则告警永远挂着');
+  assert.equal((await spool.metrics()).writeHealth, 'healthy');
   await spool.close();
 });
 

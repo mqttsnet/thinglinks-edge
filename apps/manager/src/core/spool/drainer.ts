@@ -97,7 +97,17 @@ export class SpoolDrainer {
   #samples: Array<{ sent: number; elapsedMs: number }> = [];
 
   constructor(options: DrainerOptions) {
-    this.#o = options;
+    this.#o = { ...options };
+  }
+
+  get ratePerSec(): number { return this.#o.ratePerSec ?? 50; }
+
+  /** Already-running replay keeps its captured rate; the next round uses this value. */
+  configure(ratePerSec: number): void {
+    if (!Number.isSafeInteger(ratePerSec) || ratePerSec < 1 || ratePerSec > 1000) {
+      throw new Error('补传速率须为 1 至 1000 之间的整数');
+    }
+    this.#o.ratePerSec = ratePerSec;
   }
 
   /**
@@ -127,7 +137,7 @@ export class SpoolDrainer {
           ratePerSec: opts.ratePerSec ?? this.#o.ratePerSec ?? 50,
           maxRecords: opts.maxRecords ?? this.#o.maxRecords ?? 200,
         },
-      );
+      ).catch(() => ({ sent: 0, failed: 1 }));
       if (r.sent > 0 || r.failed > 0) {
         const elapsedMs = Date.now() - startedAt;
         this.#lastRound = { at: new Date().toISOString(), ...r, trigger, elapsedMs };
@@ -142,7 +152,7 @@ export class SpoolDrainer {
     } catch {
       // 补传本身抛错（比如缓存目录读不了）不该把调用方带崩：
       // 它是后台任务，失败下一轮再试
-      return { sent: 0, failed: 0 };
+      return { sent: 0, failed: 1 };
     } finally {
       this.#running = false;
     }

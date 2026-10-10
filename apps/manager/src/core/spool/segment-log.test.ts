@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, open, readdir, stat } from 'node:fs/promises';
+import { mkdtemp, rm, open, readdir, stat, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SegmentLog, SegmentLogError } from './segment-log.ts';
@@ -20,6 +20,111 @@ test('顺序写入后能按序读回', async () => {
   assert.deepEqual(await collect(log), ['a', 'b', 'c']);
   await log.close();
   await rm(d, { recursive: true, force: true });
+});
+
+test('容量读取只忽略已回收段，EACCES/EIO/当前段丢失不能当成0字节', async (t) => {
+  const d = await dir();
+  let failure = '';
+  const log = await SegmentLog.open({ dir: d, statFn: async (path) => {
+    if (failure) throw Object.assign(new Error('fixture stat failed'), { code: failure });
+    return stat(path);
+  } });
+  t.after(async () => { await log.close(); await rm(d, { recursive: true, force: true }); });
+  await log.append(buf('retained'));
+  assert.ok(await log.totalBytes() > 0);
+  for (const code of ['EACCES', 'EIO', 'ENOENT']) {
+    failure = code;
+    await assert.rejects(log.totalBytes(), (e: any) => e.code === code);
+  }
+  failure = '';
+  assert.ok(await log.totalBytes() > 0);
+});
+
+test('容量扫描与整段回收并发时，只跳过已经回收的段', async (t) => {
+  const d = await dir();
+  let recycle = false;
+  const log: SegmentLog = await SegmentLog.open({ dir: d, maxSegmentBytes: 16, statFn: async (path) => {
+    if (recycle && path.endsWith('00000001.seg')) {
+      recycle = false;
+      await log.removeSegment(1);
+      throw Object.assign(new Error('recycled segment'), { code: 'ENOENT' });
+    }
+    return stat(path);
+  } });
+  t.after(async () => { await log.close(); await rm(d, { recursive: true, force: true }); });
+  await log.append(buf('first')); await log.append(buf('second'));
+  recycle = true;
+  assert.equal(await log.totalBytes(), 8 + 'second'.length);
+});
+
+test('本轮打开后的真实刷盘成功才留下健康证据；空flush不算成功', async (t) => {
+  const d = await dir();
+  const log = await SegmentLog.open({ dir: d, flushIntervalMs: 10_000 });
+  t.after(async () => { await log.close(); await rm(d, { recursive: true, force: true }); });
+  assert.equal(log.hasSuccessfulFlush, false);
+  await log.flush();
+  assert.equal(log.hasSuccessfulFlush, false);
+  await log.append(buf('new-data'));
+  assert.equal(log.hasSuccessfulFlush, false);
+  await log.flush();
+  assert.equal(log.hasSuccessfulFlush, true);
+});
+
+test('回收权限或IO失败保留段清单和实际占用，重试成功才释放；ENOENT可幂等回收', async (t) => {
+  const d = await dir();
+  let failure = '';
+  const log = await SegmentLog.open({ dir: d, maxSegmentBytes: 16, unlinkFn: async (path) => {
+    if (failure) throw Object.assign(new Error('fixture unlink failed'), { code: failure });
+    await unlink(path);
+  } });
+  t.after(async () => { await log.close(); await rm(d, { recursive: true, force: true }); });
+  await log.append(buf('one')); await log.append(buf('two'));
+  const before = await log.totalBytes();
+  for (const code of ['EACCES', 'EIO']) {
+    failure = code;
+    await assert.rejects(log.removeSegment(1), (e: any) => e.code === code);
+    assert.deepEqual(log.segments, [1, 2]);
+    assert.equal(await log.totalBytes(), before);
+    assert.deepEqual(await collect(log), ['one', 'two']);
+  }
+  failure = '';
+  await log.removeSegment(1); await log.removeSegment(1);
+  assert.deepEqual(log.segments, [2]);
+  assert.equal(await log.totalBytes(), 11);
+});
+
+test('补传读取打开失败不能跳过第一段并读取后面的段', async (t) => {
+  const d = await dir();
+  let failure = '';
+  const log = await SegmentLog.open({ dir: d, maxSegmentBytes: 16, readOpenFn: async (path) => {
+    if (failure && path.endsWith('00000001.seg')) {
+      throw Object.assign(new Error('fixture open failed'), { code: failure });
+    }
+    return open(path, 'r');
+  } });
+  t.after(async () => { await log.close(); await rm(d, { recursive: true, force: true }); });
+  await log.append(buf('one')); await log.append(buf('two'));
+  for (const code of ['EACCES', 'EIO', 'ENOENT']) {
+    failure = code;
+    const received: string[] = [];
+    await assert.rejects(async () => { for await (const r of log.read()) received.push(r.payload.toString()); }, (e: any) => e.code === code);
+    assert.deepEqual(received, []);
+  }
+  failure = '';
+  assert.deepEqual(await collect(log), ['one', 'two']);
+});
+
+test('读取快照中的旧段同时被合法回收，允许继续读取尚存的段', async (t) => {
+  const d = await dir();
+  let recycle = false;
+  const log: SegmentLog = await SegmentLog.open({ dir: d, maxSegmentBytes: 16, readOpenFn: async (path) => {
+    if (recycle && path.endsWith('00000001.seg')) { recycle = false; await log.removeSegment(1); }
+    return open(path, 'r');
+  } });
+  t.after(async () => { await log.close(); await rm(d, { recursive: true, force: true }); });
+  await log.append(buf('one')); await log.append(buf('two'));
+  recycle = true;
+  assert.deepEqual(await collect(log), ['two']);
 });
 
 test('超过段上限自动滚动新段', async () => {

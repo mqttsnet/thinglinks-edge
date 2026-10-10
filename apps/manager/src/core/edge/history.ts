@@ -98,7 +98,7 @@ export class ValueHistory {
 
   constructor(db: Db, limits: HistoryLimits = DEFAULT_LIMITS) {
     this.#db = db;
-    this.#limits = limits;
+    this.#limits = { ...limits };
   }
 
   get enabled(): boolean {
@@ -106,7 +106,20 @@ export class ValueHistory {
   }
 
   get limits(): HistoryLimits {
-    return this.#limits;
+    return { ...this.#limits };
+  }
+
+  get rows(): number {
+    return (this.#db.prepare('SELECT COUNT(*) AS n FROM field_value_history').get() as { n: number }).n;
+  }
+
+  /** Runtime policy changes do not prune existing history. Zero only pauses new records. */
+  configure(limits: HistoryLimits): void {
+    if (!Number.isSafeInteger(limits.maxRows) || limits.maxRows < 0
+      || !Number.isSafeInteger(limits.minGapSec) || limits.minGapSec < 0) {
+      throw new Error('历史策略必须为非负整数');
+    }
+    this.#limits = { ...limits };
   }
 
   /**
