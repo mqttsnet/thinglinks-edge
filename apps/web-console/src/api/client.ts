@@ -9,7 +9,7 @@ import type {
   SessionUser, LoginResult, SetupState, SettingsView, SystemSettings, TotpStatus, TotpSetup, Instance, InstanceHealth, HostStats, HealthSummary, CreateInstanceBody,
   MetricsRange, MetricsSeries, VersionInfo, ImageOption,
   ImageUpgradeResult, TagHistory, NpmSource, NodeSearchHit,
-  CloudConfigView, CloudConfigInput, CloudStatus, SpoolMetrics,
+  CloudConfigView, CloudConfigInput, CloudStatus, CloudTenantView, SpoolMetrics,
   ReplayProgress, OutageRecord,
   UserRecord, GrantRecord, MyPermissions, BackupInspect, Role, GrantLevel,
   FieldDeviceRecord, FieldTagRecord, FieldSummary, ProbeResult,
@@ -238,6 +238,7 @@ export const api = {
   // ── 云平台对接 ──────────────────────────────────────
 
   cloud: () => request<{
+    tenant: CloudTenantView;
     config: CloudConfigView | null;
     status: CloudStatus;
     spool: SpoolMetrics | null;
@@ -246,7 +247,7 @@ export const api = {
   }>('/api/cloud'),
 
   saveCloud: (input: CloudConfigInput) =>
-    request<{ config: CloudConfigView; status: CloudStatus }>('/api/cloud', {
+    request<{ tenant: CloudTenantView; config: CloudConfigView; status: CloudStatus }>('/api/cloud', {
       method: 'PUT', body: JSON.stringify(input),
     }),
 

@@ -358,11 +358,19 @@ export interface TlsConfigInput {
 /** 连接状态。`unconfigured`/`disabled` 是「没配」与「配了但关着」，不要混为 offline */
 export type CloudState = 'unconfigured' | 'disabled' | 'offline' | 'connecting' | 'online';
 
+/** Edge 的固定平台归属独立于连接凭据；解除连接后仍保留。 */
+export interface CloudTenantView {
+  tenantId: string | null;
+  bound: boolean;
+  source: 'unconfigured' | 'manual' | 'legacy' | 'unresolved';
+}
+
 /**
  * 后端回的配置**永远不含明文密钥**，只用 secretsSet 说明某项设没设。
  * 前端据此显示「已设置，留空表示不修改」。
  */
 export interface CloudConfigView {
+  tenantId: string;
   enabled: boolean;
   brokerUrl: string;
   clientId: string;
@@ -392,6 +400,7 @@ export interface CloudConfigView {
 }
 
 export interface CloudStatus {
+  tenantId: string | null;
   state: CloudState;
   configured: boolean;
   brokerUrl: string;
@@ -414,6 +423,7 @@ export interface CloudStatus {
 
 /** 保存请求。密钥字段留 undefined 表示不修改，传空串才是清空 */
 export interface CloudConfigInput {
+  tenantId: string;
   enabled: boolean;
   brokerUrl: string;
   clientId: string;

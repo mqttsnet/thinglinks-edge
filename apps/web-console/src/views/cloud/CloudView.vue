@@ -15,7 +15,7 @@ import {
 } from 'naive-ui';
 import { api, ApiError } from '../../api/client';
 import type {
-  CloudConfigView, CloudStatus, SpoolMetrics, CipherFlag, EdgeMetrics,
+  CloudConfigView, CloudStatus, CloudTenantView, SpoolMetrics, CipherFlag, EdgeMetrics,
   TlsMode, CertSummary, BrokerScheme, MqttVersion,
 } from '../../api/types';
 import {
@@ -27,6 +27,7 @@ import {
   portOnSchemeChange, pathOnSchemeChange, defaultBroker,
 } from './broker-url.ts';
 import { summarizeOutage, summarizeReplay } from './outage-format.ts';
+import { tenantIdForForm, validateTenantForm } from './tenant-form.ts';
 import type { ReplayProgress, OutageRecord } from '../../api/types.ts';
 
 const message = useMessage();
@@ -35,6 +36,7 @@ const dialog = useDialog();
 const loading = ref(true);
 const saving = ref(false);
 const config = ref<CloudConfigView | null>(null);
+const tenant = ref<CloudTenantView | null>(null);
 const status = ref<CloudStatus | null>(null);
 const spool = ref<SpoolMetrics | null>(null);
 /** 补传进度与预计完成。etaSec 为 null 时由 reason 说明原因，界面照原样转述 */
@@ -77,6 +79,7 @@ async function doReplay() {
 }
 
 const form = ref({
+  tenantId: '',
   enabled: true,
   /*
    * 地址在界面上拆成四段填，提交前拼回一整条 URL。
@@ -120,6 +123,11 @@ const form = ref({
   qos: 1 as 0 | 1 | 2,
 });
 
+const tenantValidation = computed(() => validateTenantForm(tenant.value, form.value.tenantId, form.value.clientId));
+const tenantReadOnly = computed(() => !tenant.value || tenant.value.bound || tenant.value.source === 'unresolved');
+const saveBlock = computed(() => tenantValidation.value.bindingError
+  || tenantValidation.value.tenantError || tenantValidation.value.clientIdError);
+
 const CIPHER_OPTIONS = [
   { label: '0 · 明文（仅签名，不加密）', value: 0 },
   { label: '1 · SM4（国密，密钥 16 字节）', value: 1 },
@@ -147,6 +155,8 @@ async function refresh(quiet = false) {
   try {
     const r = await api.cloud();
     config.value = r.config;
+    tenant.value = r.tenant;
+    form.value.tenantId = tenantIdForForm(form.value.tenantId, r.tenant);
     status.value = r.status;
     spool.value = r.spool;
     replay.value = r.replay;
@@ -157,6 +167,7 @@ async function refresh(quiet = false) {
     if (!quiet && r.config) {
       const parts = splitBroker(r.config.brokerUrl);
       form.value = {
+        tenantId: tenantIdForForm(form.value.tenantId, r.tenant),
         enabled: r.config.enabled,
         scheme: parts.scheme,
         host: parts.host,
@@ -279,10 +290,36 @@ function secretField(local: string, alreadySet: boolean | undefined): string | u
 }
 
 async function save() {
+  if (saveBlock.value) {
+    message.error(saveBlock.value);
+    return;
+  }
+  const tenantId = form.value.tenantId.trim();
   saving.value = true;
   try {
+    if (!tenant.value?.bound) {
+      const confirmed = await new Promise<boolean>((resolve) => {
+        dialog.warning({
+          title: '确认平台租户归属',
+          content: `保存后，此 Edge 将固定绑定租户 ${tenantId}。所有内置云端联动将共用此租户；清除连接凭据也不会解除归属。请确认与云端网关设备的租户一致。`,
+          positiveText: '确认绑定并保存',
+          negativeText: '返回核对',
+          closable: false,
+          maskClosable: false,
+          closeOnEsc: false,
+          onPositiveClick: () => { resolve(true); },
+          onNegativeClick: () => { resolve(false); },
+        });
+      });
+      if (!confirmed) return;
+      if (tenantId !== form.value.tenantId.trim() || saveBlock.value) {
+        message.error('平台租户归属已变化，请刷新核对后再保存');
+        return;
+      }
+    }
     const set = config.value?.secretsSet;
     const r = await api.saveCloud({
+      tenantId,
       enabled: form.value.enabled,
       brokerUrl: brokerUrl.value,
       clientId: form.value.clientId.trim(),
@@ -309,6 +346,8 @@ async function save() {
       qos: form.value.qos,
     });
     config.value = r.config;
+    tenant.value = r.tenant;
+    form.value.tenantId = tenantIdForForm(tenantId, r.tenant);
     status.value = r.status;
     // 保存成功后清空密钥输入框，避免明文长期停留在页面上
     form.value.password = '';
@@ -330,6 +369,10 @@ async function save() {
 }
 
 async function reconnect() {
+  if (tenantValidation.value.bindingError) {
+    message.error(tenantValidation.value.bindingError);
+    return;
+  }
   try {
     const r = await api.reconnectCloud();
     status.value = r.status;
@@ -342,17 +385,18 @@ async function reconnect() {
 
 function unlink() {
   dialog.warning({
-    title: '解除云平台对接',
-    content: '将断开连接并**删除**已保存的接入凭据（口令、signKey、加密密钥、客户端私钥与证书）。'
-      + '本地采集与实例不受影响，但上行数据会开始堆积在断网缓存里。',
-    positiveText: '解除对接',
+    title: '清除云连接',
+    content: '将断开连接并删除已保存的接入凭据（口令、signKey、加密密钥、客户端私钥与证书）。'
+      + `此 Edge 的租户归属${tenant.value?.tenantId ? ` ${tenant.value.tenantId}` : ''}仍会保留，重新配置只能使用原租户。`
+      + '本地采集与实例不受影响；后续上行数据将按当前缓存策略处理。',
+    positiveText: '清除连接凭据',
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
         const r = await api.unlinkCloud();
         status.value = r.status;
         config.value = null;
-        message.success('已解除对接');
+        message.success('已清除云连接，租户归属已保留');
         await refresh();
       } catch (e) {
         message.error(e instanceof ApiError ? e.message : '操作失败');
@@ -398,16 +442,22 @@ const dbTime = (v: string | undefined) =>
           <NTag v-if="status?.secure && !status.rejectUnauthorized" size="small"
                 :bordered="false" type="warning">未校验服务端证书</NTag>
           <div class="spacer" />
-          <NButton size="small" :disabled="!status?.configured" @click="reconnect">重新连接</NButton>
-          <NButton size="small" quaternary type="error" :disabled="!config" @click="unlink">解除对接</NButton>
+          <NButton size="small" :disabled="!status?.configured || !!tenantValidation.bindingError || saving" @click="reconnect">重新连接</NButton>
+          <NButton size="small" quaternary type="error" :disabled="!config || saving" @click="unlink">清除云连接</NButton>
         </div>
 
         <div class="kv">
+          <div><span class="lb">平台租户</span><span class="mono">{{ tenant?.tenantId || '—' }}</span></div>
           <div><span class="lb">网关设备</span><span class="mono">{{ status?.deviceIdentification || '—' }}</span></div>
           <div><span class="lb">上次连上</span><span>{{ localTime(status?.connectedAt ?? null) }}</span></div>
           <div><span class="lb">已上行</span><span class="num">{{ status?.published ?? 0 }} 批</span></div>
           <div><span class="lb">发送失败</span><span class="num">{{ status?.failed ?? 0 }} 批</span></div>
         </div>
+
+        <NAlert v-if="tenantValidation.bindingError" type="error" :bordered="false" style="margin-top:12px">
+          {{ tenantValidation.bindingError }}
+          <div style="margin-top:8px"><NButton size="small" :loading="loading" @click="refresh()">刷新归属</NButton></div>
+        </NAlert>
 
         <NAlert v-if="status?.lastError" type="warning" :bordered="false" style="margin-top:12px">
           最近一次错误（{{ localTime(status.lastErrorAt) }}）：{{ status.lastError }}
@@ -554,14 +604,34 @@ const dbTime = (v: string | undefined) =>
 
       <!-- 第二屏：接入参数 -->
       <NCard class="card" title="接入参数" :bordered="false">
-        <NForm label-placement="top">
+        <NForm label-placement="top" :disabled="saving || !tenant || tenant.source === 'unresolved'">
+          <NFormItem v-bind="form.tenantId && tenantValidation.tenantError ? { validationStatus: 'error' as const } : {}">
+            <template #label>
+              平台租户 ID
+              <NTag v-if="tenant?.bound" size="small" :bordered="false" style="margin-left:8px">已固定绑定</NTag>
+              <FieldHelp>
+                <p>由平台管理员提供。一套 Edge 固定归属一个租户，模板、物模型、命令及其他内置云端联动共用此配置。</p>
+                <p>租户 ID 只标识平台归属，不代替身份认证；MQTT 仍使用平台分配的完整 clientId 和凭据。</p>
+                <p>后续接入的 Cloud HTTP 接口同样复用此配置，不需要在各个功能中重复填写。</p>
+              </FieldHelp>
+            </template>
+            <NInput v-model:value="form.tenantId" class="mono" :readonly="tenantReadOnly"
+                    :input-props="{ 'aria-label': '平台租户 ID', inputmode: 'numeric' }"
+                    placeholder="填写平台管理员提供的租户 ID" />
+            <template #feedback>
+              <span v-if="form.tenantId && tenantValidation.tenantError">{{ tenantValidation.tenantError }}</span>
+              <span v-else-if="tenant?.source === 'legacy'" class="hint">已从既有 MQTT 身份迁移，请核对平台租户。清除云连接也会保留此归属。</span>
+              <span v-else-if="tenant?.bound" class="hint">此 Edge 固定归属该租户；清除云连接也会保留，不能在此切换租户。</span>
+              <span v-else class="hint">首次保存后固定绑定。请按平台提供的完整 ID 填写。</span>
+            </template>
+          </NFormItem>
           <NFormItem>
             <template #label>
               启用云对接
               <FieldHelp>
                 <p>关掉之后<b>不删除凭据</b>，只是断开连接、停止上行。</p>
                 <p class="fh-warn">关闭期间采集到的数据会进断网缓存，缓存写满后按部署时配置的策略取舍。
-                  长期不接云的现场应当用「解除对接」而不是长期关闭。</p>
+                  清除连接凭据请使用「清除云连接」，租户归属仍会保留。</p>
               </FieldHelp>
             </template>
             <NSwitch v-model:value="form.enabled" />
@@ -615,17 +685,21 @@ const dbTime = (v: string | undefined) =>
           </NFormItem>
 
           <NSpace :size="14">
-            <NFormItem style="flex:1;min-width:280px">
+            <NFormItem style="flex:1;min-width:280px"
+                       v-bind="form.clientId && tenantValidation.clientIdError ? { validationStatus: 'error' as const } : {}">
               <template #label>
                 clientId
                 <FieldHelp>
-                  <p>平台分配的 <b>雪花ID@租户ID</b>，例如 <code>2130020836696064@1</code>。</p>
+                  <p>平台分配的完整 <b>接入 ID@租户 ID</b>，后缀必须与上面的平台租户 ID 一致。</p>
                   <p class="fh-warn">它与下面的「设备标识」<b>不是同一个值</b>（同一台网关实测差 1），
                     互相代填会连不上，而且报错只说鉴权失败，看不出是这里错了。</p>
                   <p>从云平台的设备详情页原样复制，不要自己拼。</p>
                 </FieldHelp>
               </template>
-              <NInput v-model:value="form.clientId" class="mono" placeholder="2130020836696064@1" />
+              <NInput v-model:value="form.clientId" class="mono" placeholder="从平台设备详情复制完整 clientId" />
+              <template #feedback>
+                <span v-if="form.clientId && tenantValidation.clientIdError">{{ tenantValidation.clientIdError }}</span>
+              </template>
             </NFormItem>
             <NFormItem style="flex:1;min-width:280px">
               <template #label>
@@ -972,7 +1046,8 @@ const dbTime = (v: string | undefined) =>
               上次修改 {{ dbTime(config.updatedAt) }} · {{ config.updatedBy }}
             </span>
             <span v-else class="muted sm">尚未配置</span>
-            <NButton type="primary" :loading="saving" @click="save">保存并连接</NButton>
+            <NButton type="primary" :loading="saving" :disabled="!!saveBlock" :title="saveBlock"
+                     @click="save">{{ form.enabled ? '保存并连接' : '保存配置' }}</NButton>
           </NSpace>
         </template>
       </NCard>
