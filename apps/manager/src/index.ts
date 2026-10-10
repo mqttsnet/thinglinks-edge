@@ -64,6 +64,9 @@ import type { RegistryDeps } from './http/nodes/registry.ts';
 import { ValueHistory, limitsFromEnv } from './core/edge/history.ts';
 import { DataPolicyRepo } from './core/system/data-policy/repo.ts';
 import { DataPolicyService } from './core/system/data-policy/service.ts';
+import { AlertsService } from './core/system/alerts/service.ts';
+import { AlertCloudAdapter } from './core/system/alerts/cloud.ts';
+import { createAlertSampler } from './core/system/alert-sample.ts';
 import {
   readProxySettings, proxyConfigured, proxyEnvFor, proxyHasCredentials, missingInternalNoProxy,
 } from './core/proxy.ts';
@@ -861,6 +864,10 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
   });
   drainerRef = drainer;
   const dataPolicy = new DataPolicyService({ db, history: valueHistory, spool, drainer });
+  const alerts = new AlertsService(db, {
+    sample: createAlertSampler({ cloud, cloudConfig, spool, docker, dataDir: config.dataDir }),
+    cloud: new AlertCloudAdapter(cloud),
+  });
   const commandBridge = new CommandBridge({ db, cloud });
   const presence = new PresenceSynchronizer({
     db, cloud, listInstances: signal => service.list(signal),
@@ -895,6 +902,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
         console.error(`[cloud] 接入配置无法应用：${(e as Error).message}`);
       }
       drainer.start();
+      alerts.start();
     };
   context.buildServer = () => {
       const app = buildServer({
@@ -903,7 +911,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
         config, db, auth, repo, service, operationGate, migrationService, proxySessions,
         upstreamFor: instanceUpstreamFor,
         spool, metrics, drainer, outages,
-        dataPolicy,
+        dataPolicy, alerts,
         cloud, cloudConfig, commandBridge, presence, presenceObservers, protocolDiagnostics,
         cloudSink: (payload) => cloud.publish(payload),
         webRoot: process.env['WEB_ROOT']?.trim() || undefined,

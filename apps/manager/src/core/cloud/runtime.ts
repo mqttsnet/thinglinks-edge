@@ -58,9 +58,12 @@ export interface CloudRuntimeOptions {
   connectFn?: GatewayOptions['connectFn'];
   /** 状态变化回调，用于打日志与记审计 */
   onStateChange?: (state: CloudState, detail: string) => void;
+  /** Bounded operational publication; injection only for transport timeout tests. */
+  operationalPublishTimeoutMs?: number;
 }
 
 export class CloudRuntime {
+  #connectionRevision = 0;
   #gateway: CloudGateway | undefined;
   #models = new Map<string, ProductModel>();
   #commandHandlers = new Set<(command: DownlinkCommand) => void>();
@@ -84,6 +87,9 @@ export class CloudRuntime {
     return this.#gateway !== undefined;
   }
 
+  /** Process-local generation prevents model validation and publish from crossing apply/close. */
+  get connectionRevision(): number { return this.#connectionRevision; }
+
   get state(): CloudState {
     if (!this.#config) return 'unconfigured';
     if (!this.#config.enabled) return 'disabled';
@@ -96,6 +102,7 @@ export class CloudRuntime {
    * 不 await 连接结果 —— 见文件头第 1 点。返回的 promise 只表示「拆旧建新做完了」。
    */
   async apply(config: CloudConfig | undefined): Promise<void> {
+    this.#connectionRevision += 1;
     this.#models.clear();
     await this.#teardown();
     this.#config = config;
@@ -183,6 +190,22 @@ export class CloudRuntime {
     }
   }
 
+  /** Operational events are addressed to the verified gateway, never whichever connection happens to exist later. */
+  async publishGatewayData(payload: unknown, expected: { revision: number; deviceIdentification: string; brokerUrl: string; clientId: string }): Promise<void> {
+    const gateway = this.#gateway, config = this.#config;
+    if (!gateway || !config || expected.revision !== this.#connectionRevision || expected.deviceIdentification !== config.deviceIdentification || expected.brokerUrl !== config.brokerUrl || expected.clientId !== config.clientId) throw new Error('云连接已变更，请重新校验网关物模型');
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        gateway.publishData(payload),
+        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('运维事件发布确认超时，结果未知')), this.#opts.operationalPublishTimeoutMs ?? 15_000); }),
+      ]);
+      this.#published += 1;
+    }
+    catch (error) { this.#failed += 1; throw error; }
+    finally { if (timer) clearTimeout(timer); }
+  }
+
   onCommand(handler: (command: DownlinkCommand) => void): () => void {
     this.#commandHandlers.add(handler);
     return () => this.#commandHandlers.delete(handler);
@@ -265,6 +288,7 @@ export class CloudRuntime {
   }
 
   async close(): Promise<void> {
+    this.#connectionRevision += 1;
     this.#models.clear();
     await this.#teardown();
     this.#config = undefined;

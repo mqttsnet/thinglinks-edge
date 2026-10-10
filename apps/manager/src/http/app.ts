@@ -41,6 +41,7 @@ import { registerEditorOriginGate } from './editor-origin-server.ts';
 import { registerEditorOriginEntry } from './instance/editor-origin-entry.ts';
 import { registerEditorAccess } from './instance/editor-access.ts';
 import { registerDataPolicyRoutes } from './system/data-policy.ts';
+import { registerSystemAlerts } from './system/alerts.ts';
 
 export type { ServerDeps } from './context.ts';
 
@@ -102,6 +103,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     registerSession(api, ctx);
     registerSettings(api, ctx);
     if (deps.dataPolicy) registerDataPolicyRoutes(api, ctx, deps.dataPolicy);
+    if (deps.alerts) registerSystemAlerts(api, ctx, deps.alerts);
     registerInstances(api, ctx);
     registerMetrics(api, ctx);
     registerSso(api, ctx);
@@ -144,6 +146,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   registerProxy(app, ctx);
+  if (deps.alerts) app.addHook('preClose', async () => { await deps.alerts!.close(); });
   app.addHook('onClose', async () => { ctx.disposeEditorSessions(); });
   if (deps.commandBridge) app.addHook('onClose', async () => { await deps.commandBridge!.close(); });
   if (deps.protocolDiagnostics) app.addHook('onClose', async () => { await deps.protocolDiagnostics!.close(); });

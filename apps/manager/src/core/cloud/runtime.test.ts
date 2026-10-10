@@ -72,6 +72,28 @@ test('未配置时 state 是 unconfigured，publish 直接抛错', async () => {
   await assert.rejects(() => runtime.publish({ a: 1 }), /云对接未配置/);
 });
 
+test('gateway-specific operational data cannot cross a changed connection revision', async () => {
+  const { runtime, last } = harness();
+  await runtime.apply(config()); last().goOnline();
+  const expected = { revision: runtime.connectionRevision, deviceIdentification: 'edge-gw-01', brokerUrl: config().brokerUrl, clientId: config().clientId };
+  await runtime.publishGatewayData({ devices: [] }, expected);
+  assert.equal(runtime.status().published, 1);
+  await runtime.apply(config()); last().goOnline();
+  await assert.rejects(runtime.publishGatewayData({ devices: [] }, expected), /云连接已变更/);
+  assert.equal(runtime.status().published, 1);
+  await runtime.close();
+});
+
+test('operational publication timeout reports unknown outcome instead of freezing the monitor', async () => {
+  const client = new FakeClient();
+  client.publishAsync = async () => { await new Promise<void>(() => {}); };
+  const runtime = new CloudRuntime({ connectFn: () => client as never, operationalPublishTimeoutMs: 5 });
+  await runtime.apply(config()); client.goOnline();
+  await assert.rejects(runtime.publishGatewayData({}, { revision: runtime.connectionRevision, deviceIdentification: config().deviceIdentification, brokerUrl: config().brokerUrl, clientId: config().clientId }), /结果未知/);
+  assert.equal(runtime.status().published, 0); assert.equal(runtime.status().failed, 1);
+  await runtime.close();
+});
+
 test('配置了但关闭时 state 是 disabled，不建立连接', async () => {
   const { runtime, clients } = harness();
   await runtime.apply(config({ enabled: false }));
