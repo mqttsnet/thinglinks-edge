@@ -26,7 +26,8 @@ import {
   splitBroker, joinBroker, isWs, isSecure,
   portOnSchemeChange, pathOnSchemeChange, defaultBroker,
 } from './broker-url.ts';
-import { summarizeOutage, summarizeReplay } from './outage-format.ts';
+import { summarizeOutage } from './outage-format.ts';
+import { describeCorruption, describeSpoolCapacity, summarizeSpoolReplay } from './spool-health.ts';
 import { tenantIdForForm, validateTenantForm } from './tenant-form.ts';
 import type { ReplayProgress, OutageRecord } from '../../api/types.ts';
 
@@ -49,6 +50,8 @@ const replaying = ref(false);
 let timer: number | undefined;
 
 const canReplay = computed(() => can('replay:run'));
+const currentSpool = computed(() => metrics.value?.spool ?? spool.value);
+const corruption = computed(() => describeCorruption(currentSpool.value?.corruption));
 
 /** 补传按钮为什么不能点。**必须说清楚** —— 一个灰着不解释的按钮等于没有 */
 const replayBlock = computed(() => {
@@ -56,7 +59,7 @@ const replayBlock = computed(() => {
   if (!m) return '正在读取数据面状态';
   if (!m.spool) return '未启用断网缓存，没有可补传的数据';
   if (m.cloud !== 'configured') return '云连接未配置，补传无处可发';
-  if (m.spool.pending === 0) return '当前没有积压，不需要补传';
+  if (m.spool.pending === 0 && !m.spool.corruption) return '当前没有积压，不需要补传';
   return '';
 });
 
@@ -65,11 +68,8 @@ async function doReplay() {
   try {
     const r = await api.replaySpool();
     // 报实数而不是「已触发」：现场要的是「到底补出去几条」
-    message.success(
-      r.failed > 0
-        ? `补传 ${r.sent} 条，仍有 ${r.failed} 条失败`
-        : `补传完成，共 ${r.sent} 条`,
-    );
+    if (r.failed > 0) message.warning(`已补传 ${r.sent} 条，本轮仍有失败，请查看缓存与云连接状态`);
+    else message.success(`补传完成，共 ${r.sent} 条`);
     await refresh(true);
   } catch (e) {
     message.error(e instanceof ApiError ? e.message : '补传失败');
@@ -463,9 +463,33 @@ const dbTime = (v: string | undefined) =>
           最近一次错误（{{ localTime(status.lastErrorAt) }}）：{{ status.lastError }}
         </NAlert>
 
-        <NAlert v-if="spool && spool.pending > 0" type="info" :bordered="false" style="margin-top:12px">
-          {{ summarizeReplay(replay) }}，占用 {{ mb(spool.bytes) }} MB / {{ mb(spool.maxBytes) }} MB。
-          <template v-if="replay?.etaSec === null">
+        <NAlert v-if="corruption" type="error" title="缓存损坏，已保护原文件，补传受阻" :bordered="false" style="margin-top:12px">
+          补传停在损坏位置之前，保留原缓存文件。重启不会清除保护，也不会跳过损坏记录。
+          <div class="corruption-details">
+            <span>文件 <b class="mono">{{ corruption.fileName }}</b></span>
+            <span>字节偏移 <b>{{ corruption.offset }}</b></span>
+            <span>发现时文件大小 {{ corruption.segmentBytes }} 字节</span>
+            <span>{{ corruption.reason }}</span>
+            <span>发现于 {{ localTime(corruption.detectedAt) }}</span>
+          </div>
+          <details class="recovery-guide">
+            <summary>查看恢复步骤</summary>
+            <ol>
+              <li>记录以上信息，安排维护并停止 Manager；停止 Manager 不会自动停止采集实例，维护期间 Manager 无法接收新上报。</li>
+              <li>停止其他缓存写入者，备份整个 spool 目录，包含 index.db、数据库附属文件和所有分段。控制台的业务备份不包含此目录。</li>
+              <li>由维护人员核对可靠的原始副本，离线恢复损坏文件的原始字节。不要删除分段或 index.db，也不要截短文件、修改校验值或在线改写文件。</li>
+              <li>启动 Manager 后，补传会重新校验整个受保护分段；校验通过且文件未缩短后解除保护。核对告警消失、积压减少及云端数据。</li>
+            </ol>
+            <p>校验只能发现部分损坏，不能还原丢失数据。没有可靠副本时保留现场，交由维护人员处理。</p>
+          </details>
+        </NAlert>
+
+        <NAlert v-if="currentSpool && (currentSpool.pending > 0 || corruption)" :type="corruption ? 'warning' : 'info'" :bordered="false" style="margin-top:12px">
+          {{ summarizeSpoolReplay(currentSpool, replay) }}，占用 {{ mb(currentSpool.bytes) }} MB / {{ mb(currentSpool.maxBytes) }} MB。
+          <template v-if="corruption">
+            <br /><span class="sm">待补传数不代表损坏文件中的全部原始数据；恢复前无法预计完成时间。</span>
+          </template>
+          <template v-else-if="replay?.etaSec === null">
             <br /><span class="sm muted">
               预计完成时间要有实测速率才算得出来 —— 没有就如实说没有，不猜一个数。
             </span>
@@ -517,7 +541,7 @@ const dbTime = (v: string | undefined) =>
               <span class="lb">
                 发送失败
                 <FieldHelp>
-                  <p>失败的点<b>不会丢</b>，会转入下面的断网缓存等待补传。</p>
+                  <p>失败的点会尝试转入断网缓存。缓存写满、写入失败或损坏保护拒收时，新数据可能无法保留，请查看下方状态。</p>
                   <p>这个数只增不减 —— 它记的是「历史上失败过多少点」，
                     不是「现在还有多少没发出去」。后者看下面的「待补传」。</p>
                 </FieldHelp>
@@ -536,11 +560,12 @@ const dbTime = (v: string | undefined) =>
                   丢最旧、丢最新、或拒绝新数据。</p>
                 <p>三种都会丢数据，区别只在丢哪一头 —— 现场要按业务性质选：
                   趋势类丢最旧，告警类宁可拒绝新写入也不能丢历史。</p>
+                <p>发现缓存损坏后优先保护原文件，不回收旧数据；空间不足时三种策略都拒绝新写入。</p>
               </FieldHelp>
             </h4>
             <div class="kv">
               <div>
-                <span class="lb">待补传</span>
+                <span class="lb">{{ corruption ? '已知待补传' : '待补传' }}</span>
                 <span class="num" :class="{ warn: metrics.spool.pending > 0 }">{{ metrics.spool.pending }} 条</span>
               </div>
               <div>
@@ -555,17 +580,22 @@ const dbTime = (v: string | undefined) =>
             </div>
 
             <NAlert v-if="metrics.spool.full" type="error" :bordered="false" style="margin-top:12px">
-              断网缓存<b>已写满</b>，正在按「{{ metrics.spool.policy }}」策略丢弃数据。
-              已丢弃：最旧 {{ metrics.spool.droppedOldest }} 条 ·
+              {{ describeSpoolCapacity(metrics.spool) }}
+              <br />累计计数：丢弃最旧 {{ metrics.spool.droppedOldest }} 条 ·
               最新 {{ metrics.spool.droppedNewest }} 条 ·
               拒绝写入 {{ metrics.spool.rejected }} 条。
-              请尽快恢复云链路，或扩大缓存上限。
             </NAlert>
             <NAlert
               v-else-if="metrics.spool.droppedOldest + metrics.spool.droppedNewest + metrics.spool.rejected > 0"
               type="warning" :bordered="false" style="margin-top:12px">
-              历史上曾因写满丢弃过数据：最旧 {{ metrics.spool.droppedOldest }} 条 ·
+              历史上曾丢弃或拒绝过数据：最旧 {{ metrics.spool.droppedOldest }} 条 ·
               最新 {{ metrics.spool.droppedNewest }} 条 · 拒绝写入 {{ metrics.spool.rejected }} 条。
+            </NAlert>
+            <NAlert v-if="!corruption && metrics.spool.lastReplayError" type="error" :bordered="false" style="margin-top:12px">
+              最近一次缓存补传错误：{{ metrics.spool.lastReplayError }}
+            </NAlert>
+            <NAlert v-if="!corruption && (metrics.spool.lastAppendError || metrics.spool.lastFlushError)" type="error" :bordered="false" style="margin-top:12px">
+              最近一次缓存写入错误：{{ metrics.spool.lastAppendError || metrics.spool.lastFlushError }}
             </NAlert>
           </template>
           <p v-else class="hint sec">
@@ -1071,6 +1101,14 @@ h4.sec {
 .num.bad { color: var(--error); }
 .hint { font-size: 12px; color: var(--muted); line-height: 1.7; margin: 0; }
 .hint.sec { margin-top: 18px; }
+.corruption-details { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 10px; font-size: 12px; }
+.recovery-guide { margin-top: 12px; }
+.recovery-guide summary { width: fit-content; padding: 4px 10px; border: 1px solid currentColor;
+  border-radius: 4px; cursor: pointer; font-weight: 500; }
+.recovery-guide summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.recovery-guide ol { margin: 12px 0 8px; padding-left: 22px; }
+.recovery-guide li + li { margin-top: 8px; }
+.recovery-guide p { margin: 8px 0 0; }
 
 .st { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .spacer { margin-left: auto; }

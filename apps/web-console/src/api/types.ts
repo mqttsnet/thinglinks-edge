@@ -445,6 +445,14 @@ export interface CloudConfigInput {
 }
 
 /** 字段与 Manager 的 Spool.metrics() 一一对应，不要另起名字 */
+export interface SpoolCorruption {
+  segment: number;
+  offset: number;
+  reason: string;
+  segmentBytes: number;
+  detectedAt: string;
+}
+
 export interface SpoolMetrics {
   pending: number;
   bytes: number;
@@ -457,6 +465,12 @@ export interface SpoolMetrics {
   droppedNewest: number;
   rejected: number;
   replayed: number;
+  /** 新 Manager 必回；允许旧版响应缺省。损坏时待补传数不代表全部原始数据。 */
+  corruption?: SpoolCorruption | null;
+  lastReplayError?: string;
+  lastAppendError?: string;
+  lastFlushError?: string;
+  writeHealth?: 'unknown' | 'healthy' | 'failed';
 }
 
 // ── 数据面：微批与积压（B4/B5）──────────────────────────────
