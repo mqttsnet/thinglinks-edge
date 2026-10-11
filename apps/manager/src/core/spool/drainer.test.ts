@@ -11,10 +11,28 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Spool } from './spool.ts';
 import { SpoolDrainer } from './drainer.ts';
+import { readFile, writeFile } from 'node:fs/promises';
 
 const freshSpool = () => Spool.open({
   dir: join(mkdtempSync(join(tmpdir(), 'tle-drain-')), 'spool'),
   flushIntervalMs: 5, fullPolicy: 'drop-oldest',
+});
+
+test('缓存损坏后不沿用之前成功补传的速率和预计时间', async t => {
+  const spool = await freshSpool();
+  t.after(async () => { await spool.close(); });
+  for (let n = 0; n < 4; n++) await spool.enqueue({ n });
+  const drainer = new SpoolDrainer({ spool, ready: () => true, maxRecords: 1, ratePerSec: 100,
+    send: async () => { await new Promise(resolve => setTimeout(resolve, 2)); } });
+  await drainer.trigger();
+  assert.ok(drainer.progress(3).etaSec !== null);
+  const file = join(spool.dir, '00000001.seg');
+  const bytes = await readFile(file); const next = 8 + bytes.readUInt32BE(0);
+  bytes[next + 8] = bytes[next + 8]! ^ 1; await writeFile(file, bytes);
+  assert.equal((await drainer.trigger()).failed, 1);
+  const progress = drainer.progress(3);
+  assert.equal(progress.etaSec, null); assert.equal(progress.ratePerSec, null);
+  assert.match(progress.reason, /损坏/);
 });
 
 test('热改限速只影响下一轮，不改变当前已经开始的轮次', async () => {

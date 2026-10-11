@@ -190,6 +190,9 @@ export class SpoolDrainer {
    */
   progress(pending: number): DrainProgress {
     const base = { pending, running: this.#running };
+    if (this.#o.spool.storageError) {
+      return { ...base, ratePerSec: null, etaSec: null, reason: this.#o.spool.storageError };
+    }
     if (pending <= 0) {
       return { ...base, ratePerSec: null, etaSec: null, reason: '没有待补传数据' };
     }
