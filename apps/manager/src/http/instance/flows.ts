@@ -23,6 +23,8 @@ import { checkCachedTemplateModelMappings } from '../../core/flows/templates/mod
 import { TemplateRevisionError, type FlowTemplateWithContent } from '../../core/flows/types.ts';
 import type { HttpContext } from '../context.ts';
 import { targetFor, failTemplate as fail } from './flows-target.ts';
+import { registerAcquisitions } from './acquisitions.ts';
+import { attachAcquisition } from '../../core/flows/acquisition/graph.ts';
 
 /** Reconfigure server-owned recipe copies; ordinary uploaded flows never reach this path. */
 function reconfigureCopy(saved: FlowTemplateWithContent, input: unknown): FlowTemplateWithContent {
@@ -51,6 +53,7 @@ function reconfigureCopy(saved: FlowTemplateWithContent, input: unknown): FlowTe
 export function registerFlows(api: FastifyInstance, ctx: HttpContext): void {
   const { config, db, guard, operationGate } = ctx;
   const templates = new TemplateRepo(db);
+  registerAcquisitions(api, ctx);
 
   // ── 从实例导出 ────────────────────────────────────
 
@@ -137,6 +140,12 @@ export function registerFlows(api: FastifyInstance, ctx: HttpContext): void {
             ...(template?.requirements ? { requirements: template.requirements } : {}),
           });
           if (snapshotNote) prepared.note = snapshotNote + prepared.note;
+          if (b['trackAcquisition'] === true) {
+            if (!template?.parameterValues || !ctx.repo?.key) return reply.code(400).send({ error: '当前模板没有可登记的采集参数档案' });
+            const assigned = prepared.flowsToDeploy.slice(-flows.length);
+            prepared.flowsToDeploy = [...prepared.flowsToDeploy.slice(0, -flows.length), ...attachAcquisition(id, ctx.repo.key, template, assigned)];
+            prepared.note += '已登记可单独维护的采集配置，部署后可在现场设备中更新。';
+          }
           const { flowsToDeploy: _flows, ...preview } = prepared;
           if (dryRun) return reply.send({ dryRun: true, ...preview, modelChecked });
           if (!prepared.deployable) return reply.code(409).send({ error: prepared.note, ...preview, modelChecked });

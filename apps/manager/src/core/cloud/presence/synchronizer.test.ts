@@ -123,6 +123,22 @@ test('observer aggregate keeps healthy peers but cached evidence cannot revive a
   } finally { await f.sync.close(); f.db.close(); }
 });
 
+test('diagnostics exposes per-device local evidence and cloud confirmation without triggering a probe', async () => {
+  const f = fixture();
+  try {
+    f.sync.observeUplink('i', 'd'); await f.sync.runOnce();
+    const rows = f.sync.diagnostics();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.deviceId, 'd');
+    assert.equal(rows[0]?.desiredStatus, 'ONLINE');
+    assert.equal(rows[0]?.confirmedStatus, 'ONLINE');
+    assert.equal(rows[0]?.sources[0]?.instanceId, 'i');
+    const before = f.queries.length;
+    assert.equal(f.sync.diagnostics('missing').length, 0);
+    assert.equal(f.queries.length, before);
+  } finally { await f.sync.close(); f.db.close(); }
+});
+
 test('a stopped-container snapshot taken before fresh ingestion cannot overwrite that new evidence', async () => {
   const f = fixture();
   let delay = false; let resolve!: (rows: { id: string; running: boolean }[]) => void;

@@ -27,6 +27,7 @@ import { registerField } from './edge/field.ts';
 import { registerBackup } from './archive/backup.ts';
 import { registerCloud } from './cloud/config.ts';
 import { registerCloudModel } from './cloud/model.ts';
+import { registerCloudPresence } from './cloud/presence.ts';
 import { registerEdgeCommands } from './edge/commands.ts';
 import { registerDiag } from './diag/index.ts';
 import { registerTemplates } from './instance/templates.ts';
@@ -46,6 +47,7 @@ import { registerEditorOriginEntry } from './instance/editor-origin-entry.ts';
 import { registerEditorAccess } from './instance/editor-access.ts';
 import { registerDataPolicyRoutes } from './system/data-policy.ts';
 import { registerSystemAlerts } from './system/alerts.ts';
+import { registerDashboard } from './system/dashboard.ts';
 
 export type { ServerDeps } from './context.ts';
 
@@ -115,6 +117,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     registerAudit(api, ctx, audit);
     if (deps.dataPolicy) registerDataPolicyRoutes(api, ctx, deps.dataPolicy);
     if (deps.alerts) registerSystemAlerts(api, ctx, deps.alerts);
+    registerDashboard(api, ctx, { alerts: deps.alerts });
     registerInstances(api, ctx);
     registerMetrics(api, ctx);
     registerSso(api, ctx);
@@ -125,6 +128,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     registerBackup(api, ctx);
     registerCloud(api, ctx);
     registerCloudModel(api, ctx);
+    registerCloudPresence(api, ctx);
     if (deps.commandBridge) registerEdgeCommands(api, ctx, deps.commandBridge);
     if (deps.protocolDiagnostics) { registerProtocolDiagnostics(api, ctx); registerEdgeProtocolDiagnostics(api, ctx); }
     registerDiag(api, ctx);

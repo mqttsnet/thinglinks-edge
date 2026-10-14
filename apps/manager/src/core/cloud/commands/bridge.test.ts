@@ -140,7 +140,8 @@ test('declared commands lease once, require instance/token ownership, persist re
         await assert.rejects(() => f.bridge.complete('b', leased.id, { leaseToken: leased.leaseToken, ok: true }), /归属|实例/);
         await assert.rejects(() => f.bridge.complete('a', leased.id, { leaseToken: 'wrong', ok: true }), /令牌/);
         await f.bridge.complete('a', leased.id, { leaseToken: leased.leaseToken, ok: true, result: { value: 5 } });
-        assert.equal(f.replies[0]?.mid, 1);
+    assert.equal(f.replies[0]?.mid, 1);
+    assert.equal(String((f.replies[0]?.body as { commandIdentification?: string | number }).commandIdentification), '1');
         assert.equal(f.replies[0]?.body.errCode, 0);
         assert.equal(f.replies[0]?.body.msgType, 'deviceRsp');
         await f.bridge.receive(f.command());

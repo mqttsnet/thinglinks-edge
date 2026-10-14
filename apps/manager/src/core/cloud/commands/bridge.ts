@@ -298,7 +298,7 @@ export class CommandBridge {
         for (const row of rows) {
             this.#db.prepare('UPDATE cloud_command SET reply_attempts=reply_attempts+1 WHERE id=?').run(row.id);
             try {
-                await this.#cloud.publishCommandResponse(normalizeMid(row.mid), { deviceIdentification: row.device_id, msgType: 'deviceRsp', serviceCode: row.service_code, cmd: row.cmd, errCode: row.status === 'succeeded' ? 0 : 1, params: row.result_json ? JSON.parse(row.result_json) : {}, errMsg: row.error }, row.gateway_id);
+                await this.#cloud.publishCommandResponse(normalizeMid(row.mid), { commandIdentification: normalizeMid(row.mid), deviceIdentification: row.device_id, msgType: 'deviceRsp', serviceCode: row.service_code, cmd: row.cmd, errCode: row.status === 'succeeded' ? 0 : 1, params: row.result_json ? JSON.parse(row.result_json) : {}, errMsg: row.error }, row.gateway_id);
                 this.#db.prepare("UPDATE cloud_command SET reply_pending=0,reply_error='' WHERE id=?").run(row.id);
             }
             catch (error) {

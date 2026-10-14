@@ -3,6 +3,18 @@ import { ownedDevices, successfulDevices } from './results.ts';
 import { withDeadline } from './deadline.ts';
 
 export type PresenceState = 'ONLINE' | 'OFFLINE';
+export interface PresenceDiagnostic {
+  deviceId: string;
+  desiredStatus: PresenceState | null;
+  confirmedStatus: PresenceState | null;
+  confirmedAt: string | null;
+  failures: number;
+  nextAttemptAt: string | null;
+  observed: number;
+  sourceConflict: boolean;
+  sources: { instanceId: string; state: boolean | null; activity: number }[];
+  lastError: string;
+}
 export interface PresenceCloud {
   status(): { state: string; deviceIdentification: string };
   onStateChange(handler: () => void): () => void;
@@ -129,6 +141,38 @@ export class PresenceSynchronizer {
     this.#unsubscribe?.(); this.#unsubscribe = undefined;
     // Cancel transport waits and await the owned round; no timer or late state mutation survives close.
     await this.#round;
+  }
+
+  /** Read-only, per-device cloud-edge evidence for the operator console. */
+  diagnostics(instanceId?: string): PresenceDiagnostic[] {
+    this.#selectGateway();
+    const rows = this.#gatewayId
+      ? this.#o.db.prepare(`SELECT device_id, instance_id, confirmed_status, source_conflict
+          FROM cloud_presence WHERE gateway_id=?${instanceId ? ' AND instance_id=?' : ''}
+          ORDER BY device_id, instance_id`).all(...(instanceId ? [this.#gatewayId, instanceId] : [this.#gatewayId])) as
+          { device_id: string; instance_id: string; confirmed_status: PresenceState | null; source_conflict: number }[]
+      : [];
+    const byDevice = new Map<string, PresenceDiagnostic>();
+    for (const [deviceId, device] of this.#devices) {
+      const sources = [...device.sources.entries()]
+        .filter(([id]) => !instanceId || id === instanceId)
+        .map(([id, source]) => ({ instanceId: id, state: source.online ?? null, activity: source.activity }));
+      if (instanceId && !sources.length) continue;
+      byDevice.set(deviceId, { deviceId, desiredStatus: this.#desired(device) ?? null,
+        confirmedStatus: device.confirmed ?? null,
+        confirmedAt: device.confirmedAt ? new Date(device.confirmedAt).toISOString() : null,
+        failures: device.failures, nextAttemptAt: device.nextAttemptAt ? new Date(device.nextAttemptAt).toISOString() : null,
+        observed: device.observed, sourceConflict: device.offlineBlocked, sources, lastError: this.#lastError });
+    }
+    for (const row of rows) {
+      const current = byDevice.get(row.device_id);
+      if (current) { current.sourceConflict ||= row.source_conflict === 1; continue; }
+      byDevice.set(row.device_id, { deviceId: row.device_id, desiredStatus: null,
+        confirmedStatus: row.confirmed_status, confirmedAt: null, failures: 0, nextAttemptAt: null,
+        observed: 0, sourceConflict: row.source_conflict === 1,
+        sources: [{ instanceId: row.instance_id, state: null, activity: 0 }], lastError: this.#lastError });
+    }
+    return [...byDevice.values()].sort((a, b) => a.deviceId.localeCompare(b.deviceId));
   }
 
   #newDevice(): Device {

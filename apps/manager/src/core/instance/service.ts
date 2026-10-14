@@ -172,7 +172,7 @@ export interface InstanceServiceOptions {
   allowedImageTags: string[];
   /** 校验端口时是否探测宿主实际占用；测试可关掉 */
   probeHostPorts?: boolean;
-  /** 创建前宿主资源读数；生产使用真实读数，隔离测试可注入稳定快照。 */
+  /** 资源监测、后台趋势和创建前检查共用；生产读取数据目录所在磁盘，隔离测试可注入快照。 */
   readHostStats?: (() => Promise<HostStats>) | undefined;
   /** 实例 HTTP 基址解析；生产按容器名，验证时可注入 */
   upstreamFor?: ((instanceId: string) => string) | undefined;
@@ -209,7 +209,7 @@ export class InstanceService {
   get dockerHandle(): DockerClient['raw'] { return this.o.docker.raw; }
 
   async hostStats(): Promise<HostStats> {
-    return readHostStats();
+    return this.o.readHostStats?.() ?? readHostStats();
   }
 
   /** 三层探针：容器 / 应用 / 业务 */
@@ -283,7 +283,7 @@ export class InstanceService {
     if (this.o.repo.get(input.id)) throw new ServiceError(`实例 ${input.id} 已存在`);
 
     // 宿主资源逼近上限时阻止创建，而不是等它把机器压垮
-    const host = await (this.o.readHostStats?.() ?? readHostStats());
+    const host = await this.hostStats();
     const exhausted = isExhausted(host);
     if (exhausted.exhausted) {
       throw new ServiceError(`${exhausted.reason}，已阻止创建新实例`);
