@@ -15,7 +15,7 @@ import {
 } from 'naive-ui';
 import { api, ApiError } from '../../api/client';
 import type {
-  CloudConfigView, CloudStatus, CloudTenantView, SpoolMetrics, CipherFlag, EdgeMetrics,
+  CloudConfigView, CloudStatus, CloudTenantView, CloudPresenceDiagnostic, SpoolMetrics, CipherFlag, EdgeMetrics,
   TlsMode, CertSummary, BrokerScheme, MqttVersion,
 } from '../../api/types';
 import {
@@ -39,6 +39,7 @@ const saving = ref(false);
 const config = ref<CloudConfigView | null>(null);
 const tenant = ref<CloudTenantView | null>(null);
 const status = ref<CloudStatus | null>(null);
+const presence = ref<CloudPresenceDiagnostic[]>([]);
 const spool = ref<SpoolMetrics | null>(null);
 /** 补传进度与预计完成。etaSec 为 null 时由 reason 说明原因，界面照原样转述 */
 const replay = ref<ReplayProgress | null>(null);
@@ -161,6 +162,7 @@ async function refresh(quiet = false) {
     spool.value = r.spool;
     replay.value = r.replay;
     outages.value = r.outages;
+    presence.value = (await api.cloudPresence().catch(() => ({ devices: [] } as { devices: CloudPresenceDiagnostic[] }))).devices;
     // 单独一路，失败不影响上面的连接状态显示
     metrics.value = await api.edgeMetrics().catch(() => null);
     // 只在非静默刷新时回填表单，否则用户正在输入的内容会被轮询冲掉
@@ -495,6 +497,22 @@ const dbTime = (v: string | undefined) =>
             </span>
           </template>
         </NAlert>
+      </NCard>
+
+      <NCard v-if="status?.configured" class="card" :bordered="false">
+        <div class="head"><h3>子设备云边诊断</h3><NButton size="small" @click="refresh()">刷新诊断</NButton></div>
+        <p class="hint">现场采集、Cloud 归属核验和云端状态确认分开显示；失败不会自动改绑设备。</p>
+        <div v-if="presence.length" class="presence-diagnostics">
+          <div v-for="item in presence" :key="item.deviceId" class="presence-row">
+            <span class="mono">{{ item.deviceId }}</span>
+            <NTag size="small" :type="item.desiredStatus === 'ONLINE' && item.confirmedStatus === 'ONLINE' ? 'success' : item.sourceConflict ? 'error' : 'warning'">
+              现场 {{ item.desiredStatus ?? '待确认' }} · 云端 {{ item.confirmedStatus ?? '待确认' }}
+            </NTag>
+            <span class="muted">来源 {{ item.sources.length }} · 成功采样 {{ item.observed }} 次 · 失败 {{ item.failures }} 次</span>
+            <span v-if="item.sourceConflict || item.lastError" class="error-text">{{ item.sourceConflict ? '来源不完整，需人工核对' : item.lastError }}</span>
+          </div>
+        </div>
+        <p v-else class="hint">当前没有可展示的子设备状态证据。</p>
       </NCard>
 
       <!-- 第一屏半：数据面明细。紧跟状态卡，回答「数据到底走没走出去」 -->

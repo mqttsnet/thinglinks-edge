@@ -28,9 +28,12 @@ import type {
 } from '../../api/types';
 import FieldHelp from '../../components/FieldHelp.vue';
 import RefreshButton from '../../components/RefreshButton.vue';
+import AcquisitionDialog from '../flows/components/AcquisitionDialog.vue';
+import { canOperate } from '../../api/permissions';
 
 const router = useRouter();
 const message = useMessage();
+const acquisitionDialog = ref<InstanceType<typeof AcquisitionDialog>>();
 
 const loading = ref(true);
 const manualRefreshing = ref(false);
@@ -377,6 +380,8 @@ function qualityBad(q: string): boolean {
             </button>
 
             <div v-if="expanded.has(keyOf(d))" class="tags">
+              <NButton v-if="canOperate(d.instanceId)" size="small" type="primary" secondary style="margin-bottom:12px"
+                :disabled="deviceStatus(d).instanceUnavailable" @click="acquisitionDialog?.open(d.instanceId, d.nodeId)">修改采集配置</NButton>
               <NAlert v-if="tagErrors.get(keyOf(d))" type="error" :bordered="false">{{ tagErrors.get(keyOf(d)) }}，已保留上次点位数据；点击刷新可重试。</NAlert>
               <NAlert v-if="deviceStatus(d).instanceUnavailable" type="default" :bordered="false" class="last-values-note">
                 {{ deviceStatus(d).label }}。以下保留最后一次采集值，可结合更新时间查看。
@@ -553,6 +558,7 @@ function qualityBad(q: string): boolean {
         </template>
       </div>
     </NSpin>
+    <AcquisitionDialog ref="acquisitionDialog" @updated="refreshField" />
   </div>
 </template>
 

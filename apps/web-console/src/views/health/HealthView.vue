@@ -26,6 +26,7 @@ import StatusStrip from '../../components/StatusStrip.vue';
 import FieldHelp from '../../components/FieldHelp.vue';
 import RefreshButton from '../../components/RefreshButton.vue';
 import { createRefreshTask } from '../../api/refresh-task';
+import { instanceUptimeLabel } from './health-status';
 
 const router = useRouter();
 const message = useMessage();
@@ -163,14 +164,6 @@ function duration(sec: number): string {
   const h = Math.floor(min / 60);
   if (h < 24) return `${h} 小时 ${min % 60} 分`;
   return `${Math.floor(h / 24)} 天 ${h % 24} 小时`;
-}
-
-/** 运行时长：连续运行多久，是判断「是不是偷偷重启过」的第一眼线索 */
-function uptime(startedAt: string | null): string {
-  if (!startedAt) return '—';
-  const ms = Date.now() - new Date(startedAt).getTime();
-  if (!Number.isFinite(ms) || ms < 0) return '—';
-  return duration(ms / 1000);
 }
 
 function currentOf(h: InstanceHealth, field: 'cpuPercent' | 'memUsedMb' | 'latencyMs'): string {
@@ -311,7 +304,7 @@ const shares = computed(() => {
             <div class="stat">
               <div class="sr">
                 <span class="lb">状态带 · 最近 {{ RANGES.find((r) => r.value === range)?.label }}</span>
-                <span class="hint">连续运行 {{ uptime(h.container.startedAt) }}</span>
+                <span class="hint">{{ instanceUptimeLabel(h) }}</span>
               </div>
               <StatusStrip :points="statusPoints(h.id)" />
             </div>

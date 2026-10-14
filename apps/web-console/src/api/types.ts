@@ -421,6 +421,19 @@ export interface CloudStatus {
   failed: number;
 }
 
+export interface CloudPresenceDiagnostic {
+  deviceId: string;
+  desiredStatus: 'ONLINE' | 'OFFLINE' | null;
+  confirmedStatus: 'ONLINE' | 'OFFLINE' | null;
+  confirmedAt: string | null;
+  failures: number;
+  nextAttemptAt: string | null;
+  observed: number;
+  sourceConflict: boolean;
+  sources: { instanceId: string; state: boolean | null; activity: number }[];
+  lastError: string;
+}
+
 /** 保存请求。密钥字段留 undefined 表示不修改，传空串才是清空 */
 export interface CloudConfigInput {
   tenantId: string;
@@ -733,6 +746,7 @@ export interface TemplateMetadataInput {
   protocols?: string[];
 }
 export interface TemplateApplyOptions {
+  trackAcquisition?: boolean;
   expectedRevision?: string;
   mode?: TemplateDeployMode;
   parameters?: Record<string, unknown>;

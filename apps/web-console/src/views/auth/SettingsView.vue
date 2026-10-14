@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { NTabs, NTab, NAlert } from 'naive-ui';
 import SecuritySettingsPanel from './settings/SecuritySettingsPanel.vue';
 import DataPolicyPanel from './settings/DataPolicyPanel.vue';
@@ -8,7 +9,9 @@ import OperationsAlertsPanel from './settings/OperationsAlertsPanel.vue';
 import { usePermissions } from '../../api/permissions';
 import RefreshButton from '../../components/RefreshButton.vue';
 import { createSettingsPermissions } from './settings/settings-permissions';
-const tab = ref('security');
+const route = useRoute();
+const requestedTab = () => route.query.tab === 'data' || route.query.tab === 'alerts' ? route.query.tab : 'security';
+const tab = ref(requestedTab());
 const { perms, loadPermissions } = usePermissions();
 const permissions = createSettingsPermissions({ load: () => loadPermissions(true), read: () => perms.value });
 async function refreshPermissions() {
@@ -16,6 +19,10 @@ async function refreshPermissions() {
   if (!permissions.canManage.value && tab.value === 'alerts') tab.value = 'security';
 }
 onMounted(() => { void refreshPermissions(); });
+watch(() => route.query.tab, () => {
+  const next = requestedTab();
+  tab.value = next === 'alerts' && !permissions.canManage.value ? 'security' : next;
+});
 </script>
 
 <template>

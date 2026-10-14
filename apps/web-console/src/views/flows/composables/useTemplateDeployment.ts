@@ -85,7 +85,10 @@ export function useTemplateDeployment(onSaved: () => void, onDeployed: (note: st
     const ticket = gate.begin();
     preview.value = null; error.value = ''; previewing.value = true;
     try {
-      const result = await api.previewApply(instanceId.value, template.id, templateApplyOptions(template, mode.value, parameters.value, undefined, configurationSource.value));
+      const result = await api.previewApply(instanceId.value, template.id, {
+        ...templateApplyOptions(template, mode.value, parameters.value, undefined, configurationSource.value),
+        ...(parametersEditable.value ? { trackAcquisition: true } : {}),
+      });
       if (gate.current(ticket)) preview.value = result;
     } catch (e) {
       if (gate.current(ticket)) error.value = errorText(e, '预览失败，请检查参数后重试');
@@ -99,7 +102,8 @@ export function useTemplateDeployment(onSaved: () => void, onDeployed: (note: st
     applying.value = true; error.value = '';
     try {
       const result = await api.applyTemplate(instanceId.value, target.value.id,
-        templateApplyOptions(target.value, mode.value, parameters.value, preview.value?.revision, configurationSource.value));
+        { ...templateApplyOptions(target.value, mode.value, parameters.value, preview.value?.revision, configurationSource.value),
+          ...(parametersEditable.value ? { trackAcquisition: true } : {}) });
       visible.value = false;
       onDeployed(result.note || `已部署 ${result.nodeCount} 个节点`);
     } catch (e) {

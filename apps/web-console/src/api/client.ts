@@ -9,7 +9,7 @@ import type {
   SessionUser, LoginResult, SetupState, SettingsView, SystemSettings, TotpStatus, TotpSetup, Instance, InstanceHealth, HostStats, HealthSummary, CreateInstanceBody,
   MetricsRange, MetricsSeries, VersionInfo, ImageOption,
   ImageUpgradeResult, TagHistory, NpmSource, NodeSearchHit,
-  CloudConfigView, CloudConfigInput, CloudStatus, CloudTenantView, SpoolMetrics,
+  CloudConfigView, CloudConfigInput, CloudStatus, CloudTenantView, CloudPresenceDiagnostic, SpoolMetrics,
   ReplayProgress, OutageRecord,
   UserRecord, GrantRecord, MyPermissions, BackupInspect, Role, GrantLevel,
   FieldDeviceRecord, FieldTagRecord, FieldSummary, ProbeResult,
@@ -245,6 +245,8 @@ export const api = {
     replay: ReplayProgress | null;
     outages: OutageRecord[] | null;
   }>('/api/cloud'),
+
+  cloudPresence: (instanceId?: string) => request<{ gatewayId: string; cloudState: string; devices: CloudPresenceDiagnostic[] }>(`/api/cloud/presence${qs({ instanceId })}`),
 
   saveCloud: (input: CloudConfigInput) =>
     request<{ tenant: CloudTenantView; config: CloudConfigView; status: CloudStatus }>('/api/cloud', {

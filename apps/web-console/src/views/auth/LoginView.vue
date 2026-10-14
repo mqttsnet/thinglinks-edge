@@ -7,6 +7,7 @@ import { api, ApiError } from '../../api/client';
 import ProductLogo from '../../product/ProductLogo.vue';
 import ProductCopyright from '../../product/ProductCopyright.vue';
 import { useProduct } from '../../product/useProduct';
+import { loginDestination } from '../../auth/navigation';
 
 const router = useRouter();
 const route = useRoute();
@@ -60,7 +61,7 @@ onMounted(async () => {
   try {
     const { user } = await api.me();
     if (user.mustChangePassword) mustChange.value = true;
-    else await router.replace('/instances');
+    else await router.replace(loginDestination(route.query['redirect']));
   } catch { /* 未登录，停在登录页 */ }
 });
 
@@ -74,7 +75,7 @@ async function submitSetup() {
     // 设置成功即已登录，不必再输一遍刚定好的口令
     await api.setup(setupName.value.trim(), setupPw.value, setupInstallToken.value || undefined);
     message.success('管理员账号已创建');
-    await router.replace('/instances');
+    await router.replace(loginDestination(route.query['redirect']));
   } catch (e) {
     message.error(e instanceof ApiError ? e.message : '创建失败');
     // 窗口过期这类状态会变，重新取一次让界面跟上
@@ -123,7 +124,7 @@ async function afterLogin(mustChangePassword: boolean) {
     oldPassword.value = password.value;
     message.warning('首次登录，请先修改初始口令');
   } else {
-    await router.replace('/instances');
+    await router.replace(loginDestination(route.query['redirect']));
   }
 }
 

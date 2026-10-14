@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router';
 import { api, ApiError, basePath } from './api/client';
 import { can, loadPermissions } from './api/permissions';
+import { safeReturnPath } from './auth/navigation';
 
 const routes: RouteRecordRaw[] = [
   { path: '/login', name: 'login', component: () => import('./views/auth/LoginView.vue'), meta: { anon: true } },
@@ -8,7 +9,8 @@ const routes: RouteRecordRaw[] = [
     path: '/',
     component: () => import('./layout/AppShell.vue'),
     children: [
-      { path: '', redirect: '/instances' },
+      { path: '', redirect: '/dashboard' },
+      { path: 'dashboard', name: 'dashboard', component: () => import('./views/dashboard/DashboardView.vue') },
       { path: 'audit', name: 'audit', component: () => import('./views/audit/AuditView.vue'), meta: { need: 'system:manage' } },
       { path: 'about', name: 'about', component: () => import('./views/about/AboutView.vue') },
       { path: 'instances', name: 'instances', component: () => import('./views/instance/InstancesView.vue') },
@@ -65,7 +67,7 @@ router.beforeEach(async (to) => {
   try {
     const { user } = await api.me();
     if (user.mustChangePassword && to.name !== 'login') {
-      return { name: 'login', query: { mustChange: '1' } };
+      return { name: 'login', query: { mustChange: '1', redirect: safeReturnPath(to.fullPath) ?? '/dashboard' } };
     }
     /*
      * 全站强制两步验证、而这个人还没绑：只放行设置页（绑定就在那儿）。
@@ -78,17 +80,19 @@ router.beforeEach(async (to) => {
       return { name: 'settings' };
     }
     /*
-     * 权限不够的页面直接送回实例页，而不是让它渲染出来再满屏 403。
+     * 权限不够的页面直接送回仪表盘，而不是让它渲染出来再满屏 403。
      * 这只是**导航体验**：后端每条路由仍然自己判权，绕过这里也拿不到数据。
      */
     const need = to.meta['need'];
     if (typeof need === 'string') {
       await loadPermissions();
-      if (!can(need)) return { name: 'instances' };
+      if (!can(need)) return { name: 'dashboard' };
     }
     return true;
   } catch (e) {
-    if (e instanceof ApiError && e.status === 401) return { name: 'login' };
+    if (e instanceof ApiError && e.status === 401) {
+      return { name: 'login', query: { redirect: safeReturnPath(to.fullPath) ?? '/dashboard' } };
+    }
     throw e;
   }
 });

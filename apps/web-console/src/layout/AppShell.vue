@@ -38,6 +38,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: '运行',
     items: [
+      { name: 'dashboard', title: '仪表盘', icon: 'M3 3h5v6H3ZM11 3h6v4h-6ZM3 12h5v5H3ZM11 10h6v7h-6Z' },
       { name: 'instances', title: '实例', icon: 'M3 5.2C3 4 5 3 8.5 3S14 4 14 5.2 12 7.4 8.5 7.4 3 6.4 3 5.2ZM3 5.2v9.6c0 1.2 2 2.2 5.5 2.2s5.5-1 5.5-2.2V5.2M3 10c0 1.2 2 2.2 5.5 2.2S14 11.2 14 10' },
       { name: 'health', title: '健康监测', icon: 'M2 9h3l2-5 3 10 2-5h3' },
       // 放在实例旁边而不是「系统」组：套模板是产线上的日常动作，
