@@ -72,8 +72,8 @@ import {
 } from './core/proxy.ts';
 import { recordAudit } from './core/db.ts';
 import { join, resolve } from 'node:path';
-import { readFile } from 'node:fs/promises';
-import { restoreBackup } from './core/archive/backup.ts';
+import { restoreBackupFile } from './core/archive/backup-file.ts';
+import { preflightBackupRestore } from './core/archive/restore-preflight.ts';
 import { assertNoRestoreTransaction, recoverRestoreTransaction } from './core/archive/restore-transaction.ts';
 import { existsSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -324,10 +324,11 @@ export async function assertRestoreWritersStopped(config: Pick<ReturnType<typeof
  * 在线做等于自找损坏。正确姿势是停止 Manager 和全部目标实例 → 恢复 → 再启动。
  */
 async function runRestore(argv: string[]): Promise<void> {
-  const usage = '用法：node dist/index.js restore <备份文件> [--force] 或 restore --recover';
+  const usage = '用法：node dist/index.js restore <备份文件> [--check|--force] 或 restore --recover';
   const files = argv.filter((arg) => !arg.startsWith('--'));
   const recover = argv.includes('--recover');
-  if (argv.some((arg) => arg.startsWith('--') && !['--force', '--recover'].includes(arg))
+  if (argv.some((arg) => arg.startsWith('--') && !['--check', '--force', '--recover'].includes(arg))
+    || (argv.includes('--check') && argv.includes('--force'))
     || (recover ? argv.length !== 1 : files.length !== 1)) throw new Error(usage);
   const config = loadConfig();
   if (resolve(config.dataDir) !== resolve(config.dataRoot, 'manager')
@@ -342,10 +343,15 @@ async function runRestore(argv: string[]): Promise<void> {
   }
   await assertNoRestoreTransaction(config.dataRoot);
   const key = deriveKey(loadMasterKey(), 'thinglinks-edge:instance-cred');
-  const archive = await readFile(files[0]!);
-
-  const manifest = await restoreBackup({
-    archive, dataRoot: config.dataRoot, key,
+  if (argv.includes('--check')) {
+    const result = await preflightBackupRestore({ path: files[0]!, key, dataRoot: config.dataRoot,
+      assertQuiesced: () => assertRestoreWritersStopped(config) });
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+  const manifest = await restoreBackupFile({
+    path: files[0]!, dataRoot: config.dataRoot, key,
     ignoreKeyMismatch: argv.includes('--force'),
     assertQuiesced: () => assertRestoreWritersStopped(config),
   });
@@ -619,6 +625,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
     db, repo, docker, gate: operationGate,
     removalLifecycle: diagnosticRemovalLifecycle(diagnosticStore, docker),
     instanceDataRoot: config.instanceDataRoot,
+    readHostStats: () => readHostStats(config.dataDir),
     platformPackages: platformNodeServices.platformPackages,
     pendingStartCompletion,
     basePath: config.basePath,
