@@ -10,18 +10,19 @@ import { paginateRows } from '../../components/table-pagination';
 import { MODBUS_READ_BATCH_SIZE } from './read-limits';
 
 const props = defineProps<{ instanceId: string; values: Record<string, unknown>; canRead: boolean; ready: boolean; disabled?: boolean }>();
-const emit = defineEmits<{ activeChange: [active: boolean]; 'update:values': [values: Record<string, unknown>] }>();
+const emit = defineEmits<{ activeChange: [active: boolean]; verifiedChange: [verified: boolean]; 'update:values': [values: Record<string, unknown>] }>();
 const state = shallowRef<ModbusReadState>({ task: null, pending: false, error: '' });
 const session = createModbusReadSession({
   start: async (id, connection) => (await api.startModbusDiagnostic(id, connection, AbortSignal.timeout(20000))).task,
-  get: async (id, task) => (await api.protocolDiagnostic(id, task, AbortSignal.timeout(8000))).task,
-  list: async id => (await api.protocolDiagnostics(id, AbortSignal.timeout(8000))).tasks,
-  cancel: async (id, task) => (await api.cancelProtocolDiagnostic(id, task, AbortSignal.timeout(15000))).task,
+  get: async (id, task) => (await api.protocolReadTask(id, task, AbortSignal.timeout(8000))).task,
+  list: async id => (await api.protocolReadTasks(id, AbortSignal.timeout(8000))).tasks,
+  cancel: async (id, task) => (await api.cancelProtocolRead(id, task, AbortSignal.timeout(15000))).task,
 }, value => { state.value = value; });
 const configuration = computed(() => modbusReadConnection(props.values));
-const task = computed(() => state.value.task);
-const pendingCleanup = computed(() => Boolean(task.value && task.value.cleanup !== 'done'));
-const reading = computed(() => state.value.pending || diagnosticRunning(task.value));
+const activeTask = computed(() => state.value.task);
+const task = computed(() => activeTask.value?.protocol === 'modbus-tcp' ? activeTask.value as ProtocolDiagnosticTask : null);
+const pendingCleanup = computed(() => Boolean(activeTask.value && activeTask.value.cleanup !== 'done'));
+const reading = computed(() => state.value.pending || diagnosticRunning(activeTask.value));
 const stale = computed(() => Boolean(task.value && !sameReadConnection({ ...task.value.connection }, props.values)));
 const mapped = computed(() => task.value?.result && !stale.value ? previewRegisterPoints(task.value.result.registers, props.values.points,
   typeof props.values.serviceCode === 'string' ? props.values.serviceCode : '') : []);
@@ -38,8 +39,9 @@ const labels: Record<ProtocolDiagnosticTask['state'], string> = {
   failed: '试读失败', cancelled: '试读已取消', 'cleanup-required': '需要清理临时连接',
 };
 watch(() => [props.instanceId, props.canRead] as const, ([id, allowed]) => { void session.select(allowed ? id : ''); }, { immediate: true });
-watch([reading, () => state.value.error], () => emit('activeChange', reading.value && !state.value.error), { immediate: true });
-onBeforeUnmount(() => { session.dispose(); emit('activeChange', false); });
+watch([reading, pendingCleanup], () => emit('activeChange', reading.value || pendingCleanup.value), { immediate: true });
+watch([task, stale, mapped], () => emit('verifiedChange', Boolean(task.value?.state === 'succeeded' && task.value.cleanup === 'done' && !stale.value && mapped.value.every(point => !point.error))), { immediate: true });
+onBeforeUnmount(() => { session.dispose(); emit('activeChange', false); emit('verifiedChange', false); });
 function start() { if (canStart.value && configuration.value.connection) void session.start(configuration.value.connection); }
 function reuseConnection() {
   if (task.value && !props.disabled && task.value.cleanup === 'done') emit('update:values', { ...props.values, ...task.value.connection });
@@ -60,10 +62,15 @@ function reuseConnection() {
       <NButton type="primary" secondary :disabled="!canStart" :loading="state.pending && !task" @click="start">试读一次</NButton>
       <NButton v-if="instanceId && canRead" :disabled="state.pending || disabled" @click="session.refresh">刷新试读状态</NButton>
       <NButton v-if="pendingCleanup" :loading="state.pending" :disabled="state.pending || disabled" @click="session.cancel">
-        {{ task?.cleanup === 'failed' ? '重试清理' : '取消试读' }}
+        {{ activeTask?.cleanup === 'failed' ? '重试清理' : '取消试读' }}
       </NButton>
     </div>
     <NAlert v-if="state.error" type="warning" :bordered="false" class="notice">{{ state.error }}</NAlert>
+    <NAlert v-if="activeTask && !task" :type="activeTask.cleanup === 'done' ? 'info' : 'warning'" :bordered="false" class="notice"
+      :title="activeTask.cleanup === 'done' ? '其他协议的试读任务已结束' : '其他协议的试读任务尚未完成'">
+      {{ activeTask.protocol }} · {{ labels[activeTask.state] }}。{{ activeTask.cleanup === 'done' ? '临时连接已清理，可以开始 Modbus 试读。' : '请使用上方按钮取消试读或重试清理，再继续当前配置。' }}
+      <p v-if="activeTask.error">{{ activeTask.error.message }}</p>
+    </NAlert>
     <template v-if="task">
       <NAlert :type="task.state === 'succeeded' ? 'success' : task.state === 'failed' || task.state === 'cleanup-required' ? 'warning' : 'info'"
         :bordered="false" class="notice" :title="labels[task.state]" aria-live="polite">

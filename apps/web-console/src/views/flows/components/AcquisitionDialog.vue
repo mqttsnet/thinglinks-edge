@@ -8,6 +8,10 @@ import { createPreviewGate } from '../template-model';
 import TemplateParameters from './TemplateParameters.vue';
 import CloudModelAssist from './CloudModelAssist.vue';
 import { useCloudModel } from '../composables/useCloudModel';
+import { sourceBuiltinId } from '../template-model';
+import ModbusPointEditor from '../protocols/modbus/ModbusPointEditor.vue';
+import SparsePointImport from '../protocols/modbus/SparsePointImport.vue';
+import ParameterFields from './ParameterFields.vue';
 
 const emit = defineEmits<{ updated: [] }>();
 const message = useMessage();
@@ -17,6 +21,8 @@ const items = ref<AcquisitionSummary[]>([]), detail = ref<AcquisitionDetail | nu
 const values = ref<Record<string, unknown>>({}), preview = ref<AcquisitionPreview | null>(null);
 const action = ref<AcquisitionAction>('update');
 const template = computed(() => detail.value?.template ?? null);
+const sparseModbus = computed(() => template.value && sourceBuiltinId(template.value) === 'builtin:modbus-points');
+const pointSchema = computed(() => fields.value.find(field => field.key === 'points' && field.type === 'table'));
 const cloudModel = useCloudModel(values, template, visible);
 const gate = createPreviewGate(), loadGate = createPreviewGate();
 const busy = computed(() => loading.value || checking.value || applying.value);
@@ -105,6 +111,9 @@ defineExpose({ open });
           <template #cloud-assist><CloudModelAssist :result="cloudModel.result.value" :loading="cloudModel.loading.value" :error="cloudModel.error.value"
             :stale="cloudModel.stale.value" :allowed="cloudModel.allowed.value" :has-identity="cloudModel.hasIdentity.value"
             :disabled="busy" :issues="cloudModel.issues.value" @query="cloudModel.query" /></template>
+          <template #point-assist><SparsePointImport v-if="sparseModbus" v-model:values="values" :disabled="busy || !allowed" /></template>
+          <template #point-fields><ModbusPointEditor v-if="sparseModbus && pointSchema" :field="pointSchema" v-model:values="values" :disabled="busy || !allowed" :options-for="cloudModel.optionsFor" />
+            <ParameterFields v-else :fields="fields.filter(field => field.key === 'points')" v-model:values="values" :disabled="busy || !allowed" :options-for="cloudModel.optionsFor" /></template>
         </TemplateParameters>
         <NAlert type="info" :bordered="false" class="notice">只维护选中的采集流程，目标采集会短暂重连。原始采集值和历史记录保留；配置写入成功后仍需观察新数据是否正常。</NAlert>
         <NButton :loading="checking" :disabled="busy || !allowed || cloudModel.loading.value || (action === 'update' && cloudModel.issues.value.length > 0)" @click="check">预览本次变更</NButton>
