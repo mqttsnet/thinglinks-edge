@@ -19,19 +19,48 @@ export interface DiagnosticFailure {
   code: string;
   message: string;
 }
-export interface ProtocolDiagnosticTask {
+export interface SampleDiagnosticPoint { source: string; dataType: string }
+export interface S7DiagnosticConnection {
+  host: string; port: number; rack: number; slot: number; timeoutMs: number;
+  points: SampleDiagnosticPoint[];
+}
+export interface OpcuaDiagnosticConnection {
+  endpoint: string; driver: 'compat' | 'tier0'; timeoutMs: number;
+  securityPolicy: 'None' | 'Basic256Sha256'; securityMode: 'None' | 'Sign' | 'SignAndEncrypt';
+  applicationUri: string; certificateFile: string; privateKeyFile: string;
+  trustedCertificates: string; revocationList: string; points: SampleDiagnosticPoint[];
+}
+export interface ModbusPointsDiagnosticConnection {
+  host: string; port: number; unitId: number; interval: number; clientTimeout: number; reconnectTimeout: number;
+  serviceCode?: string; groupKey?: string; points: Record<string, unknown>[];
+}
+export interface DiagnosticSampleValue {
+  source: string; dataType: string; raw: number | boolean | string; quality: 'good';
+  value?: number | boolean | string; unitId?: number; functionCode?: string; pointIndex?: number;
+}
+export interface SampleDiagnosticResult { points: DiagnosticSampleValue[]; durationMs: number }
+export interface ModbusPointsDiagnosticBlock { unitId: number; functionCode: string; address: number; values: (number | boolean)[] }
+export interface ModbusPointsDiagnosticResult extends SampleDiagnosticResult { blocks: ModbusPointsDiagnosticBlock[] }
+export interface ProtocolDiagnosticTask<C = ModbusDiagnosticConnection, R = DiagnosticResult, P = 'modbus-tcp'> {
   id: string;
   instanceId: string;
-  protocol: 'modbus-tcp';
-  connection: ModbusDiagnosticConnection;
+  protocol: P;
+  connection: C;
   state: DiagnosticState;
   deadline: number;
   cleanup: DiagnosticCleanup;
   createdAt: number;
   finishedAt?: number;
-  result?: DiagnosticResult;
+  result?: R;
   error?: DiagnosticFailure | undefined;
 }
+export type SampleDiagnosticTask = ProtocolDiagnosticTask<S7DiagnosticConnection, SampleDiagnosticResult, 's7'>
+  | ProtocolDiagnosticTask<OpcuaDiagnosticConnection, SampleDiagnosticResult, 'opcua'>;
+export type ModbusPointsDiagnosticTask = ProtocolDiagnosticTask<ModbusPointsDiagnosticConnection, ModbusPointsDiagnosticResult, 'modbus-points'>;
+export type AnyProtocolDiagnosticTask = ProtocolDiagnosticTask | SampleDiagnosticTask | ModbusPointsDiagnosticTask;
+export type DiagnosticProtocol = AnyProtocolDiagnosticTask['protocol'];
+export type DiagnosticConnection = AnyProtocolDiagnosticTask['connection'];
+export type AnyDiagnosticResult = NonNullable<AnyProtocolDiagnosticTask['result']>;
 export class DiagnosticError extends Error {
   readonly code: string;
   readonly status: number;
@@ -44,10 +73,10 @@ export class DiagnosticError extends Error {
 }
 export const DIAGNOSTIC_FAILURES = {
   CONNECT_FAILED: '未能连接设备，请检查地址、端口、站号及现场网络。',
-  READ_TIMEOUT: '未在规定时间收到试读结果，请检查寄存器地址和读取超时。',
-  READ_FAILED: '设备未完成本次寄存器读取，请检查寄存器类型与地址范围。',
-  INVALID_RESPONSE: '设备返回的数据格式或寄存器数量与本次请求不一致。',
-  COMPONENT_UNAVAILABLE: '实例尚未完整加载 node-red-contrib-modbus 5.60.2，请先安装并确认节点正常。',
+  READ_TIMEOUT: '未在规定时间收到试读结果，请检查点位地址和读取超时。',
+  READ_FAILED: '设备未完成本次读取，请检查点位地址、类型、访问权限及连接安全配置。',
+  INVALID_RESPONSE: '设备返回的数据格式、质量或数量与本次请求不一致。',
+  COMPONENT_UNAVAILABLE: '实例尚未完整加载本协议要求的固定版本节点，请先安装并确认节点正常。',
   INSTANCE_UNAVAILABLE: '实例未运行或无法访问，请先确认实例状态。',
   CALLBACK_UNAVAILABLE: '实例回报通道未就绪，请先修复实例接入配置。',
   FLOW_GRAPH_UNREADABLE: '无法完整读取实例现有流程，未创建试读连接。请检查实例访问状态后重试。',

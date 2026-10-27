@@ -20,7 +20,8 @@ export function registerEdgeProtocolDiagnostics(api: FastifyInstance, ctx: HttpC
       return diagnosticFailed(reply, error);
     }
   });
-  api.post(`${base}/result`, { bodyLimit: 8192 }, async (request, reply) => {
+  for (const [suffix, bodyLimit] of [['result', 8192], ['sample-result', 524288]] as const) {
+  api.post(`${base}/${suffix}`, { bodyLimit }, async (request, reply) => {
     reply.header('cache-control', 'no-store');
     const instanceId = ingestInstance(ctx.repo, request, reply);
     if (!instanceId)
@@ -35,4 +36,5 @@ export function registerEdgeProtocolDiagnostics(api: FastifyInstance, ctx: HttpC
       return diagnosticFailed(reply, error);
     }
   });
+  }
 }

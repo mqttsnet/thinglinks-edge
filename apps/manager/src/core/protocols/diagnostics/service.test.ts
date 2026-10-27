@@ -8,7 +8,7 @@ import { ProtocolDiagnosticService } from './service.ts';
 import { ManagedFlowResponseTooLargeError, type SingleFlowConfig, type InstalledModule } from '../../flows/admin-client.ts';
 import type { FlowNode } from '../../flows/types.ts';
 const connection = { host: '192.0.2.1', port: 502, unitId: 1, registerType: 'HoldingRegister' as const, address: 0, quantity: 2, clientTimeout: 100, reconnectTimeout: 100 };
-function fixture() {
+function fixture(extraModules: InstalledModule[] = []) {
   const db = openDb(':memory:');
   let now = Date.now();
   let sequence = 0;
@@ -30,7 +30,7 @@ function fixture() {
   const store = new ProtocolDiagnosticStore(db, { now: () => now });
   const gate = new InstanceOperationGate({ assertAllowed() { } });
   const mod = { module: 'node-red-contrib-modbus', version: '5.60.2', observedVersions: ['5.60.2'], enabled: true, local: false, observedFiles: [], source: 'unknown', health: 'healthy', errors: [], types: ['modbus-client', 'modbus-flex-getter'], nodeSets: [{ id: 'modbus', name: 'modbus', module: 'node-red-contrib-modbus', version: '5.60.2', enabled: true, types: ['modbus-client', 'modbus-flex-getter'], err: '' }] } as InstalledModule;
-  const service = new ProtocolDiagnosticService({ store, gate, now: () => now, taskId: () => `task-${++sequence}`, readerId: () => `reader-${sequence}`, generationFor: () => generation, runtime: { async inspect() { return { runtimeId, generation: 'generation', running, callbackReady: true }; }, async exists() { return runtimeExists; } }, admin: { async readModules() { return modules ? [mod] : []; }, async listFlows(_id, reservedBytes) { listReservations.push(reservedBytes ?? 0); if (failList) throw new Error('private upstream diagnostic'); if (rawGraphOversized) throw new ManagedFlowResponseTooLargeError(); return [...flows.values()].flatMap(f => [{ id: f.id!, type: 'tab' }, ...f.nodes, ...(f.configs ?? [])]) as FlowNode[]; }, async addFlow(_id, f) { assert.equal(store.unfinished().length, 1); added++; if (ambiguousNoFlow) throw new Error('unknown deployment response'); const id = `generated-${added}`; flows.set(id, { ...structuredClone(f), id, nodes: f.nodes.map(n => ({ ...n, z: id })), configs: (f.configs ?? []).map(n => ({ ...n, z: id })) }); if (lostResponse)
+  const service = new ProtocolDiagnosticService({ store, gate, now: () => now, taskId: () => `task-${++sequence}`, readerId: () => `reader-${sequence}`, generationFor: () => generation, runtime: { async inspect() { return { runtimeId, generation: 'generation', running, callbackReady: true }; }, async exists() { return runtimeExists; } }, admin: { async readModules() { return modules ? [mod, ...extraModules] : []; }, async listFlows(_id, reservedBytes) { listReservations.push(reservedBytes ?? 0); if (failList) throw new Error('private upstream diagnostic'); if (rawGraphOversized) throw new ManagedFlowResponseTooLargeError(); return [...flows.values()].flatMap(f => [{ id: f.id!, type: 'tab' }, ...f.nodes, ...(f.configs ?? [])]) as FlowNode[]; }, async addFlow(_id, f) { assert.equal(store.unfinished().length, 1); added++; if (ambiguousNoFlow) throw new Error('unknown deployment response'); const id = `generated-${added}`; flows.set(id, { ...structuredClone(f), id, nodes: f.nodes.map(n => ({ ...n, z: id })), configs: (f.configs ?? []).map(n => ({ ...n, z: id })) }); if (lostResponse)
         throw new Error('response lost'); return { id }; }, async getFlow(_id, id) { await verifyBarrier; const f = flows.get(id); if (!f)
         throw Object.assign(new Error('missing'), { status: 404 }); return structuredClone(f); }, async deleteFlow(_id, id) { if (failDelete)
         throw new Error('hidden backend secret'); deleted++; flows.delete(id); } } });
@@ -97,7 +97,7 @@ test('a failed multi-block task keeps cleanup responsibility through interruptio
     f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, errorCode: 'READ_FAILED', durationMs: 1 });
     await until(() => f.service.get('a', task.id).cleanup === 'failed');
     assert.equal(f.service.get('a', task.id).result, undefined);
-    assert.equal(new ProtocolDiagnosticStore(f.db).unfinished()[0]!.connection.quantity, 600);
+    assert.equal((new ProtocolDiagnosticStore(f.db).unfinished()[0]!.connection as import('./types.ts').ModbusDiagnosticConnection).quantity, 600);
     const restarted = new ProtocolDiagnosticService({ store: f.store, gate: f.gate, generationFor: () => 'generation',
       admin: {} as import('./service.ts').DiagnosticAdminPort, runtime: {} as import('./service.ts').DiagnosticRuntimePort });
     assert.throws(() => restarted.claim('a', task.id, { readerId }));
@@ -330,5 +330,62 @@ test('strict raw graph byte-limit errors are reported as capacity failure withou
     assert.equal(f.service.get('a', task.id).error?.code, 'FLOW_GRAPH_TOO_LARGE');
     assert.equal(f.added, 0);
     assert.equal(f.store.get(task.id)?.deployAttempted, false);
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+function sampleModule(module: string, version: string, types: string[]): InstalledModule {
+  return { module, version, observedVersions: [version], enabled: true, local: false, observedFiles: [], source: 'unknown', health: 'healthy', errors: [], types,
+    nodeSets: [{ id: module, name: module, module, version, enabled: true, types, err: '' }] } as InstalledModule;
+}
+test('S7 task uses a scoped single lease, validates raw identity and waits for dedicated-tab cleanup', async () => {
+  const f = fixture([sampleModule('node-red-contrib-s7', '3.1.3', ['s7 endpoint', 's7 in', 's7 control'])]);
+  try {
+    const task = await f.service.startProtocol('a', 's7', { host: '192.0.2.1', points: [{ source: 'DB1,REAL0', dataType: 'number' }] }, 'actor');
+    assert.equal(task.protocol, 's7');
+    await until(() => f.service.get('a', task.id).state === 'connecting');
+    const readerId = f.store.get(task.id)!.readerId, lease = f.service.claim('a', task.id, { readerId });
+    assert.throws(() => f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 1, points: [{ source: 'DB2,REAL0', dataType: 'number', raw: 3, quality: 'good' }] }));
+    f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 1, points: [{ source: 'DB1,REAL0', dataType: 'number', raw: 3, quality: 'good' }] });
+    await until(() => f.service.get('a', task.id).cleanup === 'done');
+    assert.equal(f.service.get('a', task.id).state, 'succeeded'); assert.equal(f.deleted, 1);
+    assert.throws(() => f.service.claim('a', task.id, { readerId }));
+  } finally { await f.service.close(); f.db.close(); }
+});
+test('OPC UA interruption preserves protocol and cleanup responsibility without replaying its read', async () => {
+  const f = fixture([sampleModule('@tier0/opcua-client', '0.6.0', ['tier0-opcua-connection', 'tier0-opcua-read'])]);
+  try {
+    const task = await f.service.startProtocol('a', 'opcua', { endpoint: 'opc.tcp://192.0.2.1:4840', driver: 'tier0', points: [{ source: 'ns=1;i=12', dataType: 'Double' }] }, 'actor');
+    await until(() => f.service.get('a', task.id).state === 'connecting');
+    f.setFailDelete(true); await f.service.close();
+    assert.equal(f.store.get(task.id)!.protocol, 'opcua'); assert.equal(f.service.get('a', task.id).state, 'cleanup-required');
+    f.setFailDelete(false); await f.service.recover();
+    assert.equal(f.service.get('a', task.id).state, 'failed'); assert.equal(f.added, 1); assert.equal(f.deleted, 1);
+  } finally { await f.service.close(); f.db.close(); }
+});
+test('missing S7 control node prevents deployment even when cyclic input nodes are healthy', async () => {
+  const f = fixture([sampleModule('node-red-contrib-s7', '3.1.3', ['s7 endpoint', 's7 in'])]);
+  try {
+    const task = await f.service.startProtocol('a', 's7', { host: '192.0.2.1', points: [{ source: 'DB1,REAL0', dataType: 'number' }] }, 'actor');
+    await until(() => f.service.get('a', task.id).cleanup === 'done');
+    assert.equal(f.service.get('a', task.id).error?.code, 'COMPONENT_UNAVAILABLE'); assert.equal(f.added, 0);
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+test('sparse point task persists selected group and only completes the whole selected native response', async () => {
+  const f = fixture();
+  try {
+    const input = { host: '192.0.2.1', points: [{ source: '0', dataType: 'uint16be', functionCode: '3' }, { source: '100', dataType: 'boolean', functionCode: '1' }] };
+    const plan = f.service.planPoints(input);
+    const task = await f.service.startProtocol('a', 'modbus-points', { ...input, groupKey: plan.groups[1]!.id }, 'actor');
+    await until(() => f.service.get('a', task.id).state === 'connecting');
+    const readerId = f.store.get(task.id)!.readerId, lease = f.service.claim('a', task.id, { readerId });
+    assert.throws(() => f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 1, blocks: [{ unitId: 1, functionCode: '1', address: 100, values: [2] }] }));
+    f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 1, blocks: [{ unitId: 1, functionCode: '1', address: 100, values: [true] }] });
+    await until(() => f.service.get('a', task.id).cleanup === 'done');
+    const final = f.service.get('a', task.id);
+    assert.equal(final.protocol, 'modbus-points');
+    if (final.protocol !== 'modbus-points') assert.fail('protocol mismatch');
+    assert.deepEqual(final.result?.points, [{ source: '100', dataType: 'boolean', raw: true, value: true, quality: 'good', unitId: 1, functionCode: '1', pointIndex: 1 }]);
+    assert.equal(f.deleted, 1);
   } finally { await f.service.close(); f.db.close(); }
 });
