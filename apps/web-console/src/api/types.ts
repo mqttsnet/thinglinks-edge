@@ -721,6 +721,20 @@ export interface ProtocolDiagnosticTask {
   result?: { registers: number[]; hex: string; durationMs: number };
   error?: { code: string; message: string };
 }
+/** One-shot protocol diagnostics; raw samples are not Cloud reception evidence. */
+export type SampleProtocol = 's7' | 'opcua' | 'modbus-points';
+export interface ProtocolReadTask {
+  id: string; instanceId: string; protocol: SampleProtocol | 'modbus-tcp';
+  state: ProtocolDiagnosticTask['state']; cleanup: ProtocolDiagnosticTask['cleanup']; deadline: number;
+  connection: Record<string, unknown> | ModbusReadConnection; createdAt?: number; finishedAt?: number;
+  error?: { code: string; message: string };
+  result?: { durationMs: number; registers?: number[]; hex?: string; points?: { source: string; dataType: string; raw: unknown; quality: string; pointIndex?: number; unitId?: number; functionCode?: number | string }[];
+    blocks?: { unitId: number; functionCode: number | string; address: number; values: (number | boolean)[] }[] };
+}
+export interface ModbusPointPlan {
+  points: Record<string, unknown>[];
+  groups: { id: string; index: number; unitId: number; fc: number; intervalMs: number; blocks: { index: number; address: number; quantity: number; pointIndexes: number[] }[] }[];
+}
 export interface TemplateRequirement { module: string; version: string; nodeTypes: string[] }
 export interface TemplateParameter {
   preserveWhitespace?: boolean;

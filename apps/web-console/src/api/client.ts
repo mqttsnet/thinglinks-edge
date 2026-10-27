@@ -16,7 +16,7 @@ import type {
   EdgeMetrics, ReplayResult,
   DiagProbeResponse,
   FlowTemplate, FlowTemplateDetail, TemplateMetadataInput, TemplateApplyOptions, ApplyPreview, ApplyResult,
-  ModbusReadConnection, ProtocolDiagnosticTask,
+  ModbusReadConnection, ProtocolDiagnosticTask, ProtocolReadTask, SampleProtocol, ModbusPointPlan,
   CatalogEntry, StoreListResult, ImportResult, InstanceInventory, ApplyPolicyResult,
   PlatformNodeMigration, ProtocolComponentStatus, InstanceProtocolStatus, CloudModelQuery, CloudModelQueryResult, EdgeCommandRecord,
   DeviceHttpBinding,
@@ -368,6 +368,20 @@ export const api = {
       method: 'POST', body: JSON.stringify({ targets, timeoutMs }),
     }),
 
+  startProtocolRead: (instanceId: string, protocol: SampleProtocol, connection: Record<string, unknown>, signal?: AbortSignal) =>
+    request<{ task: ProtocolReadTask }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/${protocol}`, {
+      method: 'POST', body: JSON.stringify(connection), ...(signal ? { signal } : {}),
+    }),
+  protocolReadTasks: (instanceId: string, signal?: AbortSignal) =>
+    request<{ tasks: ProtocolReadTask[] }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics`, signal ? { signal } : {}),
+  protocolReadTask: (instanceId: string, taskId: string, signal?: AbortSignal) =>
+    request<{ task: ProtocolReadTask }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/${encodeURIComponent(taskId)}`, signal ? { signal } : {}),
+  cancelProtocolRead: (instanceId: string, taskId: string, signal?: AbortSignal) =>
+    request<{ task: ProtocolReadTask }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/${encodeURIComponent(taskId)}`, { method: 'DELETE', ...(signal ? { signal } : {}) }),
+  modbusPointPlan: (instanceId: string, connection: Record<string, unknown>, signal?: AbortSignal) =>
+    request<{ plan: ModbusPointPlan }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/modbus-points/plan`, {
+      method: 'POST', body: JSON.stringify(connection), ...(signal ? { signal } : {}),
+    }),
   startModbusDiagnostic: (instanceId: string, connection: ModbusReadConnection, signal?: AbortSignal) =>
     request<{ task: ProtocolDiagnosticTask }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/modbus-tcp`, {
       method: 'POST', body: JSON.stringify(connection), ...(signal ? { signal } : {}),
