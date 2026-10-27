@@ -6,6 +6,7 @@ import { tcpRecipe } from './builtin/tcp.ts';
 import { udpRecipe } from './builtin/udp.ts';
 import { httpPollRecipe, httpReceiveRecipe } from './builtin/http.ts';
 import { modbusRecipe } from './builtin/modbus.ts';
+import { modbusPointsRecipe } from './builtin/modbus-points.ts';
 import { opcuaRecipe } from './builtin/opcua.ts';
 import { controlledOpcuaRecipe } from './builtin/opcua-controlled.ts';
 import { s7Recipe } from './builtin/s7.ts';
@@ -20,6 +21,7 @@ const recipes: TemplateRecipe[] = [
   httpPollRecipe,
   httpReceiveRecipe,
   modbusRecipe,
+  modbusPointsRecipe,
   opcuaRecipe,
   s7Recipe,
   controlledOpcuaRecipe,

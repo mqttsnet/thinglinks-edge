@@ -11,9 +11,9 @@ test('disabled catalogue examples do not become configured device defaults', () 
   assert.throws(() => renderBuiltinTemplate(template.id, { nodeId: 'meter', serviceCode: 'telemetry' }), /设备地址/);
 });
 
-test('categorized recipes preserve the first seven and add an independent controlled OPC UA template', () => {
+test('categorized recipes preserve existing templates and add independent controlled OPC UA and sparse Modbus templates', () => {
   const list = listBuiltinTemplates();
-  assert.equal(list.length, 8);
+  assert.equal(list.length, 9);
   assert.equal(new Set(list.map((t) => t.id)).size, list.length);
   assert.deepEqual(
     new Set(list.flatMap((t) => t.protocols ?? [])),
