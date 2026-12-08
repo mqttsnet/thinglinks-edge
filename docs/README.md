@@ -17,6 +17,7 @@
 | [系统设置](guides/system-settings.md) | 会话与两步验证、设置保存保护、数据空间策略及运维事件云端联动 |
 | [界面语言与时区](guides/localization.md) | 中英文切换、显示时区、开发者添加文案与语言、术语表 |
 | [审计日志](guides/audit-log.md) | 管理操作追溯、字段差异、导出、权限与保留边界 |
+| [Agent 接入（MCP）](guides/agent-mcp.md) | AI 助手只读访问、令牌签发与吊销、协议版本、审计范围 |
 | [设备 HTTP 接入](guides/device-http-ingress.md) | 固定流程入口、设备签名、重放防护与转发边界 |
 | [备份与恢复](guides/backup-restore.md) | 密钥保管、恢复范围、停机前提与中断恢复 |
 | [升级与回退](guides/upgrade.md) | 升级前检查、自动快照与版本保护、升级后验证、回退步骤 |
