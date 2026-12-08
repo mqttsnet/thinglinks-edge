@@ -18,6 +18,7 @@ import { ALERTS_SCHEMA } from './system/alerts/schema.ts';
 import { AUDIT_SCHEMA } from './audit/schema.ts';
 import { PLATFORM_TENANT_SCHEMA } from './cloud/platform-tenant-schema.ts';
 import { AGENT_SCHEMA } from './agent/schema.ts';
+import { POINT_ALARM_SCHEMA } from './alarms/schema.ts';
 import { writeAudit, type AuditEntry } from './audit/write.ts';
 import { VERSION } from './version.ts';
 
@@ -485,6 +486,8 @@ const MIGRATIONS: string[] = [
   PLATFORM_TENANT_SCHEMA,
   // v27 — Agent 令牌（MCP 等机器客户端的只读凭据）
   AGENT_SCHEMA,
+  // v28 — 点位告警：规则、状态、事件（含 Webhook 待发送队列）与 Webhook 设置
+  POINT_ALARM_SCHEMA,
 ];
 /** 本程序认识的最高数据库结构版本 */
 export const SCHEMA_VERSION = MIGRATIONS.length;

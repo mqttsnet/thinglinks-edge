@@ -16,7 +16,7 @@ function operation(req: FastifyRequest, base: string) {
   const instanceId = editor?.[1] ?? /^\/api\/instances\/([A-Za-z0-9._-]+)/.exec(path)?.[1] ?? '';
   const segment = path.split('/')[2] ?? '';
   const modules: Record<string, string> = { instances: 'instances', users: 'users', nodes: 'nodes', cloud: 'cloud',
-    templates: 'flows', settings: 'settings', system: 'settings', audit: 'settings', backup: 'backup', diag: 'diagnostics', agents: 'agents',
+    templates: 'flows', settings: 'settings', system: 'settings', audit: 'settings', backup: 'backup', diag: 'diagnostics', agents: 'agents', alarms: 'alarms',
     login: 'security', logout: 'security', me: 'security', setup: 'security', 'change-password': 'security' };
   const module = editor ? 'editor' : path.includes('/flows') ? 'flows' : modules[segment] ?? 'other';
   const route = req.routeOptions.url ?? '/api/unknown';

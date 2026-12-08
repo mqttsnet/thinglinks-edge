@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openDb, migrate } from '../db.ts';
+import { openDb, migrate, SCHEMA_VERSION } from '../db.ts';
 import { UserRepo } from '../auth/user-repo.ts';
 import { AgentRateLimiter, AgentTokenError, AgentTokenStore, resolveAccess } from './tokens.ts';
 
@@ -99,6 +99,6 @@ test('v27 adds agent_token without touching existing data', () => {
   const db = openDb(':memory:');
   try {
     assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE name='agent_token'").get());
-    assert.equal(migrate(db), 27);
+    assert.equal(migrate(db), SCHEMA_VERSION);
   } finally { db.close(); }
 });

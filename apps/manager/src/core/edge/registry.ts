@@ -69,6 +69,9 @@ export interface TagValueInput {
   at?: string;
 }
 
+/** 已落库的一条值（服务编码、质量码、时刻都已规范化），交给点位告警求值 */
+export interface RecordedValue { nodeId: string; serviceCode: string; tagId: string; value: unknown; quality: string; at: string }
+
 export class RegistryError extends Error {
   constructor(message: string) {
     super(message);
@@ -101,10 +104,17 @@ export class FieldRegistry {
    * 而漏掉的表现是「有些点位有趋势、有些没有」，极难查。
    */
   private readonly history?: ValueHistory | undefined;
+  /**
+   * 写完当前值之后的回调（点位告警求值）。与历史同理放在唯一的入口里：
+   * 放到各个调用点去调，总有一条上报路径会漏掉，而漏掉的表现是「有的点位从不报警」。
+   * 回调在事务提交之后执行，抛错只记日志 —— 告警求值出问题不能让采集数据丢失。
+   */
+  private readonly onRecorded?: ((instanceId: string, values: RecordedValue[]) => void) | undefined;
 
-  constructor(db: Db, history?: ValueHistory | undefined) {
+  constructor(db: Db, history?: ValueHistory | undefined, onRecorded?: ((instanceId: string, values: RecordedValue[]) => void) | undefined) {
     this.db = db;
     this.history = history;
+    this.onRecorded = onRecorded;
   }
 
   /** 注册或更新一台现场设备。重复注册是幂等的 —— flow 重启会重放注册 */
@@ -180,6 +190,7 @@ export class FieldRegistry {
         : 'UPDATE field_device SET online = 1, last_seen = ? WHERE instance_id = ? AND node_id = ?',
     );
 
+    const recorded: RecordedValue[] = [];
     const run = this.db.transaction((items: TagValueInput[]) => {
       for (const v of items) {
         assertId(v.nodeId, 'nodeId');
@@ -216,12 +227,16 @@ export class FieldRegistry {
         setValue.run(encoded, quality, at, instanceId, v.nodeId, serviceCode, v.tagId);
         // 有值上来说明设备是活的
         touchDevice.run(at, instanceId, v.nodeId);
+        if (this.onRecorded) recorded.push({ nodeId: v.nodeId, serviceCode, tagId: v.tagId, value: v.value ?? null, quality, at });
       }
       return items.length;
     });
     const n = run(values);
     // 裁剪放在事务外：它是维护动作，没必要和数据写入绑在一个事务里互相拖
     this.history?.prune();
+    if (this.onRecorded && recorded.length) {
+      try { this.onRecorded(instanceId, recorded); } catch (e) { console.warn(`[alarms] 点位告警求值失败：${(e as Error).message}`); }
+    }
     return n;
   }
 

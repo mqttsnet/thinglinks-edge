@@ -1,5 +1,5 @@
 import type { AuditSource } from './context.ts';
-export const AUDIT_MODULES = ['instances', 'editor', 'flows', 'nodes', 'cloud', 'commands', 'security', 'users', 'settings', 'backup', 'diagnostics', 'agents', 'other'] as const;
+export const AUDIT_MODULES = ['instances', 'editor', 'flows', 'nodes', 'cloud', 'commands', 'security', 'users', 'settings', 'backup', 'diagnostics', 'agents', 'alarms', 'other'] as const;
 export type AuditModule = typeof AUDIT_MODULES[number];
 export type AuditState = 'running' | 'ok' | 'fail' | 'unknown' | 'accepted';
 export interface AuditFilter {
@@ -21,6 +21,8 @@ export class AuditError extends Error {
 export function moduleOf(action: string): AuditModule {
   // Agent token management and MCP calls first: their names would otherwise match `token`-free generic rules below.
   if (/^mcp\.|^agent-token/.test(action)) return 'agents';
+  // Point alarm rules, operator acknowledgements and the alarm webhook; ops alert settings stay under settings.
+  if (/^point-(rule|alarm)-|^alarm-webhook-/.test(action)) return 'alarms';
   if (/login|logout|password|totp|setup/.test(action)) return 'security';
   if (/user|grant|revoke-instance|set-role/.test(action)) return 'users';
   if (/^editor\./.test(action)) return 'editor';
