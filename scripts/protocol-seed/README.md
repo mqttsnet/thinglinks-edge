@@ -17,7 +17,7 @@ Use the existing offline distribution entry point:
 NODE_SEED_DIR=dist-nodes/protocols ./scripts/build-offline-bundle.sh
 ```
 
-Seed import makes packages available for installation; it never approves a package or installs/restarts an existing instance. Approve exact driver versions, explicitly apply the policy to the intended instance, then use the normal node installation action. Runtime loading, simulator acquisition, physical-device access and ThingLinks cloud acceptance are separate checks. Modbus-RTU remains blocked by the absence of controlled serial-device passthrough.
+Seed import makes packages available for installation; it never approves a package or installs/restarts an existing instance. Approve exact driver versions, explicitly apply the policy to the intended instance, then use the normal node installation action. Runtime loading, simulator acquisition, physical-device access and ThingLinks cloud acceptance are separate checks. Modbus-RTU over a host serial port remains blocked by the absence of controlled serial-device passthrough; serial devices behind a transparent serial device server use the Modbus templates' RTU over TCP framing with the same pinned driver.
 
 New managed containers set `XDG_CONFIG_HOME=/data/.config` so OPC UA libraries can create their configuration beneath the existing writable instance mount while the image stays read-only. An already-created container needs an explicitly scheduled rebuild to acquire that environment setting; importing a seed or installing a node does not alter its container environment.
 
