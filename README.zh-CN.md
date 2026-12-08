@@ -97,7 +97,7 @@ Compose 自动拉取 Manager、Docker 执行策略、网络隔离、初始化和
 其它 Node-RED 版本需准备对应镜像后再选择，默认 5.0.7 由 Compose 自动准备。
 
 `EXTERNAL_URL` 仍是对外链接和 Cookie 策略的唯一来源，不从请求头猜测。
-升级时明确修改 `MANAGER_IMAGE` 的版本，再执行 `docker compose pull && docker compose up -d`。
+升级时明确修改 `MANAGER_IMAGE` 的版本，再执行 `docker compose pull && docker compose up -d`。升级前检查、自动快照和回退步骤见[升级与回退](docs/guides/upgrade.md)。
 Node-RED 实例独立运行，更新 Manager 不会自动重启采集实例。
 
 <details>

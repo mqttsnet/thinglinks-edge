@@ -103,7 +103,7 @@ custom paths or offline operation. Existing `.env` files and `MASTER_KEY` values
 the same encryption identity. Other Node-RED versions still need their corresponding images prepared.
 
 `EXTERNAL_URL` remains the source of truth for external URLs and cookie policy; it is not inferred from request headers.
-To upgrade, explicitly select the new `MANAGER_IMAGE`, then run `docker compose pull && docker compose up -d`.
+To upgrade, explicitly select the new `MANAGER_IMAGE`, then run `docker compose pull && docker compose up -d`. Pre-upgrade checks, the automatic database snapshot and rollback steps are in the [upgrade guide](docs/guides/upgrade.md) (Chinese).
 Existing Node-RED instances are independent containers and are not automatically restarted with Manager.
 
 If you lose administrator access, use the existing host-side recovery tool:

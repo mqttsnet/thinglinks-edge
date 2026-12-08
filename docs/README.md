@@ -18,6 +18,7 @@
 | [审计日志](guides/audit-log.md) | 管理操作追溯、字段差异、导出、权限与保留边界 |
 | [设备 HTTP 接入](guides/device-http-ingress.md) | 固定流程入口、设备签名、重放防护与转发边界 |
 | [备份与恢复](guides/backup-restore.md) | 密钥保管、恢复范围、停机前提与中断恢复 |
+| [升级与回退](guides/upgrade.md) | 升级前检查、自动快照与版本保护、升级后验证、回退步骤 |
 | [缓存损坏保护](guides/spool-recovery.md) | 坏段阻断、写满保护、故障定位及离线恢复边界 |
 | [实例隔离与编辑器访问](guides/instance-isolation.md) | 宿主隔离、独立编辑器口令与端口、升级维护和当前边界 |
 | [品牌与关于页配置](guides/product-branding.md) | 产品名称、Logo、版权、社区与更新记录配置 |
