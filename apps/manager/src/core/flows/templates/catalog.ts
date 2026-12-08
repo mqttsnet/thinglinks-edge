@@ -5,6 +5,7 @@ import { parameterDefaults, validateParameters } from './parameters.ts';
 import { tcpRecipe } from './builtin/tcp.ts';
 import { udpRecipe } from './builtin/udp.ts';
 import { httpPollRecipe, httpReceiveRecipe } from './builtin/http.ts';
+import { mqttRecipe } from './builtin/mqtt.ts';
 import { modbusRecipe } from './builtin/modbus.ts';
 import { modbusPointsRecipe } from './builtin/modbus-points.ts';
 import { opcuaRecipe } from './builtin/opcua.ts';
@@ -20,6 +21,7 @@ const recipes: TemplateRecipe[] = [
   udpRecipe,
   httpPollRecipe,
   httpReceiveRecipe,
+  mqttRecipe,
   modbusRecipe,
   modbusPointsRecipe,
   opcuaRecipe,

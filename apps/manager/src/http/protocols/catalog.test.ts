@@ -23,7 +23,7 @@ test('protocol routes declare global and instance read permissions and never ins
     const catalog = await app.inject('/edge/api/protocols');
     assert.equal(catalog.statusCode, 200);
     assert.deepEqual(catalog.json().protocols.map((protocol: { id: string }) => protocol.id).sort(),
-      ['tcp', 'udp', 'http', 'modbus-tcp', 'modbus-rtu', 'opcua', 'opcua-controlled', 's7', 'coap', 'bacnet', 'iec104'].sort());
+      ['tcp', 'udp', 'http', 'mqtt', 'modbus-tcp', 'modbus-rtu', 'opcua', 'opcua-controlled', 's7', 'coap', 'bacnet', 'iec104'].sort());
     const tier0 = catalog.json().protocols.find((protocol: { id: string }) => protocol.id === 'opcua-controlled');
     assert.ok(tier0.requirements.some((requirement: { module: string; version: string }) =>
       requirement.module === '@tier0/opcua-client' && requirement.version === '0.6.0'));

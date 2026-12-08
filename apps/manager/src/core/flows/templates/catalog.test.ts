@@ -13,11 +13,11 @@ test('disabled catalogue examples do not become configured device defaults', () 
 
 test('categorized recipes preserve existing templates and add independent controlled OPC UA and sparse Modbus templates', () => {
   const list = listBuiltinTemplates();
-  assert.equal(list.length, 9);
+  assert.equal(list.length, 10);
   assert.equal(new Set(list.map((t) => t.id)).size, list.length);
   assert.deepEqual(
     new Set(list.flatMap((t) => t.protocols ?? [])),
-    new Set(['tcp', 'udp', 'http', 'modbus-tcp', 'opcua', 's7']),
+    new Set(['tcp', 'udp', 'http', 'mqtt', 'modbus-tcp', 'opcua', 's7']),
   );
   for (const template of list) {
     assert.equal(template.origin, 'builtin');
@@ -38,6 +38,7 @@ test('all recipes render cloud identity and actual upstream node configuration',
     if ('host' in parameters) Object.assign(parameters, { host: '192.168.1.10' });
     if ('url' in parameters) Object.assign(parameters, { url: 'http://192.0.2.10/data' });
     if ('endpoint' in parameters) Object.assign(parameters, { endpoint: 'opc.tcp://192.0.2.10:4840' });
+    if ('topic' in parameters) Object.assign(parameters, { topic: 'devices/plc-1/telemetry' });
     const result = renderBuiltinTemplate(t.id, parameters)!;
     assert.equal(result.flows.find((n) => n.type === 'tab')!.disabled, false);
     if (t.id === 'builtin:http-receive') {

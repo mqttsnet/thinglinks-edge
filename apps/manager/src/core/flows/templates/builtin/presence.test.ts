@@ -5,7 +5,7 @@ import { parameterDefaults } from '../parameters.ts';
 test('every protocol recipe routes only decoded data through an independently leased observer',()=>{
  for(const template of listBuiltinTemplates()){
  const p={...parameterDefaults(template.parameters??[]),nodeId:'device',serviceCode:'telemetry'};
- if('host' in p)p.host='192.0.2.1';if('url' in p)p.url='http://192.0.2.1/data';if('endpoint' in p)p.endpoint='opc.tcp://192.0.2.1:4840';
+ if('host' in p)p.host='192.0.2.1';if('url' in p)p.url='http://192.0.2.1/data';if('endpoint' in p)p.endpoint='opc.tcp://192.0.2.1:4840';if('topic' in p)p.topic='devices/meter/telemetry';
  const flows=renderBuiltinTemplate(template.id,p)!.flows;
  assert.deepEqual(flows.find(n=>n.id==='decode')?.wires,[['presence']],template.id);
  assert.ok(flows.find(n=>n.id==='presence')?.initialize,template.id);

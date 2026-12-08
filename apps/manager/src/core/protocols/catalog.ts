@@ -53,6 +53,8 @@ export const PROTOCOL_COMPONENTS: readonly ProtocolDefinition[] = [
   base('tcp', 'TCP', ['tcp in', 'tcp out']),
   base('udp', 'UDP', ['udp in', 'udp out']),
   base('http', 'HTTP / HTTPS', ['http in', 'http response', 'http request']),
+  { ...base('mqtt', 'MQTT', ['mqtt in', 'mqtt-broker']), description: 'Node-RED 内置 MQTT 节点，订阅设备发布到 Broker 的数据',
+    notes: ['Broker 地址、账号与主题授权需现场确认；用户名密码在实例的 Node-RED 凭据中配置。'] },
   driver('modbus-tcp', 'Modbus-TCP', 'node-red-contrib-modbus'),
   { ...driver('modbus-rtu', 'Modbus-RTU', 'node-red-contrib-modbus'), status: 'blocked',
     notes: ['受管实例尚未提供安全串口设备透传，安装节点包不会解除此限制。'] },
