@@ -1,5 +1,5 @@
 /** Only native transport observations belong here; decoding and Manager delivery errors are excluded by wiring. */
-export type ObservedProtocol = 's7' | 'modbus' | 'http-poll' | 'tcp-client' | 'tcp-server' | 'push' | 'opcua' | 'opcua-secure' | 'snmp';
+export type ObservedProtocol = 's7' | 'modbus' | 'http-poll' | 'tcp-client' | 'tcp-server' | 'push' | 'opcua' | 'opcua-secure' | 'snmp' | 'plc-poll';
 
 const PREFIX = `const status=msg.status;
 const text=typeof status==='string'?status:status&&typeof status.text==='string'?status.text:'';
@@ -51,6 +51,9 @@ if(status.event==='disconnect'){
   snmp: `${CONNECTION_ERROR}
 if(/^(?:NoSuchObject|NoSuchInstance|EndOfMibView|RequestFailedError): /.test(detail))return {reachable:true};
 if(/^RequestTimedOutError\\b/.test(detail))return {unavailable:'candidate',consecutive:true};`,
+  // MC/FINS read state machine (plc-poll.ts) reports stable prefixes; an end code is a PLC answer, transport faults count toward offline.
+  'plc-poll': `if(/^PLC_END_CODE: /.test(detail))return {reachable:true};
+if(/^PLC_(?:TIMEOUT|RESPONSE|CONNECT_FAILED): /.test(detail))return {unavailable:'candidate',consecutive:true};`,
   opcua: `${CONNECTION_ERROR}
 if(['session closed','disconnected','closed','invalid session'].includes(text)||/^reconnect(?:\\s|$)/.test(text))return {unavailable:'candidate'};
 if(['session active','connected','keepalive','subscribed','active reading','active multiple reading','active subscribed'].includes(text))return {ready:true};`,

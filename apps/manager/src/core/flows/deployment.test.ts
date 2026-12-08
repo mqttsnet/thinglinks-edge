@@ -112,7 +112,7 @@ test('every builtin can append with confirmed dependencies and config links rema
     assert.ok(rendered);
     const nodeSets = [
       { id: 'node-red/core', module: 'node-red', version: '5.0.4', enabled: true, err: '',
-        types: ['function', 'inject', 'catch', 'debug', 'change', 'status', 'tcp in', 'udp in', 'http in', 'http response', 'http request', 'mqtt in', 'mqtt-broker'] },
+        types: ['function', 'inject', 'catch', 'debug', 'change', 'status', 'tcp in', 'tcp request', 'udp in', 'udp out', 'http in', 'http response', 'http request', 'mqtt in', 'mqtt-broker'] },
       ...(rendered.requirements ?? []).map((requirement) => ({
         id: `${requirement.module}/loaded`, module: requirement.module, version: requirement.version,
         enabled: true, err: '', types: requirement.nodeTypes,

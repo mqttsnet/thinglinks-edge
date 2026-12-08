@@ -68,6 +68,12 @@ export const PROTOCOL_COMPONENTS: readonly ProtocolDefinition[] = [
     notes: ['固定 @tier0/opcua-client 0.6.0；ARM64 需使用本轮由原始发行源码构建的原生构件。',
       '仅已验证场景；不代表所有型号兼容。密码和私钥口令在 Node-RED 凭据中配置。'] },
   driver('s7', 'Siemens S7', 'node-red-contrib-s7'),
+  { ...base('mc', '三菱 MC 协议（SLMP）', ['tcp request']), category: 'industrial',
+    description: 'Node-RED 内置 TCP 节点 + 模板内的 3E 二进制读取状态机，无需安装第三方组件',
+    notes: ['只读批量读取（0401），二进制 3E 帧；PLC 须开放 MC 协议端口。', '设备地址、网络可达性和实际数据需现场验证。'] },
+  { ...base('fins', '欧姆龙 FINS', ['udp in', 'udp out']), category: 'industrial',
+    description: 'Node-RED 内置 UDP 节点 + 模板内的 FINS 读取状态机，无需安装第三方组件',
+    notes: ['只读内存区读取（0101），FINS/UDP；PLC 应答须能回到实例主机。', '设备地址、网络可达性和实际数据需现场验证。'] },
   { ...driver('snmp', 'SNMP', 'node-red-node-snmp'), category: 'network',
     notes: ['只读 GET 轮询 SNMPv1/v2c；固定 UDP 161 端口。', '先批准并下发节点策略，再显式安装；不会自动重启实例。'] },
   ...(['coap', 'bacnet', 'iec104'] as const).map((id): ProtocolDefinition => ({
