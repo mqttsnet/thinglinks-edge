@@ -163,3 +163,17 @@ test('skipMissing drops only absent sources, still rejects bad values and needs 
   assert.match(exec({ raw_0: 'n/a' }, points, true).errors[0]!, /点位不是有限数值/);
   assert.match(exec({ __proto__: null, raw_0: 1 }, [point({ source: '__proto__', property: 'x' })], true).errors[0]!, /缺少配置的源字段/);
 });
+
+test('float32 sources report the shortest decimal that is the same float32; doubles stay untouched', () => {
+  const real = Buffer.alloc(4); real.writeFloatBE(21.3, 0);
+  const [hi, lo] = [real.readUInt16BE(0), real.readUInt16BE(2)];
+  assert.equal(run('registers', [hi, lo], [point({ source: '0', dataType: 'float32be' })]).result.payload.temp, 21.3);
+  assert.equal(run('registers', [lo, hi], [point({ source: '0', dataType: 'float32swap' })]).result.payload.temp, 21.3);
+  const le = Buffer.alloc(4); le.writeFloatLE(-0.1, 0);
+  assert.equal(run('binary', le, [point({ source: '0', dataType: 'float32le' })]).result.payload.temp, -0.1);
+  assert.equal(run('registers', [hi, lo], [point({ source: '0', dataType: 'float32be', scale: 10 })]).result.payload.temp, 213);
+  const json = run('json', { a: Math.fround(21.3), b: Math.fround(21.3), c: 0.1 + 0.2 }, [
+    point({ source: 'a', property: 'a', float32: true }), point({ source: 'b', property: 'b' }), point({ source: 'c', property: 'c', float32: true }),
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(json.result.payload)), { a: 21.3, b: 21.299999237060547, c: 0.30000000000000004 });
+});

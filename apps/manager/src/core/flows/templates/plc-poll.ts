@@ -1,5 +1,6 @@
 import { TemplateError } from '../types.ts';
 import type { PlcBlock, PlcFamily } from './plc-address.ts';
+import { FLOAT32_DECIMAL } from './float32.ts';
 
 /** MC 3E binary batch read in word units (command 0401, subcommand 0000) to the connected station's own CPU. */
 export function mcReadFrame(block: PlcBlock, timeoutMs: number): string {
@@ -78,6 +79,7 @@ const decode=(block,data,values)=>{
    const bytes=pair(read.offset);
    value=read.type==='DINT'?(le?bytes.readInt32LE(0):bytes.readInt32BE(0)):read.type==='UDINT'?(le?bytes.readUInt32LE(0):bytes.readUInt32BE(0)):(le?bytes.readFloatLE(0):bytes.readFloatBE(0));
    if(!Number.isFinite(value))continue;
+   if(read.type==='REAL')value=float32Decimal(value);
   }
   values[read.alias]=value;
  }
@@ -137,7 +139,7 @@ return handle(frame.readUInt16LE(9),frame.subarray(11));`;
 export function plcPollScript(config: PlcPollConfig): string {
   if (!Number.isSafeInteger(config.timeoutMs) || config.timeoutMs < 100 || config.timeoutMs > 60000) throw new TemplateError('读取超时应为 100–60000 毫秒');
   if (!config.blocks.length) throw new TemplateError('请至少配置一个点位');
-  return `const plc=${JSON.stringify(config)};\n${PROGRAM}`;
+  return `const plc=${JSON.stringify(config)};\n${FLOAT32_DECIMAL}\n${PROGRAM}`;
 }
 
 export const PLC_POLL_INITIALIZE = `const previous=globalThis.__tlePlcPoll;if(previous&&previous.timer!==undefined)clearTimeout(previous.timer);globalThis.__tlePlcPoll={run:String(Date.now())+':'+Math.random().toString(16).slice(2),sequence:0,sid:0,round:null,rx:null,skipped:0,closed:false,timer:undefined};`;

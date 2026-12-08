@@ -85,3 +85,11 @@ test('register previews drop binary floating-point tails after scaling, matching
   const [row] = previewRegisterPoints([237], [{ source: '0', dataType: 'uint16be', property: 't', scale: 0.1, offset: 0 }]);
   assert.equal(row?.value, 23.7);
 });
+
+test('float register previews show the shortest decimal of the same float32, matching the deployed flow', () => {
+  const rows = previewRegisterPoints([0x41bb, 0x999a, 0x999a, 0x41bb], [
+    { source: '0', dataType: 'float32be', property: 'a', scale: 1, offset: 0 },
+    { source: '2', dataType: 'float32swap', property: 'b', scale: 1, offset: 0 },
+  ]);
+  assert.deepEqual(rows.map(row => [row.raw, row.value]), [[23.45, 23.45], [23.45, 23.45]]);
+});

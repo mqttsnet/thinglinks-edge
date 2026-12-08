@@ -1,3 +1,5 @@
+import { FLOAT32_DECIMAL } from './float32.ts';
+
 /** Fixed, dependency-free Node-RED Function body. User values enter only through JSON data. */
 const BODY = `
 try {
@@ -40,6 +42,7 @@ try {
         const reordered = Buffer.from([input[offset+2],input[offset+3],input[offset],input[offset+1]]);
         value = reordered.readFloatBE(0);
       } else value = input[decoder[0]](offset);
+      if (kind.startsWith('float32')) value = float32Decimal(value);
     } else {
       value = input;
       let absent = false;
@@ -51,6 +54,8 @@ try {
         value = value[key];
       }
       if (absent) continue;
+      // Sources known to be float32 (S7 REAL) arrive as doubles with a binary tail.
+      if (point.float32 === true && typeof value === 'number') value = float32Decimal(value);
       if(typeof value==='number' && (!Number.isFinite(value)||(Number.isInteger(value)&&!Number.isSafeInteger(value)))) {
         throw new Error('点位超出安全数值范围，请在设备报文中使用字符串保存大整数');
       }
@@ -103,7 +108,7 @@ export interface TransformConfig {
 }
 
 export function transformScript(config: TransformConfig): string {
-  return `const config = ${JSON.stringify(config)};\n${BODY}`;
+  return `const config = ${JSON.stringify(config)};\n${FLOAT32_DECIMAL}\n${BODY}`;
 }
 
 /** OPC UA emits one scalar per variable; select its own mapping, never reuse another variable's value. */
@@ -120,5 +125,5 @@ const quality=typeof status==='number'?status:status && status.value;
 if(!Number.isInteger(quality)||quality<0||quality>0xffffffff||(quality>>>30)!==0){node.error('OPC UA 数据质量未确认或非 Good',msg);return null;}
 const config={format:'json',nodeId:${JSON.stringify(nodeId)},serviceCode:${JSON.stringify(serviceCode)},
   points:selected.map(mapping=>({...mapping,source:'value',dataType:mapping.dataType==='Boolean'?'boolean':mapping.dataType==='String'?'string':'number'}))};
-msg.payload={value:msg.payload};\n${BODY}`;
+msg.payload={value:msg.payload};\n${FLOAT32_DECIMAL}\n${BODY}`;
 }

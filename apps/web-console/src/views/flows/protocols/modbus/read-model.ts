@@ -45,6 +45,11 @@ const readers: Record<string, (view: DataView, offset: number) => number> = {
   float32be: (view, offset) => view.getFloat32(offset), float32le: (view, offset) => view.getFloat32(offset, true),
 };
 
+function float32Decimal(value: number): number {
+  for (let digits = 1; digits <= 9; digits++) { const text = Number(value.toPrecision(digits)); if (Math.fround(text) === value) return text; }
+  return value;
+}
+
 /** Local sample calculation, using the same 16-bit word layout as the generated flow. */
 export function previewRegisterPoints(registers: number[], points: unknown, defaultService?: string): RegisterPointPreview[] {
   if (!Array.isArray(points)) return [];
@@ -63,9 +68,11 @@ export function previewRegisterPoints(registers: number[], points: unknown, defa
       if (!reader && kind !== 'float32swap') throw new Error(t('protocols.modbus.model.chooseType'));
       const length = kind.includes('16') ? 2 : 4;
       if (!/^\d+$/.test(source) || !Number.isSafeInteger(offset) || offset < 0 || offset + length > bytes.length) throw new Error(t('protocols.modbus.model.pointOutOfRange'));
-      const raw = kind === 'float32swap'
+      const read = kind === 'float32swap'
         ? new DataView(Uint8Array.from([bytes[offset + 2]!, bytes[offset + 3]!, bytes[offset]!, bytes[offset + 1]!]).buffer).getFloat32(0)
         : reader!(view, offset);
+      // The deployed flow reports the shortest decimal with the same float32 (23.45, not 23.450000762939453).
+      const raw = kind.startsWith('float32') ? float32Decimal(read) : read;
       const scale = point.scale === undefined ? 1 : point.scale, shift = point.offset === undefined ? 0 : point.offset;
       if (typeof scale !== 'number' || !Number.isFinite(scale) || Math.abs(scale) > 1e12
         || typeof shift !== 'number' || !Number.isFinite(shift) || Math.abs(shift) > 1e12) throw new Error(t('protocols.modbus.model.invalidConversion'));

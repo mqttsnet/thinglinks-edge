@@ -13,6 +13,8 @@ export function decodeModbusPointGroup(plan: ModbusPointPlan, groupIndex: number
   if (!Array.isArray(blocks) || blocks.length !== group.blocks.length) throw new Error('分组响应不完整');
   const services = new Map<string, Record<string, number | boolean>>();
   const readings: ModbusPointDecodedGroup['readings'] = [];
+  // Shortest decimal with the same float32 (23.45, not 23.450000762939453); inlined because this function is serialized into Node-RED.
+  const float32 = (value: number) => { for (let digits = 1; digits <= 9; digits++) { const text = Number(value.toPrecision(digits)); if (Math.fround(text) === value) return text; } return value; };
   for (const block of group.blocks) {
     const values = blocks[block.index], bits = group.fc <= 2;
     if (!Array.isArray(values) || values.length < block.quantity
@@ -35,8 +37,8 @@ export function decodeModbusPointGroup(plan: ModbusPointPlan, groupIndex: number
           int16be: () => buffer!.readInt16BE(byteOffset), int16le: () => buffer!.readInt16LE(byteOffset),
           uint32be: () => buffer!.readUInt32BE(byteOffset), uint32le: () => buffer!.readUInt32LE(byteOffset),
           int32be: () => buffer!.readInt32BE(byteOffset), int32le: () => buffer!.readInt32LE(byteOffset),
-          float32be: () => buffer!.readFloatBE(byteOffset), float32le: () => buffer!.readFloatLE(byteOffset),
-          float32swap: () => Buffer.from([buffer![byteOffset + 2]!, buffer![byteOffset + 3]!, buffer![byteOffset]!, buffer![byteOffset + 1]!]).readFloatBE(0),
+          float32be: () => float32(buffer!.readFloatBE(byteOffset)), float32le: () => float32(buffer!.readFloatLE(byteOffset)),
+          float32swap: () => float32(Buffer.from([buffer![byteOffset + 2]!, buffer![byteOffset + 3]!, buffer![byteOffset]!, buffer![byteOffset + 1]!]).readFloatBE(0)),
         };
         const read = readers[point.dataType];
         if (!read) throw new Error('寄存器解码类型无效');

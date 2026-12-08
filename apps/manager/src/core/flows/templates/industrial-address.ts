@@ -62,7 +62,7 @@ export function normalizeOpcuaPoints(points: Record<string, unknown>[]): Record<
 
 const s7Aliases: Record<string, string> = { B: 'BYTE', C: 'CHAR', S: 'STRING', I: 'INT', DI: 'DINT', W: 'WORD', D: 'DWORD', DW: 'DWORD', R: 'REAL', RI: 'RINT', RDI: 'RDINT', RW: 'RWORD', RD: 'RDWORD', RDW: 'RDWORD', RR: 'RREAL' };
 const s7Widths: Record<string, number> = { BYTE: 1, INT: 2, WORD: 2, DINT: 4, DWORD: 4, REAL: 4, RINT: 2, RWORD: 2, RDINT: 4, RDWORD: 4, RREAL: 4, TIMER: 2, COUNTER: 2 };
-export function s7ScalarAddress(value: unknown): { kind: 'number' | 'boolean' | 'string'; width: number } {
+export function s7ScalarAddress(value: unknown): { kind: 'number' | 'boolean' | 'string'; width: number; float32: boolean } {
   const match = typeof value === 'string' && /^(?:DB(\d+),)?([A-Z]+)(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(value);
   if (!match) throw new TemplateError('PLC 地址请使用 DB1,REAL0、DB1,X0.1、MW0 等 NodeS7 格式；Step7 地址需先明确数据类型');
   let type = match[2]!;
@@ -99,7 +99,7 @@ export function s7ScalarAddress(value: unknown): { kind: 'number' | 'boolean' | 
   const offset = Number(match[3]);
   // nodes7 serializes byte offsets as a 24-bit bit address; do not apply the narrower write codec limit here.
   if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(width) || offset + width > 0x200000) throw new TemplateError('PLC 地址及数据宽度超出 S7 24 位地址范围');
-  return { kind, width };
+  return { kind, width, float32: type === 'REAL' || type === 'RREAL' };
 }
 
 export function validateS7Points(points: Record<string, unknown>[]): void {

@@ -160,3 +160,16 @@ test('MC: a device-side close fails the round at once and never resets the nativ
   assert.deepEqual(plain(h.sent.at(-1)), [{ reset: true }, null], 'a new request makes the native node open a socket, so a timeout may reset it');
   assert.equal(h.run({ status: { fill: 'grey', shape: 'ring', source: { type: 'udp in' } } }), null);
 });
+
+test('REAL values report the shortest decimal that is the same float32, not the binary tail', () => {
+  const h = harness('mc', [['D0,REAL', 'a'], ['D2,REAL', 'b'], ['D4,REAL', 'c'], ['D6,REAL', 'd']]);
+  h.poll();
+  const words = Buffer.alloc(16);
+  [21.3, -0.1, 123456.7, 16777215].forEach((value, i) => words.writeFloatLE(value, i * 4));
+  assert.deepEqual(plain(h.run({ payload: mcReply(words) })[1].payload), { raw_0: 21.3, raw_1: -0.1, raw_2: 123456.7, raw_3: 16777215 });
+  const f = harness('fins', [['D0,REAL', 'a']]);
+  const sid = f.poll()[0].payload[9];
+  const real = Buffer.alloc(4); real.writeFloatBE(0.3, 0);
+  const swapped = Buffer.from([real[2]!, real[3]!, real[0]!, real[1]!]);
+  assert.deepEqual(plain(f.run({ payload: finsReply(sid, swapped), ip: '192.0.2.7' })[1].payload), { raw_0: 0.3 });
+});

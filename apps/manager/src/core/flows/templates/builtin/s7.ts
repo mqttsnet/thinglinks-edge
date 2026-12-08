@@ -1,5 +1,5 @@
 import type { TemplateRecipe } from '../types.ts';
-import { validateS7Points } from '../industrial-address.ts';
+import { s7ScalarAddress, validateS7Points } from '../industrial-address.ts';
 import { rawPointMappings, resolvePoints } from '../service-mapping.ts';
 import {
   identityFields,
@@ -90,7 +90,8 @@ export const s7Recipe: TemplateRecipe = {
         },
       ],
       'json',
-      raw.points.map((point) => ({ ...point, source: point.rawAlias })),
+      // nodes7 reads REAL with readFloat*, so mark those points for the float32 tidy in the transform.
+      raw.points.map((point) => ({ ...point, source: point.rawAlias, ...(s7ScalarAddress(point.source).float32 ? { float32: true } : {}) })),
       { protocol: 's7', sourceIds: ['input', 'connection'], changesOnly: p.changesOnly === true, failureWindowMs: Math.ceil(Math.max(10000, Number(p.interval) * 3000 + Number(p.timeoutMs))) },
     );
   },
