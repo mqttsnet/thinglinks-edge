@@ -703,6 +703,8 @@ export type TemplateDeployMode = 'append' | 'replace';
 export interface ModbusReadConnection {
   host: string;
   port: number;
+  /** Sent only for RTU over TCP; omitted means Modbus-TCP. */
+  framing?: 'rtu-over-tcp';
   unitId: number;
   registerType: 'HoldingRegister' | 'InputRegister';
   address: number;

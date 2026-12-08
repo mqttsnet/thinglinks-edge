@@ -46,6 +46,12 @@ export function reviewProtocolConnection(id: string, values: Record<string,unkno
     details.push(remote.display,t('protocols.review.outboundNoMapping'));
     if(loopback(remote.host))warnings.push(t('protocols.review.loopbackRemote'));
     if(id==='builtin:tcp')details.push(t('protocols.review.tcpClient'));
+    if(id==='builtin:mqtt') {
+      details.push(t('protocols.review.mqttTopic',{topic:text(values.topic)||t('protocols.review.notSet')}));
+      details.push(values.acceptRetained===true?t('protocols.review.mqttRetainedKept'):t('protocols.review.mqttRetainedDropped'));
+      details.push(t('protocols.review.mqttCredentials'));
+      if(/[+#]/.test(text(values.topic)))warnings.push(t('protocols.review.mqttWildcard'));
+    }
     if(id==='builtin:http-poll')details.push(t('protocols.review.httpPoll',{timeout:String(values.requestTimeout??10000)}));
     if(id.startsWith('builtin:opcua')) {
       details.push(t('protocols.review.opcuaNodeId'));

@@ -39,3 +39,15 @@ test('English guidance follows the selected locale',()=>{
     assert.match(reviewProtocolConnection('builtin:http-poll',{url:'http://x/data?token=private'}).details[0]!,/query parameters omitted/);
   } finally { setLocale('zh-CN'); }
 });
+
+test('MQTT review names the subscription, retained handling and where broker credentials belong', () => {
+  const review = reviewProtocolConnection('builtin:mqtt', { host: '192.0.2.20', port: 1883, topic: 'factory/+/meter' });
+  const details = review.details.join(' ');
+  assert.match(details, /192\.0\.2\.20:1883/);
+  assert.match(details, /factory\/\+\/meter/);
+  assert.match(details, /保留消息会被丢弃/);
+  assert.match(details, /Node-RED/);
+  assert.match(review.warnings.join(' '), /通配符/);
+  assert.match(reviewProtocolConnection('builtin:mqtt', { host: 'b', topic: 'a/b', acceptRetained: true }).details.join(' '), /会接收/);
+  assert.equal(reviewProtocolConnection('builtin:mqtt', { host: 'b', topic: 'a/b' }).warnings.length, 0);
+});

@@ -33,7 +33,8 @@ export function protocolSampleRequest(protocol: SampleProtocol, values: Record<s
     applicationUri: values.applicationUri ?? 'urn:thinglinks:edge:opcua', certificateFile: values.certificateFile ?? '',
     privateKeyFile: values.privateKeyFile ?? '', trustedCertificates: values.trustedCertificates ?? '', revocationList: values.revocationList ?? '',
     points: batch ?? samplePoints(protocol, values) };
-  return { host: values.host, port: values.port ?? 502, unitId: values.unitId ?? 1, interval: values.interval ?? 5,
+  return { host: values.host, port: values.port ?? 502, ...(values.framing !== undefined && values.framing !== 'tcp' ? { framing: values.framing } : {}),
+    unitId: values.unitId ?? 1, interval: values.interval ?? 5,
     clientTimeout: values.clientTimeout ?? 2000, reconnectTimeout: values.reconnectTimeout ?? 5000,
     points: points.map((point, i) => ({ source: point.source, functionCode: point.functionCode ?? '3', dataType: point.dataType,
       property: `sample_${i}`, scale: 1, offset: 0,

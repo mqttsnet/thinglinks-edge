@@ -91,3 +91,10 @@ test('points the device rejected or did not reach show why instead of a value', 
   assert.equal(rows[0]?.value, undefined); assert.match(rows[0]!.error!, /Invalid address/);
   assert.equal(rows[1]?.value, undefined); assert.ok(rows[1]?.error);
 });
+
+test('point-table trial sends RTU framing only when chosen', () => {
+  const values = { host: '192.0.2.10', points: [{ source: '0', dataType: 'uint16be' }] };
+  assert.equal('framing' in protocolSampleRequest('modbus-points', values), false);
+  assert.equal('framing' in protocolSampleRequest('modbus-points', { ...values, framing: 'tcp' }), false);
+  assert.equal(protocolSampleRequest('modbus-points', { ...values, framing: 'rtu-over-tcp' }).framing, 'rtu-over-tcp');
+});

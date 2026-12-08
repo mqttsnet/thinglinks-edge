@@ -14,10 +14,14 @@ export function modbusReadConnection(values: Record<string, unknown>): { connect
     }
     return value;
   }
+  const framing = values.framing ?? 'tcp';
+  if (framing !== 'tcp' && framing !== 'rtu-over-tcp') issues.push(t('protocols.modbus.model.chooseFraming'));
+  const rtu = framing === 'rtu-over-tcp';
   const registerType = values.registerType ?? 'HoldingRegister';
   if (!['HoldingRegister', 'InputRegister'].includes(String(registerType))) issues.push(t('protocols.modbus.model.chooseFc'));
   const connection: ModbusReadConnection = {
-    host, port: integer('port', 'protocols.modbus.model.portRange', 502, 1, 65535), unitId: integer('unitId', 'protocols.modbus.model.unitIdRange', 1, 0, 255),
+    host, port: integer('port', 'protocols.modbus.model.portRange', 502, 1, 65535), ...(rtu ? { framing } : {}),
+    unitId: integer('unitId', 'protocols.modbus.model.unitIdRange', 1, rtu ? 1 : 0, rtu ? 247 : 255),
     registerType: registerType as ModbusReadConnection['registerType'],
     address: integer('address', 'protocols.modbus.model.addressRange', 0, 0, 65535), quantity: integer('quantity', 'protocols.modbus.model.quantityRange', 2, 1, MODBUS_MAX_REGISTER_RANGE),
     clientTimeout: integer('clientTimeout', 'protocols.modbus.model.clientTimeoutRange', 2000, 100, 60000),
