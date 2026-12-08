@@ -58,6 +58,8 @@ const protocols: SameShape<typeof zh> = {
     mcPlcSetting: 'Open this port in the PLC Ethernet parameters and select MC protocol (SLMP) with binary code. The template does not change PLC parameters.',
     finsRead: 'FINS/UDP sends only memory area reads (0101), one request at a time, with a {timeout} ms timeout per block. Replies come back to UDP port {localPort} on the instance.',
     finsReply: 'PLC replies must be able to reach UDP {localPort} on the instance host. FINS templates in the same instance need different local ports.',
+    bacnetRead: 'BACnet/IP sends read requests only (ReadPropertyMultiple with up to {batch} properties each, or ReadProperty when the device does not support it), one request at a time, with a {timeout} ms timeout per request. Replies come back to UDP port {localPort} on the instance.',
+    bacnetReply: 'Device replies must be able to reach UDP {localPort} on the instance host; some devices always reply to 47808. BACnet templates in the same instance need different local ports. Devices behind a BACnet router on another network are not supported.',
     snmpCommunity: 'The community string is stored in the flow in plain text. Use a read-only community and restrict allowed source addresses on the device.',
     mqttTopic: 'Subscribes to {topic}. Nothing is published to the broker.',
     mqttRetainedDropped: 'Retained messages the broker replays on subscribe are dropped; only messages published afterwards are processed.',

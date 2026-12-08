@@ -70,3 +70,11 @@ test('MC and FINS reviews show the configured port, read-only commands and the P
   assert.match(fins.warnings.join(' '), /UDP 9700/);
   assert.match(reviewProtocolConnection('builtin:snmp', { host: 'h', version: '2c' }).details.join(' '), /只跳过对应点位/);
 });
+
+test('BACnet/IP review shows the device port, read-only services, batch size and where replies must arrive', () => {
+  const review = reviewProtocolConnection('builtin:bacnet', { host: '192.0.2.60', port: 47808, localPort: 47810, batchSize: 8, timeoutMs: 2000 });
+  assert.match(review.details.join(' '), /192\.0\.2\.60:47808/);
+  assert.match(review.details.join(' '), /ReadPropertyMultiple，每次最多 8 个属性.*2000 毫秒.*UDP 47810/);
+  assert.match(review.warnings.join(' '), /UDP 47810.*47808/);
+  assert.match(reviewProtocolConnection('builtin:bacnet', { host: '192.0.2.60', port: 47808 }).details.join(' '), /最多 16 个属性.*3000 毫秒.*UDP 47808/);
+});

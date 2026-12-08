@@ -59,6 +59,8 @@ const protocols = {
     mcPlcSetting: 'PLC 须在以太网参数中开放该端口，并选择 MC 协议（SLMP）与二进制代码；模板不会修改 PLC 参数。',
     finsRead: 'FINS/UDP 只发送内存区读取命令（0101），一次一个请求，每块超时 {timeout} 毫秒；应答回到实例的 UDP {localPort} 端口。',
     finsReply: 'PLC 应答须能回到实例主机的 UDP {localPort}；同一实例内的多个 FINS 模板需使用不同的本地端口。',
+    bacnetRead: 'BACnet/IP 只发送读取请求（ReadPropertyMultiple，每次最多 {batch} 个属性；设备不支持时改为 ReadProperty），一次一个请求，每个超时 {timeout} 毫秒；应答回到实例的 UDP {localPort} 端口。',
+    bacnetReply: '设备应答须能回到实例主机的 UDP {localPort}；部分设备固定应答到 47808。同一实例内的多个 BACnet 模板需使用不同的本地端口；不支持经 BACnet 路由器访问其他网络的设备。',
     snmpCommunity: '团体名会明文保存在流程中：只使用只读团体名，并在设备上限制允许访问的来源地址。',
     mqttTopic: '订阅主题：{topic}。只订阅，不向 Broker 发布任何消息。',
     mqttRetainedDropped: '订阅时 Broker 补发的保留消息会被丢弃，只处理之后实时发布的数据。',

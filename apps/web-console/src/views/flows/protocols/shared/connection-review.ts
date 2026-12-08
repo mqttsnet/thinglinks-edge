@@ -58,6 +58,10 @@ export function reviewProtocolConnection(id: string, values: Record<string,unkno
       details.push(t('protocols.review.finsRead',{localPort:String(values.localPort??9600),timeout:String(values.timeoutMs??2000)}));
       warnings.push(t('protocols.review.finsReply',{localPort:String(values.localPort??9600)}));
     }
+    if(id==='builtin:bacnet') {
+      details.push(t('protocols.review.bacnetRead',{batch:String(values.batchSize??16),localPort:String(values.localPort??47808),timeout:String(values.timeoutMs??3000)}));
+      warnings.push(t('protocols.review.bacnetReply',{localPort:String(values.localPort??47808)}));
+    }
     if(id==='builtin:mqtt') {
       details.push(t('protocols.review.mqttTopic',{topic:text(values.topic)||t('protocols.review.notSet')}));
       details.push(values.acceptRetained===true?t('protocols.review.mqttRetainedKept'):t('protocols.review.mqttRetainedDropped'));
