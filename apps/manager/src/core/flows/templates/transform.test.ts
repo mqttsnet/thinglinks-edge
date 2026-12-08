@@ -135,3 +135,12 @@ test('one OPC UA variable notification may feed mappings in several services', (
     { serviceCode: 'environment', values: { value: 25 } }, { serviceCode: 'alarm', values: { value: 250 } },
   ]);
 });
+
+test('scale and offset results drop binary floating-point tails without touching unscaled values', () => {
+  const r = run('json', { a: 237, b: 1, c: 0.1 + 0.2, d: 123456789.123 }, [
+    point({ source: 'a', property: 'a', scale: 0.1 }), point({ source: 'b', property: 'b', scale: 0.1, offset: 0.2 }),
+    point({ source: 'c', property: 'c' }), point({ source: 'd', property: 'd', scale: 0.001 }),
+  ]);
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(JSON.parse(JSON.stringify(r.result.payload)), { a: 23.7, b: 0.3, c: 0.30000000000000004, d: 123456.789123 });
+});

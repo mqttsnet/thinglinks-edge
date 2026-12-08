@@ -42,7 +42,9 @@ export function decodeModbusPointGroup(plan: ModbusPointPlan, groupIndex: number
         if (!read) throw new Error('寄存器解码类型无效');
         rawValue = read();
       }
-      const value = typeof rawValue === 'number' ? rawValue * point.scale + point.offset : rawValue;
+      let value = typeof rawValue === 'number' ? rawValue * point.scale + point.offset : rawValue;
+      // Scaling such as 0.1 leaves binary tails (23.700000000000003); 15 significant digits restore the decimal result.
+      if (typeof value === 'number' && Number.isFinite(value) && !Number.isInteger(value) && (point.scale !== 1 || point.offset !== 0)) value = Number(value.toPrecision(15));
       if (typeof rawValue === 'number' && (!Number.isFinite(rawValue) || !Number.isFinite(value)
         || Number.isInteger(value) && !Number.isSafeInteger(value))) throw new Error('点位换算结果须为有限且安全的数值');
       if (!services.has(point.serviceCode)) services.set(point.serviceCode, {});

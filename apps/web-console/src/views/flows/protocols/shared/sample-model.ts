@@ -65,6 +65,8 @@ function convertSample(raw: unknown, dataType: unknown, scale: unknown, offset: 
     if (!numericSafe(value)) throw new Error(t('protocols.sample.notSafeNumber'));
     value = value * scale + offset;
     if (!numericSafe(value as number)) throw new Error(t('protocols.sample.resultUnsafe'));
+    // Same 15-significant-digit tidy as the deployed flow, so previews match uploaded values.
+    if ((scale !== 1 || offset !== 0) && !Number.isInteger(value)) value = Number((value as number).toPrecision(15));
   }
   return value;
 }

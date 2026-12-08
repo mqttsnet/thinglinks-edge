@@ -68,6 +68,8 @@ try {
       if(Number.isInteger(value)&&!Number.isSafeInteger(value)) throw new Error('点位整数超出安全精度范围');
       value = value * point.scale + point.offset;
       if (!Number.isFinite(value)) throw new Error('点位不是有限数值');
+      // 0.1 倍率等换算会留下 23.700000000000003 这类二进制尾数；15 位有效数字足以还原十进制结果。
+      if ((point.scale !== 1 || point.offset !== 0) && !Number.isInteger(value)) value = Number(value.toPrecision(15));
       if(Number.isInteger(value)&&!Number.isSafeInteger(value)) throw new Error('换算后的整数超出安全精度范围');
     }
     if(!services.has(serviceCode))services.set(serviceCode,{});

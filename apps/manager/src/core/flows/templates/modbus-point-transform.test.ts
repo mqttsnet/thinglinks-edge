@@ -53,3 +53,9 @@ test('generated Function maps one complete group, removes forged services and re
   assert.equal(run({ groupIndex: 1, blocks: [[40]] })._tleServices, undefined);
   assert.equal(run({ groupIndex: 3, blocks: [] }), null); assert.equal(errors.length, 1);
 });
+
+test('scaled values drop binary floating-point tails while raw float registers keep their exact value', () => {
+  const plan = buildModbusPointPlan([point('0', 'a', { scale: 0.1 }), point('1', 'b', { scale: 0.1, offset: 0.2 }), point('2', 'c', { dataType: 'float32be' })], defaults);
+  const result = decodeModbusPointGroup(plan, 0, [[237, 1, 0x41bb, 0x999a]]);
+  assert.deepEqual(result.services[0]!.values, { a: 23.7, b: 0.3, c: 23.450000762939453 });
+});

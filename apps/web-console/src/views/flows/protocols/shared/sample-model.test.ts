@@ -98,3 +98,8 @@ test('point-table trial sends RTU framing only when chosen', () => {
   assert.equal('framing' in protocolSampleRequest('modbus-points', { ...values, framing: 'tcp' }), false);
   assert.equal(protocolSampleRequest('modbus-points', { ...values, framing: 'rtu-over-tcp' }).framing, 'rtu-over-tcp');
 });
+
+test('sample previews drop the same binary floating-point tails as the deployed flow', () => {
+  const rows = sampleValues([{ source: 'ns=2;s=T', dataType: 'number', raw: 237, quality: 'good' }], { points: [{ source: 'ns=2;s=T', property: 'temp', dataType: 'number', scale: 0.1, offset: 0 }] });
+  assert.equal((rows[0] as { value?: unknown }).value, 23.7);
+});

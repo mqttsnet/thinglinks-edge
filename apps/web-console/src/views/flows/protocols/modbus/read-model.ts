@@ -69,7 +69,9 @@ export function previewRegisterPoints(registers: number[], points: unknown, defa
       const scale = point.scale === undefined ? 1 : point.scale, shift = point.offset === undefined ? 0 : point.offset;
       if (typeof scale !== 'number' || !Number.isFinite(scale) || Math.abs(scale) > 1e12
         || typeof shift !== 'number' || !Number.isFinite(shift) || Math.abs(shift) > 1e12) throw new Error(t('protocols.modbus.model.invalidConversion'));
-      const value = raw * scale + shift;
+      const scaled = raw * scale + shift;
+      // Same 15-significant-digit tidy as the deployed flow, so previews match uploaded values.
+      const value = Number.isFinite(scaled) && !Number.isInteger(scaled) && (scale !== 1 || shift !== 0) ? Number(scaled.toPrecision(15)) : scaled;
       if (![raw, value].every(number => Number.isFinite(number) && (!Number.isInteger(number) || Number.isSafeInteger(number)))) throw new Error(t('protocols.modbus.model.valueUnsafe'));
       return { ...identity, raw, value };
     } catch (error) { return { ...identity, error: error instanceof Error ? error.message : t('protocols.sample.conversionFailed') }; }

@@ -80,3 +80,8 @@ test('RTU over TCP framing reaches the trial request and narrows the station ran
   assert.equal(modbusReadConnection({ ...base, framing: 'ascii' }).connection, undefined);
   assert.equal(sameReadConnection({ ...base }, { ...base, framing: 'rtu-over-tcp' }), false);
 });
+
+test('register previews drop binary floating-point tails after scaling, matching the deployed flow', () => {
+  const [row] = previewRegisterPoints([237], [{ source: '0', dataType: 'uint16be', property: 't', scale: 0.1, offset: 0 }]);
+  assert.equal(row?.value, 23.7);
+});
