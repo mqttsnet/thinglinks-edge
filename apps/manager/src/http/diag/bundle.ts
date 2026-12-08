@@ -9,6 +9,7 @@
 import type { FastifyInstance } from 'fastify';
 import { recordAudit } from '../../core/db.ts';
 import { collectDiagnostics } from '../../core/diag/collect.ts';
+import { can } from '../../core/auth/authz.ts';
 import type { HttpContext } from '../context.ts';
 import { collectSecrets, MAX_TARGETS } from './secrets.ts';
 
@@ -34,16 +35,18 @@ export function registerDiagBundle(api: FastifyInstance, ctx: HttpContext): void
         {
           config,
           db,
-          instances: () => service.list(),
-          health: () => service.healthAll(),
+          // 诊断包按导出人的实例授权裁剪：只授权了 A 的人拿不到 B 的配置、健康和日志
+          instances: async () => (await service.list()).filter((i) => ctx.canSeeInstance(user, i.id)),
+          health: async () => (await service.healthAll()).filter((h) => ctx.canSeeInstance(user, h.id)),
           hostStats: () => service.hostStats(),
-          logs: (id, tail) => service.logs(id, tail),
+          logs: (id, tail) => (ctx.canSeeInstance(user, id) ? service.logs(id, tail) : Promise.reject(new Error('无权查看该实例'))),
           cloudStatus: () => (cloud ? cloud.status() : null),
           spoolMetrics: async () => (spool ? await spool.metrics() : null),
           secrets: () => collectSecrets(ctx),
         },
         {
           actor: user.username,
+          includeAudit: can(user.role, 'system:manage'),
           ...(targets ? { probeTargets: targets } : {}),
           ntpServer: process.env['NTP_SERVER']?.trim() ?? '',
           ...(typeof b['logTail'] === 'number' ? { logTail: Math.min(b['logTail'], 5_000) } : {}),

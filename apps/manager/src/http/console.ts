@@ -28,8 +28,17 @@ export function registerConsole(app: FastifyInstance, config: EdgeConfig, webRoo
     },
   });
 
+  /*
+   * 控制台页面禁止被任何页面嵌入（含同站的其它端口，例如实例编辑器），防点击劫持；
+   * 只限制嵌入，不限制脚本和样式来源，避免影响组件库运行时注入的样式。
+   */
   const sendIndex = (reply: import('fastify').FastifyReply) =>
-    reply.type('text/html; charset=utf-8').header('cache-control', 'no-cache').send(injected);
+    reply.type('text/html; charset=utf-8').header('cache-control', 'no-cache')
+      .header('x-frame-options', 'DENY')
+      .header('content-security-policy', "frame-ancestors 'none'")
+      .header('x-content-type-options', 'nosniff')
+      .header('referrer-policy', 'same-origin')
+      .send(injected);
 
   /*
    * 入口地址必须显式注册。挂根路径时 `/` 会落到静态插件的通配路由上，

@@ -55,6 +55,8 @@ export interface DiagOptions {
   ntpServer?: string;
   /** 探针超时 */
   timeoutMs?: number;
+  /** 审计日志只给有系统管理权限的人；默认带上，由接口层按导出人的权限决定 */
+  includeAudit?: boolean;
 }
 
 export interface DiagManifest {
@@ -66,6 +68,8 @@ export interface DiagManifest {
   files: string[];
   /** 收集过程中失败的部分。**必须如实列出**，否则读包的人会把缺失当成正常 */
   failures: Array<{ item: string; error: string }>;
+  /** 因导出人权限而刻意不收的部分，和失败分开写，免得被当成故障 */
+  omitted: string[];
 }
 
 /** 单项收集失败不该让整包出不来 —— 缺一块总比一点都没有强 */
@@ -207,8 +211,12 @@ export async function collectDiagnostics(
   }
 
   // ── 审计 ──────────────────────────────────────────
-  const audit = await attempt('audit', () => recentAudit(source.db, 500), failures);
-  if (audit !== null) add('audit.json', json(r(audit)));
+  const omitted: string[] = [];
+  if (opts.includeAudit === false) omitted.push('audit.json：需要系统管理权限');
+  else {
+    const audit = await attempt('audit', () => recentAudit(source.db, 500), failures);
+    if (audit !== null) add('audit.json', json(r(audit)));
+  }
 
   // ── 日志 ──────────────────────────────────────────
   const ids = Array.isArray(instances)
@@ -230,6 +238,7 @@ export async function collectDiagnostics(
     // 永远差一个，每次核对都要在脑子里减一，纯属给人添乱
     files: [...entries.map((e) => e.name), 'manifest.json'].sort(),
     failures,
+    omitted,
   };
   /*
    * 清单也要过脱敏 —— 这条曾经漏过。
