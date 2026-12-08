@@ -395,3 +395,22 @@ test('snapshot fails if an enumerated dependency disappears before its metadata 
     assert.deepEqual(closureReport(await store.latestSnapshot(), 'a-root', '1.0.0').missing, ['z-dependency']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('回源入库只收与请求同名同版本的包，且绝不覆盖库里已有的包', () => {
+  const dir = tmp();
+  try {
+    const store = new NodeStore(dir);
+    const approved = pack(nodePkg('node-red-contrib-approved', '1.2.3'));
+    store.add(approved);
+    const impostor = pack(nodePkg('node-red-contrib-approved', '1.2.3', { evil: '1.0.0' }));
+    // 请求的是 evil，包体却自称已批准的包：必须拒绝，原包字节不变
+    assert.throws(() => store.addFetched('evil', '1.0.0', impostor), (e: unknown) => e instanceof NodePolicyError && /与请求的/.test((e as Error).message));
+    assert.deepEqual(store.tarball('node-red-contrib-approved', '1.2.3'), approved);
+    // 同名同版本也不允许在回源路径上重写
+    assert.throws(() => store.addFetched('node-red-contrib-approved', '1.2.3', impostor), NodePolicyError);
+    assert.deepEqual(store.tarball('node-red-contrib-approved', '1.2.3'), approved);
+    const fresh = pack(nodePkg('node-red-contrib-fresh', '0.1.0'));
+    assert.equal(store.addFetched('node-red-contrib-fresh', '0.1.0', fresh).name, 'node-red-contrib-fresh');
+    assert.deepEqual(store.tarball('node-red-contrib-fresh', '0.1.0'), fresh);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

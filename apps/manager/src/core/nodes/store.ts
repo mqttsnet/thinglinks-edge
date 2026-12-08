@@ -14,11 +14,11 @@
  * 而那个错误信息（integrity mismatch）完全指不到根因。列表请求在本次请求内
  * 复用最新版本的读取结果，下一次刷新仍重新读取文件，不维护跨请求的元数据缓存。
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync, gunzip } from 'node:zlib';
 import { readFile, stat } from 'node:fs/promises';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, rmSync, existsSync }
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, rmSync, existsSync, linkSync, unlinkSync }
   from 'node:fs';
 import { join, dirname } from 'node:path';
 import { untar } from '../archive/tar.ts';
@@ -263,6 +263,31 @@ export class NodeStore {
     }
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, tgz);
+    return { ...meta, updatedAt: statSync(file).mtime.toISOString() };
+  }
+
+  /**
+   * 回源下载的包入库。请求方可以是匿名的，包体内容由上游决定，所以：
+   * 包体自报的名字和版本必须与请求一致（否则一个名字的请求能写进另一个已批准包的位置），
+   * 并且只新增、不覆盖：库里已有的版本是运维批准过的那份字节。
+   */
+  addFetched(module: string, version: string, tgz: Buffer): PackageMeta {
+    const meta = readPackage(tgz);
+    if (meta.name !== module || meta.version !== version) {
+      throw new NodePolicyError(`上游包体是 ${meta.name}@${meta.version}，与请求的 ${module}@${version} 不一致，拒绝入库`);
+    }
+    const file = this.#pathOf(meta.name, meta.version);
+    mkdirSync(dirname(file), { recursive: true });
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    writeFileSync(temporary, tgz, { flag: 'wx' });
+    try {
+      linkSync(temporary, file);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new NodePolicyError(`库里已有 ${meta.name}@${meta.version}，回源不覆盖`);
+      throw e;
+    } finally {
+      unlinkSync(temporary);
+    }
     return { ...meta, updatedAt: statSync(file).mtime.toISOString() };
   }
 
