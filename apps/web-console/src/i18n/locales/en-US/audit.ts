@@ -17,6 +17,7 @@ const audit: SameShape<typeof zh> = {
     backup: 'Backup and restore',
     diagnostics: 'Diagnostics',
     agents: 'Agent access',
+    alarms: 'Point alarms',
     other: 'Other',
   },
   states: {
@@ -78,6 +79,13 @@ const audit: SameShape<typeof zh> = {
     mcpToolCall: 'Agent called a read-only tool',
     mcpResourceRead: 'Agent read a resource',
     mcpAuthRejected: 'Agent token rejected',
+    pointRuleCreate: 'Create alarm rule',
+    pointRuleUpdate: 'Change alarm rule',
+    pointRuleDelete: 'Delete alarm rule',
+    pointAlarmAck: 'Acknowledge point alarm',
+    pointAlarmSuppress: 'Suppress point alarm',
+    alarmWebhookUpdate: 'Change alarm webhook',
+    alarmWebhookTest: 'Test alarm webhook',
   },
   fields: {
     sessionIdleMin: 'Session idle limit',

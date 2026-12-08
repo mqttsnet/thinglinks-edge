@@ -3,7 +3,7 @@ import { formatTime, t, type Key } from '../../i18n/index.ts';
 const MODULES: Record<string, Key> = {
   instances: 'audit.modules.instances', editor: 'audit.modules.editor', flows: 'audit.modules.flows', nodes: 'audit.modules.nodes',
   cloud: 'audit.modules.cloud', commands: 'audit.modules.commands', security: 'audit.modules.security', users: 'audit.modules.users',
-  settings: 'audit.modules.settings', backup: 'audit.modules.backup', diagnostics: 'audit.modules.diagnostics', agents: 'audit.modules.agents', other: 'audit.modules.other',
+  settings: 'audit.modules.settings', backup: 'audit.modules.backup', diagnostics: 'audit.modules.diagnostics', agents: 'audit.modules.agents', alarms: 'audit.modules.alarms', other: 'audit.modules.other',
 };
 const STATES: Record<string, Key> = { running: 'audit.states.running', accepted: 'audit.states.accepted', ok: 'audit.states.ok', fail: 'audit.states.fail', unknown: 'audit.states.unknown' };
 const SOURCES: Record<string, Key> = { console: 'audit.sources.console', editor: 'audit.sources.editor', cloud: 'audit.sources.cloud', system: 'audit.sources.system', legacy: 'audit.sources.legacy', agent: 'audit.sources.agent' };
@@ -32,6 +32,9 @@ const actions: Record<string, Key> = {
   'agent-token-create': 'audit.actions.agentTokenCreate', 'agent-token-revoke': 'audit.actions.agentTokenRevoke',
   'mcp.initialize': 'audit.actions.mcpInitialize', 'mcp.discover': 'audit.actions.mcpDiscover', 'mcp.tools/call': 'audit.actions.mcpToolCall',
   'mcp.resources/read': 'audit.actions.mcpResourceRead', 'mcp.auth-rejected': 'audit.actions.mcpAuthRejected',
+  'point-rule-create': 'audit.actions.pointRuleCreate', 'point-rule-update': 'audit.actions.pointRuleUpdate', 'point-rule-delete': 'audit.actions.pointRuleDelete',
+  'point-alarm-ack': 'audit.actions.pointAlarmAck', 'point-alarm-suppress': 'audit.actions.pointAlarmSuppress',
+  'alarm-webhook-update': 'audit.actions.alarmWebhookUpdate', 'alarm-webhook-test': 'audit.actions.alarmWebhookTest',
 };
 const routeActions: Array<[RegExp, Key]> = [
   [/^POST \/api\/users$/, 'audit.actions.createUser'], [/\/users\/:username\/role$/, 'audit.actions.setRole'],

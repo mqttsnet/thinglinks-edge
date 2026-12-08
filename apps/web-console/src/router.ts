@@ -20,6 +20,10 @@ const routes: RouteRecordRaw[] = [
         path: 'field', name: 'field', component: () => import('./views/edge/FieldView.vue'),
         meta: { need: 'field:view' },
       },
+      {
+        path: 'alarms', name: 'alarms', component: () => import('./views/alarms/AlarmsView.vue'),
+        meta: { need: 'field:view' },
+      },
       { path: 'cloud', name: 'cloud', component: () => import('./views/cloud/CloudView.vue') },
       {
         path: 'agents', name: 'agents', component: () => import('./views/agents/AgentsView.vue'),

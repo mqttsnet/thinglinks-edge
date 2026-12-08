@@ -29,6 +29,9 @@ export const NAV_GROUPS: NavGroup[] = [
       // 哪天收紧了角色表，这里不用改也会自己收起来
       { name: 'field', title: 'nav.field', need: 'field:view',
         icon: 'M7 3h6v3h3v8H4V6h3ZM7 6h6M2 8h2M2 12h2M16 8h2M16 12h2M8 9v2M12 9v2' },
+      // 点位告警看的是现场此刻有没有异常，和现场数据放在一起；判权与现场数据相同（按实例授权过滤）
+      { name: 'alarms', title: 'nav.alarms', need: 'field:view',
+        icon: 'M5 8a5 5 0 0 1 10 0c0 4 1.5 5.5 1.5 5.5h-13S5 12 5 8ZM8.3 16.5a1.8 1.8 0 0 0 3.4 0' },
     ],
   },
   {

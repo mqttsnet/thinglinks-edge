@@ -6,6 +6,7 @@ test('导航页面的位置显示为「分组 / 页面」', () => {
   assert.deepEqual(breadcrumbFor(NAV_GROUPS, 'instances'), [{ title: 'nav.groups.run' }, { title: 'nav.instances' }]);
   assert.deepEqual(breadcrumbFor(NAV_GROUPS, 'audit'), [{ title: 'nav.groups.system' }, { title: 'nav.audit' }]);
   assert.deepEqual(breadcrumbFor(NAV_GROUPS, 'agents'), [{ title: 'nav.groups.connect' }, { title: 'nav.agents' }]);
+  assert.deepEqual(breadcrumbFor(NAV_GROUPS, 'alarms'), [{ title: 'nav.groups.run' }, { title: 'nav.alarms' }]);
 });
 
 test('实例日志挂在实例下，并能点回实例列表', () => {

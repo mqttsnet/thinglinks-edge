@@ -15,6 +15,7 @@ const audit = {
     backup: '备份恢复',
     diagnostics: '诊断',
     agents: 'Agent 接入',
+    alarms: '点位告警',
     other: '其他',
   },
   states: {
@@ -76,6 +77,13 @@ const audit = {
     mcpToolCall: 'Agent 调用只读工具',
     mcpResourceRead: 'Agent 读取资源',
     mcpAuthRejected: 'Agent 令牌被拒',
+    pointRuleCreate: '新建告警规则',
+    pointRuleUpdate: '修改告警规则',
+    pointRuleDelete: '删除告警规则',
+    pointAlarmAck: '确认点位告警',
+    pointAlarmSuppress: '抑制点位告警',
+    alarmWebhookUpdate: '修改告警 Webhook',
+    alarmWebhookTest: '测试告警 Webhook',
   },
   fields: {
     sessionIdleMin: '会话空闲上限',

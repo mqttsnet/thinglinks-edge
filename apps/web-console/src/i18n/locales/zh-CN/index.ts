@@ -18,8 +18,9 @@ import diag from './diag.ts';
 import backup from './backup.ts';
 import about from './about.ts';
 import agents from './agents.ts';
+import alarms from './alarms.ts';
 
-const zhCN = { ...shell, dashboard, health, instances, templates, protocols, field, cloud, users, settings, audit, nodes, diag, backup, about, agents };
+const zhCN = { ...shell, dashboard, health, instances, templates, protocols, field, cloud, users, settings, audit, nodes, diag, backup, about, agents, alarms };
 
 export default zhCN;
 export type Messages = typeof zhCN;

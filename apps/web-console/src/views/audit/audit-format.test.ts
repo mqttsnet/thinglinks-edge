@@ -27,3 +27,11 @@ test('agent calls have their own source, module and action labels in both langua
   assert.equal(sourceLabel('agent'),'AI agent (MCP)');assert.equal(actionLabel('mcp.auth-rejected'),'Agent token rejected');
  } finally { setLocale('zh-CN'); }
 });
+test('point alarm records have their own module and action labels in both languages',()=>{
+ assert.equal(moduleLabel('alarms'),'点位告警');assert.equal(actionLabel('point-alarm-ack'),'确认点位告警');assert.equal(actionLabel('alarm-webhook-update'),'修改告警 Webhook');
+ assert.ok(moduleOptions().some(o=>o.value==='alarms'));
+ try {
+  setLocale('en-US');
+  assert.equal(moduleLabel('alarms'),'Point alarms');assert.equal(actionLabel('point-rule-create'),'Create alarm rule');
+ } finally { setLocale('zh-CN'); }
+});

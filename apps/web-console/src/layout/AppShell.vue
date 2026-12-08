@@ -5,6 +5,7 @@ import { NButton, NModal, NAlert, NDropdown, NBadge, NBreadcrumb, NBreadcrumbIte
 import type { DropdownOption } from 'naive-ui';
 import { api } from '../api/client';
 import { alertsApi } from '../api/system-settings-api';
+import { alarmsApi } from '../api/alarms-api';
 import { can, clearPermissions, loadPermissions } from '../api/permissions';
 import ReleaseNotes from '../components/ReleaseNotes.vue';
 import ProductLogo from '../product/ProductLogo.vue';
@@ -48,14 +49,24 @@ const crumbs = computed(() => breadcrumbFor(NAV_GROUPS, typeof route.name === 's
 const initial = computed(() => (username.value.trim()[0] ?? '?').toUpperCase());
 
 /**
- * 顶栏的运维告警数。事件里含全局资源和实例信息，只有 system:manage 能看，
- * 其他角色不发请求、不显示铃铛。读不到时保持上次的数，不把「未知」当成 0。
+ * 顶栏铃铛 = 运维告警 + 点位告警。
+ * 运维告警含全局资源和实例信息，只有 system:manage 能看；点位告警按实例授权过滤，field:view 即可。
+ * 两样都看不了的角色不发请求、不显示铃铛。读不到时保持上次的数，不把「未知」当成 0。
  */
-const activeAlerts = ref<number | null>(null);
+const opsAlerts = ref<number | null>(null);
+const pointAlarms = ref<number | null>(null);
+const activeAlerts = computed(() => (opsAlerts.value === null && pointAlarms.value === null ? null : (opsAlerts.value ?? 0) + (pointAlarms.value ?? 0)));
 let alertTimer: ReturnType<typeof setInterval> | undefined;
 async function loadAlerts() {
-  if (!can('system:manage')) return;
-  try { activeAlerts.value = (await alertsApi.summary()).active; } catch { /* 保留上次结果 */ }
+  await Promise.all([
+    can('system:manage') ? alertsApi.summary().then((r) => { opsAlerts.value = r.active; }).catch(() => { /* 保留上次结果 */ }) : undefined,
+    can('field:view') ? alarmsApi.summary().then((r) => { pointAlarms.value = r.active; }).catch(() => { /* 保留上次结果 */ }) : undefined,
+  ]);
+}
+/** 有点位告警或看不了运维告警时去告警页，否则去系统设置的运维告警 */
+function openAlerts() {
+  if ((pointAlarms.value ?? 0) > 0 || !can('system:manage')) void router.push({ name: 'alarms' });
+  else void router.push({ name: 'settings', query: { tab: 'alerts' } });
 }
 
 /**
@@ -185,7 +196,7 @@ async function signOut() {
         <div class="spacer" />
         <button v-if="activeAlerts !== null" class="icon-btn"
                 :title="activeAlerts ? t('shell.alertsActive', { count: activeAlerts }) : t('shell.alertsNone')"
-                :aria-label="t('shell.alerts')" @click="router.push({ name: 'settings', query: { tab: 'alerts' } })">
+                :aria-label="t('shell.alerts')" @click="openAlerts">
           <NBadge :value="activeAlerts" :max="99" :show="activeAlerts > 0">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
               <path d="M5 8a5 5 0 0 1 10 0c0 4 1.5 5.5 1.5 5.5h-13S5 12 5 8ZM8.3 16.5a1.8 1.8 0 0 0 3.4 0" />
