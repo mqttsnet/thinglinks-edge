@@ -75,10 +75,10 @@ const html = computed(() => {
 </template>
 
 <style scoped>
-.rn { font-size: 13.5px; line-height: 1.85; color: var(--text-2); }
+.rn { font-size: var(--fs-sm); line-height: 1.85; color: var(--text-2); }
 .rn :deep(h4) {
   margin: 14px 0 6px;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--text);
 }
 .rn :deep(h4:first-child) { margin-top: 0; }
@@ -91,6 +91,6 @@ const html = computed(() => {
   padding: 1px 5px;
   border-radius: 4px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 </style>

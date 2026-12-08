@@ -81,3 +81,13 @@ test('MFA recovery rotation requires CSRF and two credentials; disable clears co
   assert.equal(disabled.statusCode, 204); assert.match(String(disabled.headers['set-cookie']), /tle_sid=;/);
   assert.equal(f.auth.peek(f.sid), undefined);
 });
+
+test('the signed-in user learns the gateway time zone; anonymous callers do not', async t => {
+  const f = await fixture(); t.after(f.close);
+  const signedIn = await f.app.inject({ url: '/api/me', headers: f.headers });
+  assert.equal(signedIn.statusCode, 200);
+  assert.equal(signedIn.json().gateway.timeZone, Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const anonymous = await f.app.inject({ url: '/api/me' });
+  assert.equal(anonymous.statusCode, 401);
+  assert.equal(anonymous.json().gateway, undefined);
+});

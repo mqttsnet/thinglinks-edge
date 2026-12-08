@@ -9,6 +9,7 @@
  * 「03:12–03:25 异常」这样的区间，而不是逐点报时间。
  */
 import { computed } from 'vue';
+import { formatTime, t } from '../i18n/index.ts';
 
 type Verdict = 'healthy' | 'degraded' | 'down';
 
@@ -17,14 +18,12 @@ const props = withDefaults(defineProps<{
   height?: number;
 }>(), { height: 8 });
 
-const TEXT: Record<Verdict, string> = { healthy: '正常', degraded: '降级', down: '异常' };
 const COLOR: Record<Verdict, string> = {
   healthy: 'var(--success)', degraded: 'var(--warning)', down: 'var(--error)',
 };
 
 function clock(t: number): string {
-  const d = new Date(t);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return formatTime(t, 'clock');
 }
 
 const runs = computed(() => {
@@ -38,13 +37,13 @@ const runs = computed(() => {
     ...r,
     // 无数据画成描边色而不是灰绿之类，避免被读成一种「状态」
     color: r.verdict ? COLOR[r.verdict] : 'var(--border)',
-    title: `${clock(r.from)}–${clock(r.to)} · ${r.verdict ? TEXT[r.verdict] : '无数据'}`,
+    title: `${clock(r.from)}–${clock(r.to)} · ${r.verdict ? t(`common.verdict.${r.verdict}`) : t('common.chart.noData')}`,
   }));
 });
 </script>
 
 <template>
-  <div class="strip" :style="{ height: `${height}px` }" role="img" aria-label="状态时间带">
+  <div class="strip" :style="{ height: `${height}px` }" role="img" :aria-label="t('common.chart.statusStrip')">
     <span v-for="(r, i) in runs" :key="i" :style="{ flexGrow: r.span, background: r.color }" :title="r.title" />
   </div>
 </template>

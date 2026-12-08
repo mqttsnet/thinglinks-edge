@@ -8,6 +8,7 @@
  * 读不到值时画成空环并显示「—」，不画 0% —— 读不到和用了 0% 是两回事。
  */
 import { computed } from 'vue';
+import { t } from '../i18n/index.ts';
 
 const props = withDefaults(defineProps<{
   percent: number | null;
@@ -33,7 +34,7 @@ const color = computed(() => {
 <template>
   <div class="gauge">
     <svg :width="size" :height="size" :viewBox="`0 0 ${size} ${size}`" role="img"
-         :aria-label="`${label} ${percent === null ? '读不到' : `${percent}%`}`">
+         :aria-label="`${label} ${percent === null ? t('common.unavailable') : `${percent}%`}`">
       <g :transform="`rotate(-90 ${size / 2} ${size / 2})`">
         <circle :cx="size / 2" :cy="size / 2" :r="R" fill="none" stroke="var(--grey100)" stroke-width="8" />
         <circle v-if="percent !== null" :cx="size / 2" :cy="size / 2" :r="R" fill="none"
@@ -51,8 +52,8 @@ const color = computed(() => {
 <style scoped>
 .gauge { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 svg { display: block; }
-.v { fill: var(--text); font-size: 21px; font-weight: 650; text-anchor: middle; }
-.pct { fill: var(--muted); font-size: 10.5px; text-anchor: middle; }
-.lb { font-size: 12.5px; color: var(--text-2); margin-top: 4px; }
-.dt { font-size: 11.5px; color: var(--muted); }
+.v { fill: var(--text); font-size: var(--fs-xl); font-weight: 600; text-anchor: middle; }
+.pct { fill: var(--muted); font-size: var(--fs-xs); text-anchor: middle; }
+.lb { font-size: var(--fs-sm); color: var(--text-2); margin-top: 4px; }
+.dt { font-size: var(--fs-xs); color: var(--muted); }
 </style>

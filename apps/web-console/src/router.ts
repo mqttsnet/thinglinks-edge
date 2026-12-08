@@ -2,6 +2,7 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { api, ApiError, basePath } from './api/client';
 import { can, loadPermissions } from './api/permissions';
 import { safeReturnPath } from './auth/navigation';
+import { gatewayTimeZone } from './i18n/index.ts';
 
 const routes: RouteRecordRaw[] = [
   { path: '/login', name: 'login', component: () => import('./views/auth/LoginView.vue'), meta: { anon: true } },
@@ -65,7 +66,8 @@ export const router = createRouter({ history: createWebHistory(basePath || '/'),
 router.beforeEach(async (to) => {
   if (to.meta['anon']) return true;
   try {
-    const { user } = await api.me();
+    const { user, gateway } = await api.me();
+    if (gateway?.timeZone) gatewayTimeZone.value = gateway.timeZone;
     if (user.mustChangePassword && to.name !== 'login') {
       return { name: 'login', query: { mustChange: '1', redirect: safeReturnPath(to.fullPath) ?? '/dashboard' } };
     }

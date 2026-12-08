@@ -24,6 +24,7 @@ import type {
 import { filenameFrom } from './filename';
 import { fieldQuery } from './field-query';
 import type { ProductMetadata, ProductReleaseResult } from '../product/types';
+import { t } from '../i18n/index.ts';
 
 /**
  * 控制台挂载前缀，由 Manager 在 index.html 里注入。
@@ -72,7 +73,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   if (!res.ok) {
     const message = isJson && payload && typeof payload === 'object' && 'error' in payload
       ? String((payload as { error: unknown }).error)
-      : `请求失败（HTTP ${res.status}）`;
+      : t('common.http.requestFailed', { status: res.status });
     throw new ApiError(res.status, message, payload);
   }
   return payload as T;
@@ -132,7 +133,7 @@ export const api = {
 
   logout: () => request<void>('/api/logout', { method: 'POST' }),
 
-  me: () => request<{ user: SessionUser }>('/api/me'),
+  me: () => request<{ user: SessionUser; gateway?: { timeZone?: string } }>('/api/me'),
 
   changePassword: (oldPassword: string, newPassword: string) =>
     request<void>('/api/change-password', {
@@ -346,7 +347,7 @@ export const api = {
     });
     if (!res.ok) {
       const text = await res.text();
-      let message = `备份失败（HTTP ${res.status}）`;
+      let message = t('common.http.backupFailed', { status: res.status });
       try { message = String(JSON.parse(text).error ?? message); } catch { /* 非 JSON 用默认 */ }
       throw new ApiError(res.status, message);
     }
@@ -410,7 +411,7 @@ export const api = {
     });
     if (!res.ok) {
       const text = await res.text();
-      let message = `导出失败（HTTP ${res.status}）`;
+      let message = t('common.http.exportFailed', { status: res.status });
       try {
         const j = JSON.parse(text);
         // 自检拒绝时后端会给 hint，那句才是能照做的部分
@@ -477,7 +478,7 @@ export const api = {
     });
     if (!res.ok) {
       const text = await res.text();
-      let message = `下载失败（HTTP ${res.status}）`;
+      let message = t('common.http.downloadFailed', { status: res.status });
       try { message = String(JSON.parse(text).error) || message; } catch { /* 非 JSON 用默认 */ }
       throw new ApiError(res.status, message);
     }
@@ -552,7 +553,7 @@ export const api = {
     });
     const text = await res.text();
     if (!res.ok) {
-      let message = `导入失败（HTTP ${res.status}）`;
+      let message = t('common.http.importFailed', { status: res.status });
       try { message = String(JSON.parse(text).error) || message; } catch { /* 非 JSON 用默认 */ }
       throw new ApiError(res.status, message);
     }

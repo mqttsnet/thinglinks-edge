@@ -18,5 +18,5 @@ onMounted(loadProduct);
 
 <style scoped>
 .product-logo { flex: none; object-fit: contain; display: inline-block; vertical-align: middle; }
-.fallback { display: inline-grid; place-items: center; color: var(--primary); background: var(--l-primary); border-radius: var(--rs); font-weight: 650; }
+.fallback { display: inline-grid; place-items: center; color: var(--primary); background: var(--l-primary); border-radius: var(--rs); font-weight: 600; }
 </style>

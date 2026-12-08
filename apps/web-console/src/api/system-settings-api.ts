@@ -105,5 +105,7 @@ export const alertsApi = {
   events: (before?: number) => request<AlertEventsView>(
     `/api/system/alerts/events?limit=50${before === undefined ? '' : `&before=${before}`}`,
   ),
+  /** 顶栏只要活动告警数，取一条事件即可拿到汇总字段 */
+  summary: () => request<AlertEventsView>('/api/system/alerts/events?limit=1'),
   test: () => request<AlertEvent>('/api/system/alerts/test', { method: 'POST', body: '{}' }),
 };

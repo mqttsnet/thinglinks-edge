@@ -72,7 +72,10 @@ export function registerSession(api: FastifyInstance, ctx: HttpContext): void {
 
   api.get(`${config.basePath}/api/me`, async (req, reply) => {
     const user = currentUser(req);
-    return user ? reply.send({ user }) : reply.code(401).send({ error: '未登录' });
+    // 网关时区（容器 TZ）供控制台“跟随网关”显示时间；只给已登录的人，不放进公开的产品信息
+    return user
+      ? reply.send({ user, gateway: { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } })
+      : reply.code(401).send({ error: '未登录' });
   });
 
   // Only a trusted browser interaction triggers this endpoint; reads and polling use peek().

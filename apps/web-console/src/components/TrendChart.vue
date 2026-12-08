@@ -15,6 +15,7 @@
  * 贴着底边，看不出任何变化；但给了下限（5%），免得 0.1% 的抖动被放大成惊涛骇浪。
  */
 import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue';
+import { formatTime, t } from '../i18n/index.ts';
 
 export interface TrendSeries {
   key: string;
@@ -35,7 +36,7 @@ const props = withDefaults(defineProps<{
   compact?: boolean;
   /** 没数据时的说明。要说清原因，不要写「暂无数据」 */
   emptyText?: string;
-}>(), { unit: '', height: 210, compact: false, emptyText: '尚未采集到数据' });
+}>(), { unit: '', height: 210, compact: false, emptyText: '' });
 
 const uid = useId().replace(/[^\w-]/g, '');
 
@@ -101,11 +102,7 @@ const withSeconds = computed(() => {
   return first !== undefined && last !== undefined && last - first <= 3_600_000;
 });
 function clock(t: number): string {
-  const d = new Date(t);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return withSeconds.value
-    ? `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
-    : `${p(d.getHours())}:${p(d.getMinutes())}`;
+  return formatTime(t, withSeconds.value ? 'clockSeconds' : 'clock');
 }
 
 // ── 坐标 ───────────────────────────────────────────────
@@ -193,7 +190,7 @@ const hoverRows = computed(() => {
     return {
       key: s.key, name: s.name, color: s.color,
       // 没数据就明说「无数据」，不要显示 0
-      text: typeof v === 'number' && Number.isFinite(v) ? fmt(v) : '无数据',
+      text: typeof v === 'number' && Number.isFinite(v) ? fmt(v) : t('common.chart.noData'),
     };
   });
 });
@@ -212,7 +209,7 @@ function lastValue(s: TrendSeries): string {
     const v = s.values[i];
     if (typeof v === 'number' && Number.isFinite(v)) return fmt(v);
   }
-  return '无数据';
+  return t('common.chart.noData');
 }
 </script>
 
@@ -222,10 +219,10 @@ function lastValue(s: TrendSeries): string {
          图例挤在固定高度里会溢出去盖住相邻内容（曾经就压在了下方的提示框上） -->
     <div ref="wrap" class="plot" :style="{ height: `${height}px` }"
          @mousemove="onMove" @mouseleave="hover = null">
-      <div v-if="blank" class="empty">{{ emptyText }}</div>
+      <div v-if="blank" class="empty">{{ emptyText || t('common.chart.empty') }}</div>
 
       <svg v-else :width="width" :height="height" role="img"
-           :aria-label="`趋势图：${series.map((s) => s.name).join('、')}`">
+           :aria-label="t('common.chart.trend', { series: series.map((s) => s.name).join(t('common.listSeparator')) })">
         <defs>
           <linearGradient v-for="s in series" :key="s.key" :id="`g-${uid}-${s.key}`" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" :stop-color="s.color" stop-opacity=".26" />
@@ -235,10 +232,10 @@ function lastValue(s: TrendSeries): string {
 
         <template v-if="!compact">
           <g class="grid">
-            <line v-for="t in ticks" :key="t.y" :x1="pad.l" :x2="pad.l + plotW" :y1="t.y" :y2="t.y" />
+            <line v-for="tick in ticks" :key="tick.y" :x1="pad.l" :x2="pad.l + plotW" :y1="tick.y" :y2="tick.y" />
           </g>
           <g class="ylab">
-            <text v-for="t in ticks" :key="`y${t.y}`" :x="pad.l - 8" :y="t.y + 3.5">{{ fmt(t.v) }}</text>
+            <text v-for="tick in ticks" :key="`y${tick.y}`" :x="pad.l - 8" :y="tick.y + 3.5">{{ fmt(tick.v) }}</text>
           </g>
           <g class="xlab">
             <text v-for="l in xLabels" :key="l.i" :x="l.x" :y="height - 6">{{ l.text }}</text>
@@ -286,20 +283,20 @@ function lastValue(s: TrendSeries): string {
 svg { display: block; overflow: visible; }
 .empty {
   height: 100%; display: grid; place-items: center; text-align: center;
-  color: var(--muted); font-size: 12.5px; line-height: 1.7; padding: 0 16px;
+  color: var(--muted); font-size: var(--fs-sm); line-height: 1.7; padding: 0 16px;
 }
 .grid line { stroke: var(--chart-grid); stroke-width: 1; }
-.ylab text { fill: var(--chart-axis); font-size: 10.5px; text-anchor: end; font-variant-numeric: tabular-nums; }
-.xlab text { fill: var(--chart-axis); font-size: 10.5px; text-anchor: middle; font-variant-numeric: tabular-nums; }
+.ylab text { fill: var(--chart-axis); font-size: var(--fs-xs); text-anchor: end; font-variant-numeric: tabular-nums; }
+.xlab text { fill: var(--chart-axis); font-size: var(--fs-xs); text-anchor: middle; font-variant-numeric: tabular-nums; }
 .cross line { stroke: var(--chart-axis); stroke-width: 1; stroke-dasharray: 3 3; opacity: .7; }
 
 .tip {
   position: absolute; top: 6px; z-index: 3; pointer-events: none;
   background: var(--tip-bg); color: var(--tip-text); border-radius: var(--rs);
-  padding: 7px 10px; font-size: 12px; line-height: 1.65; min-width: 116px;
+  padding: 7px 10px; font-size: var(--fs-xs); line-height: 1.65; min-width: 116px;
   box-shadow: rgba(0, 0, 0, .22) 0 6px 18px -4px;
 }
-.tip-t { color: var(--tip-muted); font-size: 11px; margin-bottom: 2px; }
+.tip-t { color: var(--tip-muted); font-size: var(--fs-xs); margin-bottom: 2px; }
 .tip-r { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .tip-n { color: var(--tip-muted); }
 .tip-r b { margin-left: auto; font-weight: 600; }
@@ -308,7 +305,7 @@ svg { display: block; overflow: visible; }
 }
 .legend {
   display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 6px;
-  font-size: 12px; color: var(--text-2);
+  font-size: var(--fs-xs); color: var(--text-2);
 }
 .lg { display: inline-flex; align-items: center; gap: 6px; }
 .lg b { color: var(--text); font-weight: 600; }
