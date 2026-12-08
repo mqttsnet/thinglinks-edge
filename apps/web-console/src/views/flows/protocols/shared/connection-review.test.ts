@@ -51,3 +51,10 @@ test('MQTT review names the subscription, retained handling and where broker cre
   assert.match(reviewProtocolConnection('builtin:mqtt', { host: 'b', topic: 'a/b', acceptRetained: true }).details.join(' '), /会接收/);
   assert.equal(reviewProtocolConnection('builtin:mqtt', { host: 'b', topic: 'a/b' }).warnings.length, 0);
 });
+
+test('SNMP review shows the fixed agent port, GET behaviour and the plain-text community caveat', () => {
+  const review = reviewProtocolConnection('builtin:snmp', { host: '192.0.2.30', version: '2c', timeout: 3 });
+  assert.match(review.details.join(' '), /192\.0\.2\.30:161/);
+  assert.match(review.details.join(' '), /v2c.*GET.*3 秒/);
+  assert.match(review.warnings.join(' '), /只读团体名/);
+});

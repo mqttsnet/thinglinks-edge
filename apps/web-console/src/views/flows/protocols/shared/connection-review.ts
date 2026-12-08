@@ -42,10 +42,14 @@ export function reviewProtocolConnection(id: string, values: Record<string,unkno
     details.push(t('protocols.review.httpStatus'));
   } else {
     result.title=t('protocols.review.outboundTitle');
-    const remote=id==='builtin:http-poll'||id.startsWith('builtin:opcua')?endpoint(values.url??values.endpoint):{display:`${text(values.host)||t('protocols.review.hostPending')}:${values.port??''}`,host:text(values.host)};
+    const remote=id==='builtin:http-poll'||id.startsWith('builtin:opcua')?endpoint(values.url??values.endpoint):{display:`${text(values.host)||t('protocols.review.hostPending')}:${id==='builtin:snmp'?161:values.port??''}`,host:text(values.host)};
     details.push(remote.display,t('protocols.review.outboundNoMapping'));
     if(loopback(remote.host))warnings.push(t('protocols.review.loopbackRemote'));
     if(id==='builtin:tcp')details.push(t('protocols.review.tcpClient'));
+    if(id==='builtin:snmp') {
+      details.push(t('protocols.review.snmpGet',{version:values.version==='1'?'v1':'v2c',timeout:String(values.timeout??5)}));
+      warnings.push(t('protocols.review.snmpCommunity'));
+    }
     if(id==='builtin:mqtt') {
       details.push(t('protocols.review.mqttTopic',{topic:text(values.topic)||t('protocols.review.notSet')}));
       details.push(values.acceptRetained===true?t('protocols.review.mqttRetainedKept'):t('protocols.review.mqttRetainedDropped'));

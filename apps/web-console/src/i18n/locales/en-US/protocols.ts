@@ -53,6 +53,8 @@ const protocols: SameShape<typeof zh> = {
     hostPending: 'Device address not set',
     outboundNoMapping: 'Outbound connections need no new inbound port mapping on the instance; the device server must allow access from this instance.',
     loopbackRemote: 'This address points to the Node-RED instance itself. Enter the actual device address for field devices.',
+    snmpGet: 'SNMP {version} sends one GET per cycle to fixed UDP port 161, with a {timeout} s timeout and one retry. If any OID is missing, that cycle reports nothing.',
+    snmpCommunity: 'The community string is stored in the flow in plain text. Use a read-only community and restrict allowed source addresses on the device.',
     mqttTopic: 'Subscribes to {topic}. Nothing is published to the broker.',
     mqttRetainedDropped: 'Retained messages the broker replays on subscribe are dropped; only messages published afterwards are processed.',
     mqttRetainedKept: 'Retained messages replayed on subscribe are accepted. They may be old, but are reported with the Edge receive time.',

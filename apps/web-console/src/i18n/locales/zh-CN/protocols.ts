@@ -54,6 +54,8 @@ const protocols = {
     hostPending: '设备地址待填写',
     outboundNoMapping: '无需为主动连接新增实例入站端口映射；设备服务端需允许此实例访问。',
     loopbackRemote: '该地址指向 Node-RED 实例自身；现场设备请填写实际设备地址。',
+    snmpGet: 'SNMP {version} 每周期一次 GET，固定 UDP 161 端口；超时 {timeout} 秒并重试 1 次。任一 OID 不存在时本轮整体不上报。',
+    snmpCommunity: '团体名会明文保存在流程中：只使用只读团体名，并在设备上限制允许访问的来源地址。',
     mqttTopic: '订阅主题：{topic}。只订阅，不向 Broker 发布任何消息。',
     mqttRetainedDropped: '订阅时 Broker 补发的保留消息会被丢弃，只处理之后实时发布的数据。',
     mqttRetainedKept: '会接收订阅时补发的保留消息；它可能是旧值，但按 Edge 接收时间上报。',
