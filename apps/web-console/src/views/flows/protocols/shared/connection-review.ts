@@ -50,6 +50,14 @@ export function reviewProtocolConnection(id: string, values: Record<string,unkno
       details.push(t('protocols.review.snmpGet',{version:values.version==='1'?'v1':'v2c',timeout:String(values.timeout??5)}));
       warnings.push(t('protocols.review.snmpCommunity'));
     }
+    if(id==='builtin:mc') {
+      details.push(t('protocols.review.mcRead',{timeout:String(values.timeoutMs??2000)}));
+      warnings.push(t('protocols.review.mcPlcSetting'));
+    }
+    if(id==='builtin:fins') {
+      details.push(t('protocols.review.finsRead',{localPort:String(values.localPort??9600),timeout:String(values.timeoutMs??2000)}));
+      warnings.push(t('protocols.review.finsReply',{localPort:String(values.localPort??9600)}));
+    }
     if(id==='builtin:mqtt') {
       details.push(t('protocols.review.mqttTopic',{topic:text(values.topic)||t('protocols.review.notSet')}));
       details.push(values.acceptRetained===true?t('protocols.review.mqttRetainedKept'):t('protocols.review.mqttRetainedDropped'));

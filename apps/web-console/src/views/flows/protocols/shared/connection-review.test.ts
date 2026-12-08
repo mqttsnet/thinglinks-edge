@@ -58,3 +58,15 @@ test('SNMP review shows the fixed agent port, GET behaviour and the plain-text c
   assert.match(review.details.join(' '), /v2c.*GET.*3 秒/);
   assert.match(review.warnings.join(' '), /只读团体名/);
 });
+
+test('MC and FINS reviews show the configured port, read-only commands and the PLC-side settings they depend on', () => {
+  const mc = reviewProtocolConnection('builtin:mc', { host: '192.0.2.40', port: 5002, timeoutMs: 1500 });
+  assert.match(mc.details.join(' '), /192\.0\.2\.40:5002/);
+  assert.match(mc.details.join(' '), /0401.*1500 毫秒/);
+  assert.match(mc.warnings.join(' '), /二进制代码/);
+  const fins = reviewProtocolConnection('builtin:fins', { host: '192.0.2.50', port: 9600, localPort: 9700 });
+  assert.match(fins.details.join(' '), /192\.0\.2\.50:9600/);
+  assert.match(fins.details.join(' '), /0101.*UDP 9700/);
+  assert.match(fins.warnings.join(' '), /UDP 9700/);
+  assert.match(reviewProtocolConnection('builtin:snmp', { host: 'h', version: '2c' }).details.join(' '), /只跳过对应点位/);
+});
