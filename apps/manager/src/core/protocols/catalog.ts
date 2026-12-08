@@ -1,7 +1,7 @@
 import type { InstalledModule } from '../flows/admin-client.ts';
 import type { NodeRequirement, ProtocolComponentStatus, ProtocolDefinition, ProtocolPackageFacts } from './types.ts';
 
-/** Published registry tarballs inspected and SHA512 verified on 2026-09-09. */
+/** Published registry tarballs inspected and SHA512 verified on 2026-09-09 (node-red-node-snmp on 2026-12-09). */
 export const PROTOCOL_PACKAGE_PINS = [
   { module: 'node-red-contrib-modbus', version: '5.60.2',
     integrity: 'sha512-CaYWEUMUx0meGt58SJoMSvPQA0iAd9zT+EdFQbo5cjNjnZ+5Z5U/0RR1TMrJ65Edoqk+UavC4sxd34wW19LtCQ==',
@@ -12,6 +12,9 @@ export const PROTOCOL_PACKAGE_PINS = [
   { module: 'node-red-contrib-s7', version: '3.1.3',
     integrity: 'sha512-+aCb96HPFzW750n8TDFEyVZNzbKEBwNqDJMAreD3pdinGrVFg3RyJ4gRisgF4vBX1Shx+JVfuKXtPe3f/oPAgA==',
     nodeTypes: ['s7 endpoint', 's7 in'] },
+  { module: 'node-red-node-snmp', version: '2.1.0',
+    integrity: 'sha512-ZpmERT3f1wi4Jo6Tl5ey2msRAsKW/I1WQbChHW1Q9IGJqY1CEXFj+9S4XLfLrNingV3phAPwRP/YToDAmD5ZKA==',
+    nodeTypes: ['snmp'] },
 ] as const;
 
 /**
@@ -65,6 +68,8 @@ export const PROTOCOL_COMPONENTS: readonly ProtocolDefinition[] = [
     notes: ['固定 @tier0/opcua-client 0.6.0；ARM64 需使用本轮由原始发行源码构建的原生构件。',
       '仅已验证场景；不代表所有型号兼容。密码和私钥口令在 Node-RED 凭据中配置。'] },
   driver('s7', 'Siemens S7', 'node-red-contrib-s7'),
+  { ...driver('snmp', 'SNMP', 'node-red-node-snmp'), category: 'network',
+    notes: ['只读 GET 轮询 SNMPv1/v2c；固定 UDP 161 端口。', '先批准并下发节点策略，再显式安装；不会自动重启实例。'] },
   ...(['coap', 'bacnet', 'iec104'] as const).map((id): ProtocolDefinition => ({
     id, name: { coap: 'CoAP', bacnet: 'BACnet', iec104: 'IEC 60870-5-104' }[id],
     category: id === 'bacnet' ? 'building' : id === 'iec104' ? 'power' : 'network',

@@ -34,5 +34,6 @@ Version selection used the publishers' registry metadata and inspected the integ
 - [node-red-contrib-modbus 5.60.2](https://registry.npmjs.org/node-red-contrib-modbus/5.60.2)
 - [node-red-contrib-opcua 0.2.355](https://registry.npmjs.org/node-red-contrib-opcua/0.2.355)
 - [node-red-contrib-s7 3.1.3](https://registry.npmjs.org/node-red-contrib-s7/3.1.3)
+- [node-red-node-snmp 2.1.0](https://registry.npmjs.org/node-red-node-snmp/2.1.0), added on 2026-12-09 with net-snmp 3.29.3. Version 2.2.0, published on 2026-12-03, had not yet been reviewed.
 
 Refreshing the lock is a reviewed version change. Resolve all dependencies including optional packages in a new empty directory with the official registry, inspect changes and archive metadata, update the catalogue pins, and rerun isolated acceptance. Do not substitute a root-package-only download for the closure.

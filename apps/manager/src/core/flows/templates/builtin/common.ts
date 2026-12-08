@@ -242,6 +242,7 @@ export function pipeline(
   format: string,
   points = pointsOf(p),
   presence?: Omit<PresenceFlowConfig, 'nodeId' | 'serviceCode'>,
+  decode: { skipMissing?: true } = {},
 ): FlowNode[] {
   const resolved = resolvePoints(points, p.serviceCode);
   const serviceCodes = [...new Set(resolved.map(point => point.serviceCode))];
@@ -252,7 +253,7 @@ export function pipeline(
     functionNode(
       'decode',
       '解析与物模型映射',
-      transformScript({ format, points: resolved, nodeId: String(p.nodeId), serviceCode }),
+      transformScript({ format, points: resolved, nodeId: String(p.nodeId), serviceCode, ...decode }),
       [[presence ? 'presence' : 'device']],
     ),
     ...(presence ? presenceFlow({ ...presence, nodeId: String(p.nodeId), serviceCode, serviceCodes }) : []),

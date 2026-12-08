@@ -144,3 +144,22 @@ test('scale and offset results drop binary floating-point tails without touching
   assert.deepEqual(r.errors, []);
   assert.deepEqual(JSON.parse(JSON.stringify(r.result.payload)), { a: 23.7, b: 0.3, c: 0.30000000000000004, d: 123456.789123 });
 });
+
+test('skipMissing drops only absent sources, still rejects bad values and needs at least one value', () => {
+  const exec = (payload: unknown, points: Record<string, unknown>[], skipMissing?: boolean) => {
+    const errors: string[] = [];
+    const script = transformScript({ format: 'json', points, nodeId: 'ups-1', serviceCode: 'env', ...(skipMissing ? { skipMissing: true as const } : {}) });
+    const result = runInNewContext(`(function(msg,node){${script}})(msg,node)`, { msg: { payload }, Buffer, node: { error: (s: string) => errors.push(s) } });
+    return { result, errors };
+  };
+  const points = [point({ source: 'raw_0', property: 'charge' }), point({ source: 'raw_1', property: 'load' })];
+  assert.equal(transformScript({ format: 'json', points, nodeId: 'a', serviceCode: 'b' }).includes('skipMissing'), true);
+  assert.equal(transformScript({ format: 'json', points, nodeId: 'a', serviceCode: 'b' }).includes('"skipMissing"'), false);
+  const partial = exec({ raw_0: 87 }, points, true);
+  assert.deepEqual(partial.errors, []);
+  assert.deepEqual(JSON.parse(JSON.stringify(partial.result.payload)), { charge: 87 });
+  assert.match(exec({ raw_0: 87 }, points).errors[0]!, /缺少配置的源字段/);
+  assert.match(exec({}, points, true).errors[0]!, /没有返回任何已配置的点位/);
+  assert.match(exec({ raw_0: 'n/a' }, points, true).errors[0]!, /点位不是有限数值/);
+  assert.match(exec({ __proto__: null, raw_0: 1 }, [point({ source: '__proto__', property: 'x' })], true).errors[0]!, /缺少配置的源字段/);
+});

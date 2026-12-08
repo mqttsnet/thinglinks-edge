@@ -11,6 +11,7 @@ import { modbusPointsRecipe } from './builtin/modbus-points.ts';
 import { opcuaRecipe } from './builtin/opcua.ts';
 import { controlledOpcuaRecipe } from './builtin/opcua-controlled.ts';
 import { s7Recipe } from './builtin/s7.ts';
+import { snmpRecipe } from './builtin/snmp.ts';
 import { binaryTypes, scalarTypes } from './builtin/common.ts';
 import type { TemplateRecipe } from './types.ts';
 import { controlParameters, attachControlFlow, controlRequirements } from './control-flow.ts';
@@ -26,6 +27,7 @@ const recipes: TemplateRecipe[] = [
   modbusPointsRecipe,
   opcuaRecipe,
   s7Recipe,
+  snmpRecipe,
   controlledOpcuaRecipe,
 ].map((recipe) => {
   const controls = controlParameters(recipe.protocols[0]!, recipe.controlSupported);

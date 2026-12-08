@@ -1,5 +1,5 @@
 /** Only native transport observations belong here; decoding and Manager delivery errors are excluded by wiring. */
-export type ObservedProtocol = 's7' | 'modbus' | 'http-poll' | 'tcp-client' | 'tcp-server' | 'push' | 'opcua' | 'opcua-secure';
+export type ObservedProtocol = 's7' | 'modbus' | 'http-poll' | 'tcp-client' | 'tcp-server' | 'push' | 'opcua' | 'opcua-secure' | 'snmp';
 
 const PREFIX = `const status=msg.status;
 const text=typeof status==='string'?status:status&&typeof status.text==='string'?status.text:'';
@@ -47,6 +47,10 @@ if(status.event==='disconnect'){
  if(count&&Number(count[1])>0)return {ready:true};
 }`,
   push: '',
+  // node-red-node-snmp 2.1.0 reports net-snmp errors as text: an answered GET with a missing OID still proves the agent is reachable.
+  snmp: `${CONNECTION_ERROR}
+if(/^(?:NoSuchObject|NoSuchInstance|EndOfMibView|RequestFailedError): /.test(detail))return {reachable:true};
+if(/^RequestTimedOutError\\b/.test(detail))return {unavailable:'candidate',consecutive:true};`,
   opcua: `${CONNECTION_ERROR}
 if(['session closed','disconnected','closed','invalid session'].includes(text)||/^reconnect(?:\\s|$)/.test(text))return {unavailable:'candidate'};
 if(['session active','connected','keepalive','subscribed','active reading','active multiple reading','active subscribed'].includes(text))return {ready:true};`,

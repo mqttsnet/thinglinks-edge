@@ -42,12 +42,15 @@ try {
       } else value = input[decoder[0]](offset);
     } else {
       value = input;
+      let absent = false;
       for (const key of String(point.source).split('.')) {
         if (blocked.has(key) || value == null || !Object.prototype.hasOwnProperty.call(value,key)) {
+          if (config.skipMissing && !blocked.has(key)) { absent = true; break; }
           throw new Error('缺少配置的源字段');
         }
         value = value[key];
       }
+      if (absent) continue;
       if(typeof value==='number' && (!Number.isFinite(value)||(Number.isInteger(value)&&!Number.isSafeInteger(value)))) {
         throw new Error('点位超出安全数值范围，请在设备报文中使用字符串保存大整数');
       }
@@ -78,7 +81,7 @@ try {
     output[point.property] = value;
   }
   const groups=Array.from(services,([serviceCode,values])=>({serviceCode,values}));
-  if(!groups.length)throw new Error('未配置有效点位');
+  if(!groups.length)throw new Error(config.skipMissing?'设备没有返回任何已配置的点位':'未配置有效点位');
   delete msg._tleServices;
   if(groups.length>1)msg._tleServices=groups;
   msg.payload = groups[0].values;
@@ -95,6 +98,8 @@ export interface TransformConfig {
   points: Record<string, unknown>[];
   nodeId: string;
   serviceCode: string;
+  /** Skip points whose source the device did not return (SNMP noSuchObject) instead of dropping the sample. */
+  skipMissing?: true;
 }
 
 export function transformScript(config: TransformConfig): string {
