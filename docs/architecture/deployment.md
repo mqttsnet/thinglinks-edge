@@ -16,7 +16,7 @@
 在空目录中从镜像取出配套文件：
 
 ```bash
-docker run --rm --pull=always --entrypoint cat mqttsnet/thinglinks-edge:1.0.1 /app/docker-compose.yml > docker-compose.yml
+docker run --rm --pull=always --entrypoint cat mqttsnet/thinglinks-edge:1.0.2 /app/docker-compose.yml > docker-compose.yml
 ```
 
 填写 Compose 顶部的访问地址与初始管理员密码，然后执行：

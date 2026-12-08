@@ -120,7 +120,7 @@ docker context inspect --format '{{.Endpoints.docker.Host}}'
 
 | Tag | Meaning |
 | --- | --- |
-| `1.0.1` | Explicit version tag. Use an image digest when you need to pin the exact image contents. |
+| `1.0.2` | Explicit version tag. Use an image digest when you need to pin the exact image contents. |
 | `1.0` | Latest patch on the 1.0 line — picks up fixes, never breaking changes |
 | `latest` | Latest stable release. Convenient for a first try; a moving target on a site box |
 
