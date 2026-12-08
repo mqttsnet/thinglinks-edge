@@ -3,45 +3,46 @@ import { computed } from 'vue';
 import type { DashboardSnapshot } from '../../api/dashboard-types';
 import DashboardMetric from './DashboardMetric.vue';
 import { available, sectionNotice } from './format';
+import { t } from '../../i18n/index.ts';
 const props = defineProps<{ snapshot: DashboardSnapshot }>();
 const instances = computed(() => available(props.snapshot.instances));
 const field = computed(() => available(props.snapshot.field));
 const alerts = computed(() => available(props.snapshot.alerts));
 const instanceSegments = computed(() => instances.value ? [
-  { label: '运行', value: instances.value.running, color: 'var(--chart-1)' },
-  { label: '停止', value: instances.value.stopped, color: 'var(--muted)' },
-  { label: '其他', value: instances.value.total - instances.value.running - instances.value.stopped, color: 'var(--warning)' },
+  { label: t('dashboard.summary.running'), value: instances.value.running, color: 'var(--chart-1)' },
+  { label: t('dashboard.summary.stopped'), value: instances.value.stopped, color: 'var(--muted)' },
+  { label: t('dashboard.summary.other'), value: instances.value.total - instances.value.running - instances.value.stopped, color: 'var(--warning)' },
 ] : null);
 const deviceSegments = computed(() => field.value ? [
-  { label: '在线', value: field.value.devices.online, color: 'var(--success)' },
-  { label: '离线', value: field.value.devices.offline, color: 'var(--error)' },
-  { label: '待确认', value: field.value.devices.unknown, color: 'var(--muted)' },
+  { label: t('dashboard.summary.online'), value: field.value.devices.online, color: 'var(--success)' },
+  { label: t('dashboard.summary.offline'), value: field.value.devices.offline, color: 'var(--error)' },
+  { label: t('dashboard.summary.unconfirmed'), value: field.value.devices.unknown, color: 'var(--muted)' },
 ] : null);
 const pointSegments = computed(() => field.value ? [
-  { label: '正常', value: field.value.tags.good, color: 'var(--success)' },
-  { label: '异常', value: field.value.tags.bad, color: 'var(--error)' },
-  { label: '未知', value: field.value.tags.unknown, color: 'var(--muted)' },
+  { label: t('dashboard.summary.good'), value: field.value.tags.good, color: 'var(--success)' },
+  { label: t('dashboard.summary.bad'), value: field.value.tags.bad, color: 'var(--error)' },
+  { label: t('dashboard.summary.unknown'), value: field.value.tags.unknown, color: 'var(--muted)' },
 ] : null);
 const instanceDetail = computed(() => !instances.value ? sectionNotice(props.snapshot.instances)
-  : instances.value.healthStale ? '探针已过期，健康待确认'
-  : instances.value.abnormal ? `${instances.value.abnormal} 个异常或降级` : '');
+  : instances.value.healthStale ? t('dashboard.summary.probeStale')
+  : instances.value.abnormal ? t('dashboard.summary.abnormal', { count: instances.value.abnormal }) : '');
 </script>
 
 <template>
   <div class="metrics">
-    <DashboardMetric title="运行中实例" icon="M3 4h14v5H3ZM3 12h14v5H3ZM6 6.5h.01M6 14.5h.01" :value="instances?.running ?? null" :unit="instances ? `/ ${instances.total} 个` : '个'" :segments="instanceSegments"
-                     :detail="instanceDetail" :attention="!!instances?.abnormal || !!instances?.healthStale" to="/instances" action="查看实例"
-                     help="环图按容器运行、停止、其他状态分组。停止不等于故障；健康由容器、应用与流程探针共同判断。" />
-    <DashboardMetric title="在线现场设备" icon="M6 3h8v4h3v9H3V7h3ZM7 10v3M13 10v3M1 9h2M17 9h2" :value="field?.devices.online ?? null" :unit="field ? `/ ${field.devices.total} 台` : '台'" :segments="deviceSegments"
-                     :detail="field ? '' : sectionNotice(snapshot.field)" :attention="!!field?.devices.offline" :to="snapshot.field.state === 'forbidden' ? undefined : '/field'" action="查看设备"
-                     help="仅统计当前范围的已纳管设备。已停止实例不显示为在线；无法确认来源的设备保留待确认。" />
-    <DashboardMetric title="已纳管点位" icon="M3 15V9m5 6V4m5 11v-7m4 7V2M2 18h16" :value="field?.tags.total ?? null" unit="个" :segments="pointSegments"
-                     :detail="field ? '' : sectionNotice(snapshot.field)" :attention="!!field?.tags.bad" :to="snapshot.field.state === 'forbidden' ? undefined : '/field'" action="查看点位"
-                     help="环图为点位最近上报的质量，不是实时采集成功率。历史正常质量不代表设备当前仍在线；不同服务中的同名属性独立计数。" />
-    <DashboardMetric title="活动运维告警" icon="M5 8a5 5 0 0 1 10 0v5l2 2H3l2-2ZM8 18h4" :value="alerts?.active ?? null" unit="个"
-                     :detail="alerts ? `${alerts.enabled ? '检测开启' : '检测关闭'} · ${alerts.pending} 条待上报` : sectionNotice(snapshot.alerts)"
-                     :attention="!!alerts?.active || !!alerts?.queueFull" :to="snapshot.alerts.state === 'forbidden' ? undefined : '/settings?tab=alerts'" action="查看告警"
-                     help="活动告警统计尚未恢复的运维问题；待上报为本地事件队列积压。检测关闭后保留原有状态。" />
+    <DashboardMetric :title="t('dashboard.summary.instancesTitle')" icon="M3 4h14v5H3ZM3 12h14v5H3ZM6 6.5h.01M6 14.5h.01" :value="instances?.running ?? null" :unit="instances ? t('dashboard.summary.countOfTotal', { total: instances.total }) : t('dashboard.summary.countUnit')" :segments="instanceSegments"
+                     :detail="instanceDetail" :attention="!!instances?.abnormal || !!instances?.healthStale" to="/instances" :action="t('dashboard.summary.instancesAction')"
+                     :help="t('dashboard.summary.instancesHelp')" />
+    <DashboardMetric :title="t('dashboard.summary.devicesTitle')" icon="M6 3h8v4h3v9H3V7h3ZM7 10v3M13 10v3M1 9h2M17 9h2" :value="field?.devices.online ?? null" :unit="field ? t('dashboard.summary.deviceOfTotal', { total: field.devices.total }) : t('dashboard.summary.deviceUnit')" :segments="deviceSegments"
+                     :detail="field ? '' : sectionNotice(snapshot.field)" :attention="!!field?.devices.offline" :to="snapshot.field.state === 'forbidden' ? undefined : '/field'" :action="t('dashboard.summary.devicesAction')"
+                     :help="t('dashboard.summary.devicesHelp')" />
+    <DashboardMetric :title="t('dashboard.summary.pointsTitle')" icon="M3 15V9m5 6V4m5 11v-7m4 7V2M2 18h16" :value="field?.tags.total ?? null" :unit="t('dashboard.summary.countUnit')" :segments="pointSegments"
+                     :detail="field ? '' : sectionNotice(snapshot.field)" :attention="!!field?.tags.bad" :to="snapshot.field.state === 'forbidden' ? undefined : '/field'" :action="t('dashboard.summary.pointsAction')"
+                     :help="t('dashboard.summary.pointsHelp')" />
+    <DashboardMetric :title="t('dashboard.summary.alertsTitle')" icon="M5 8a5 5 0 0 1 10 0v5l2 2H3l2-2ZM8 18h4" :value="alerts?.active ?? null" :unit="t('dashboard.summary.countUnit')"
+                     :detail="alerts ? t(alerts.enabled ? 'dashboard.summary.alertsDetailOn' : 'dashboard.summary.alertsDetailOff', { pending: alerts.pending }) : sectionNotice(snapshot.alerts)"
+                     :attention="!!alerts?.active || !!alerts?.queueFull" :to="snapshot.alerts.state === 'forbidden' ? undefined : '/settings?tab=alerts'" :action="t('dashboard.summary.alertsAction')"
+                     :help="t('dashboard.summary.alertsHelp')" />
   </div>
 </template>
 

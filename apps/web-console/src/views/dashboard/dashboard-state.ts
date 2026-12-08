@@ -1,5 +1,6 @@
 import { ref, shallowRef } from 'vue';
 import type { DashboardSnapshot } from '../../api/dashboard-types.ts';
+import { t } from '../../i18n/index.ts';
 
 interface Dependencies {
   load: (signal: AbortSignal) => Promise<DashboardSnapshot>;
@@ -37,7 +38,7 @@ export function createDashboardState(deps: Dependencies) {
           dispose();
           deps.unauthorized();
         } else {
-          error.value = abort.signal.aborted ? '读取超时，请重试' : cause instanceof Error ? cause.message : '仪表盘读取失败';
+          error.value = abort.signal.aborted ? t('dashboard.readTimeout') : cause instanceof Error ? cause.message : t('dashboard.readFailed');
         }
       } finally {
         clearTimeout(deadline);
