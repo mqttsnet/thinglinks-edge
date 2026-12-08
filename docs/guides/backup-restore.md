@@ -106,7 +106,8 @@ docker compose run --rm --no-deps --entrypoint node manager \
 
 ## 尚未覆盖的边界
 
-当前恢复机制仍有以下限制：历史 v1 明文 TAR 仍自动兼容，显式 legacy 许可与完整 manifest
+当前恢复机制仍有以下限制：历史 v1 明文 TAR 没有任何认证，文件式 CLI 只在显式加
+`--allow-legacy-plaintext` 时才恢复，且不能与 `--force` 同时使用；完整 manifest
 字段校验在历史 Buffer API 中仍有限；文件式 CLI 已校验结束块、大小、基本清单字段和恢复命名空间。
 历史 Buffer 辅助 API 仍全包驻留内存，生产 HTTP 备份和 CLI 恢复使用文件流。
 SQLite 使用一致性快照，但运行中实例的跨文件

@@ -23,6 +23,7 @@ export class CryptoError extends Error {
 
 const KEY_LEN = 32;
 const IV_LEN = 12;
+const TAG_LEN = 16;
 
 /** 由主密钥派生工作密钥；用 KDF 而非直接哈希，避免弱主密钥直接成为密钥 */
 export function deriveKey(masterKey: string, salt: string): Buffer {
@@ -85,7 +86,9 @@ export function decryptSecret(packed: string, key: Buffer): string {
   if (parts.length !== 3) throw new CryptoError('密文格式非法');
   const [iv, tag, data] = parts.map((s) => Buffer.from(s, 'base64'));
   if (!iv || !tag || !data) throw new CryptoError('密文格式非法');
-  const decipher = createDecipheriv('aes-256-gcm', key, iv);
+  // 标签和 IV 长度必须写死：GCM 默认接受截短的标签，短标签可被暴力伪造
+  if (iv.length !== IV_LEN || tag.length !== TAG_LEN) throw new CryptoError('密文格式非法');
+  const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: TAG_LEN });
   decipher.setAuthTag(tag);
   try {
     return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');

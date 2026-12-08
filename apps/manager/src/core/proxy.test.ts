@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   readProxySettings, proxyConfigured, buildNoProxy, proxyEnvFor,
-  parseProxyUrl, proxyHasCredentials, missingInternalNoProxy,
+  parseProxyUrl, proxyHasCredentials, missingInternalNoProxy, proxyForLog,
 } from './proxy.ts';
 
 const hosts = {
@@ -80,4 +80,11 @@ test('NO_PROXY 齐全时不报警；没配代理时更不该报', () => {
   const full = 'localhost,thinglinks-edge-manager,tle-nr-,thinglinks-edge';
   assert.deepEqual(missingInternalNoProxy({ httpProxy: 'http://c:8080', httpsProxy: '', noProxy: full }, hosts), []);
   assert.deepEqual(missingInternalNoProxy({ httpProxy: '', httpsProxy: '', noProxy: '' }, hosts), []);
+});
+
+test('写进日志的代理地址抹掉账号口令，解析不了的地址整串不打印', () => {
+  assert.equal(proxyForLog('http://ops:s3cret@proxy.corp:3128'), 'http://***:***@proxy.corp:3128/');
+  assert.equal(proxyForLog('http://proxy.corp:3128'), 'http://proxy.corp:3128/');
+  assert.equal(proxyForLog('not a url with user:pass'), '（地址无法解析，不打印）');
+  assert.equal(proxyForLog(''), '');
 });

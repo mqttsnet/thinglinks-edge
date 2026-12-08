@@ -148,3 +148,16 @@ export function proxyHasCredentials(raw: string): boolean {
     return false;
   }
 }
+
+/** 日志里只留主机和端口：带认证的代理口令不能随启动日志外泄 */
+export function proxyForLog(raw: string): string {
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    if (u.username) u.username = '***';
+    if (u.password) u.password = '***';
+    return u.toString();
+  } catch {
+    return '（地址无法解析，不打印）';
+  }
+}

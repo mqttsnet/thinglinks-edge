@@ -69,3 +69,13 @@ test('生成的口令足够长且 URL 安全', () => {
   assert.match(p, /^[A-Za-z0-9_-]+$/);
   assert.notEqual(p, generatePassword());
 });
+
+test('截短的认证标签或非标准长度的 IV 一律拒绝，不靠运行时默认值', () => {
+  const key = Buffer.alloc(32, 7);
+  const [iv, tag, data] = encryptSecret('device-secret', key).split('.') as [string, string, string];
+  const shortTag = Buffer.from(tag, 'base64').subarray(0, 4).toString('base64');
+  assert.throws(() => decryptSecret([iv, shortTag, data].join('.'), key), CryptoError);
+  const longIv = Buffer.concat([Buffer.from(iv, 'base64'), Buffer.alloc(4)]).toString('base64');
+  assert.throws(() => decryptSecret([longIv, tag, data].join('.'), key), CryptoError);
+  assert.equal(decryptSecret([iv, tag, data].join('.'), key), 'device-secret');
+});

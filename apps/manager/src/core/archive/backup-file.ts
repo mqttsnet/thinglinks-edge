@@ -130,7 +130,7 @@ export async function createBackupFile(opts: CreateBackupOptions & {
 }
 
 interface FileEntry extends TarEntry { size: number; offset: number }
-interface VerifiedTar { handle: FileHandle; manifest: BackupManifest; entries: FileEntry[]; files: number; bytes: number; archiveBytes: number; sha256: string }
+interface VerifiedTar { handle: FileHandle; manifest: BackupManifest; entries: FileEntry[]; files: number; bytes: number; archiveBytes: number; sha256: string; encrypted: boolean }
 function unchanged(a: Stats, b: Stats): boolean {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 }
@@ -164,7 +164,7 @@ async function withVerifiedTar<T>(path: string, key: Buffer, use: (tar: Verified
     }
     if (!unchanged(before, await input.stat())) throw new BackupError('校验期间备份文件发生变化');
     const parsed = await scanTar(plain, encrypted, options.signal);
-    return await use({ handle: plain, ...parsed, archiveBytes: before.size, sha256: hash.digest('hex') });
+    return await use({ handle: plain, ...parsed, archiveBytes: before.size, sha256: hash.digest('hex'), encrypted });
   } finally { await input?.close(); await plain?.close(); await rm(scratch, { recursive: true, force: true }); }
 }
 
@@ -216,15 +216,22 @@ export async function inspectBackupFile(path: string, key: Buffer, options: { si
 /** Offline restore retains the existing durable rename/rollback transaction. */
 export async function restoreBackupFile(opts: {
   path: string; key: Buffer; dataRoot: string; ignoreKeyMismatch?: boolean;
+  /** v1 明文 TAR 没有任何认证，谁都能伪造；只有运维明确知情时才恢复，且不能再叠加跳过指纹 */
+  allowLegacyPlaintext?: boolean;
   assertQuiesced: () => Promise<void> | void;
 }): Promise<BackupManifest> {
+  if (opts.allowLegacyPlaintext && opts.ignoreKeyMismatch) throw new BackupError('--allow-legacy-plaintext 不能与 --force 同时使用');
   await opts.assertQuiesced();
   const rootInfo = await lstat(opts.dataRoot).catch(error => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   });
   if (rootInfo && (!rootInfo.isDirectory() || rootInfo.isSymbolicLink())) throw new BackupError('恢复数据根必须是普通目录');
-  return withVerifiedTar(opts.path, opts.key, async ({ manifest, entries, handle }) => {
+  return withVerifiedTar(opts.path, opts.key, async ({ manifest, entries, handle, encrypted }) => {
+    if (!encrypted && !opts.allowLegacyPlaintext) {
+      throw new BackupError('这是未加密的旧版（v1）备份，内容没有任何认证，可能被替换或篡改。'
+        + '确认文件来源可信后，加 --allow-legacy-plaintext 重新执行');
+    }
     if (manifest.masterKeyFingerprint !== keyFingerprint(opts.key) && !opts.ignoreKeyMismatch) throw new BackupError('MASTER_KEY 与备份指纹不符');
     const schemaDb = openDb(':memory:');
     try {

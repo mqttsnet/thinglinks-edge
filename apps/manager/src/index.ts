@@ -68,7 +68,7 @@ import { AlertsService } from './core/system/alerts/service.ts';
 import { AlertCloudAdapter } from './core/system/alerts/cloud.ts';
 import { createAlertSampler } from './core/system/alert-sample.ts';
 import {
-  readProxySettings, proxyConfigured, proxyEnvFor, proxyHasCredentials, missingInternalNoProxy,
+  readProxySettings, proxyConfigured, proxyForLog, proxyEnvFor, proxyHasCredentials, missingInternalNoProxy,
 } from './core/proxy.ts';
 import { recordAudit } from './core/db.ts';
 import { join, resolve } from 'node:path';
@@ -318,17 +318,18 @@ export async function assertRestoreWritersStopped(config: Pick<ReturnType<typeof
 }
 
 /**
- * 恢复子命令：`node dist/index.js restore <备份文件> [--force]`
+ * 恢复子命令：`node dist/index.js restore <备份文件> [--force | --allow-legacy-plaintext]`
  *
  * 刻意做成 CLI 而不是在线接口：恢复要覆盖正被 Manager 打开的库，
  * 在线做等于自找损坏。正确姿势是停止 Manager 和全部目标实例 → 恢复 → 再启动。
  */
 async function runRestore(argv: string[]): Promise<void> {
-  const usage = '用法：node dist/index.js restore <备份文件> [--check|--force] 或 restore --recover';
+  const usage = '用法：node dist/index.js restore <备份文件> [--check|--force|--allow-legacy-plaintext] 或 restore --recover';
   const files = argv.filter((arg) => !arg.startsWith('--'));
   const recover = argv.includes('--recover');
-  if (argv.some((arg) => arg.startsWith('--') && !['--check', '--force', '--recover'].includes(arg))
+  if (argv.some((arg) => arg.startsWith('--') && !['--check', '--force', '--recover', '--allow-legacy-plaintext'].includes(arg))
     || (argv.includes('--check') && argv.includes('--force'))
+    || (argv.includes('--force') && argv.includes('--allow-legacy-plaintext'))
     || (recover ? argv.length !== 1 : files.length !== 1)) throw new Error(usage);
   const config = loadConfig();
   if (resolve(config.dataDir) !== resolve(config.dataRoot, 'manager')
@@ -353,6 +354,7 @@ async function runRestore(argv: string[]): Promise<void> {
   const manifest = await restoreBackupFile({
     path: files[0]!, dataRoot: config.dataRoot, key,
     ignoreKeyMismatch: argv.includes('--force'),
+    allowLegacyPlaintext: argv.includes('--allow-legacy-plaintext'),
     assertQuiesced: () => assertRestoreWritersStopped(config),
   });
   console.log(`[restore] 已恢复到 ${config.dataRoot}`);
@@ -507,7 +509,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
     network: instanceNetwork,
   });
   if (proxyConfigured(proxy)) {
-    console.log(`[proxy] 出网走企业代理 ${proxy.httpProxy || proxy.httpsProxy}，已透传给实例容器`);
+    console.log(`[proxy] 出网走企业代理 ${proxyForLog(proxy.httpProxy || proxy.httpsProxy)}，已透传给实例容器`);
     if (proxyHasCredentials(proxy.httpProxy) || proxyHasCredentials(proxy.httpsProxy)) {
       // 说出来而不是替客户决定：带认证的代理在企业里很常见，
       // 但口令会随环境变量落进实例容器与进程列表，部署方必须知情

@@ -95,3 +95,26 @@ test('restore preflight reports running writers and newer schemas without modify
   await assert.rejects(restoreBackupFile({ path, key: options.key, dataRoot: target, assertQuiesced() {} }), /版本/);
   assert.equal(await readFile(join(target, 'keep'), 'utf8'), 'unchanged');
 });
+
+test('unencrypted legacy archives are refused by the file restore unless explicitly allowed', async t => {
+  const { root, options } = await fixture(t);
+  const { tarArchive } = await import('./tar.ts');
+  const { keyFingerprint } = await import('./backup.ts');
+  const path = join(root, 'legacy.tar');
+  await writeFile(path, tarArchive([
+    { name: 'manifest.json', content: JSON.stringify({
+      product: 'thinglinks-edge', format: 1, masterKeyFingerprint: keyFingerprint(options.key),
+      instances: [], schemaVersion: 2, createdAt: new Date(0).toISOString(),
+    }) },
+    { name: 'manager/edge.db', content: 'legacy-snapshot' },
+  ]));
+  const target = join(root, 'legacy-target');
+  await assert.rejects(restoreBackupFile({ path, key: options.key, dataRoot: target, assertQuiesced() {} }), /未加密.*--allow-legacy-plaintext/);
+  await assert.rejects(stat(join(target, 'manager', 'edge.db')), { code: 'ENOENT' });
+  await assert.rejects(
+    restoreBackupFile({ path, key: options.key, dataRoot: target, allowLegacyPlaintext: true, ignoreKeyMismatch: true, assertQuiesced() {} }),
+    /不能与 --force 同时使用/);
+  const manifest = await restoreBackupFile({ path, key: options.key, dataRoot: target, allowLegacyPlaintext: true, assertQuiesced() {} });
+  assert.equal(manifest.format, 1);
+  assert.equal(await readFile(join(target, 'manager', 'edge.db'), 'utf8'), 'legacy-snapshot');
+});
