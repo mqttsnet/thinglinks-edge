@@ -3,7 +3,7 @@ import type { Db } from '../db.ts';
 import { writeAudit } from './write.ts';
 import { auditDetail, auditText } from './sanitize.ts';
 import { AUDIT_MODULES, AuditError, moduleOf, type AuditDetail, type AuditFilter, type AuditItem, type AuditPolicy, type AuditState } from './types.ts';
-import type { AuditSource } from './context.ts';
+import { AUDIT_SOURCES, type AuditSource } from './context.ts';
 
 interface Row {
   id: string; request_id: string; actor: string; module: string; action: string; target: string;
@@ -64,7 +64,7 @@ export class AuditStore {
       if (typeof value !== 'string' || value.length > 128) throw new AuditError('筛选值过长或格式不正确');
       if (key === 'module' && !(AUDIT_MODULES as readonly string[]).includes(value)) throw new AuditError('模块无效');
       if (key === 'state' && !['running', 'ok', 'fail', 'unknown', 'accepted'].includes(value)) throw new AuditError('结果无效');
-      if (key === 'source' && !['console', 'editor', 'cloud', 'system', 'legacy'].includes(value)) throw new AuditError('来源无效');
+      if (key === 'source' && !(AUDIT_SOURCES as readonly string[]).includes(value)) throw new AuditError('来源无效');
       where.push(`${column}=?`); args.push(value);
     }
     if (omitRequestId) { where.push('request_id<>?'); args.push(omitRequestId); }

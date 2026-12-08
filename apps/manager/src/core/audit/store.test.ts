@@ -77,3 +77,17 @@ test('long operations page all linked business events without silent truncation'
  assert.equal(new Set([...first.events,...second.events].map(event=>event.id)).size,205);
  }finally{db.close();}
 });
+test('agent calls are their own source and module, so an AI-only view can filter them',()=>{
+ const {db,store}=fixture();
+ try {
+  recordAudit(db,{actor:'agent:line-bot',action:'mcp.tools/call',target:'query_history',source:'agent',instanceId:'line-a',
+   detail:JSON.stringify({agent:{id:'0123456789abcdef',name:'line-bot'},tool:'query_history',input:{instanceId:'line-a'},output:{points:3}}),result:'ok'});
+  recordAudit(db,{actor:'admin',action:'agent-token-create',target:'line-bot',result:'ok'});
+  recordAudit(db,{actor:'alice',action:'settings',result:'ok'});
+  const agentOnly=store.list({source:'agent'});
+  assert.equal(agentOnly.items.length,1);
+  assert.equal(agentOnly.items[0]!.module,'agents');
+  assert.equal(store.list({module:'agents'}).items.length,2);
+  assert.match(agentOnly.items[0]!.detail,/query_history/);
+ } finally{db.close();}
+});

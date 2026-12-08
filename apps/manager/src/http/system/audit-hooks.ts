@@ -8,14 +8,15 @@ function operation(req: FastifyRequest, base: string) {
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return null;
   const path = req.url.split('?')[0]!.slice(base.length);
   // Samples, heartbeats, leases and reads are not configuration changes.
-  if (path.startsWith('/api/edge/') || path === '/api/session/activity' || path === '/api/cloud/model/query' || path === '/api/backup/inspect') return null;
+  // MCP requests carry a bearer token, not a session; the MCP handler writes its own agent-attributed records.
+  if (path.startsWith('/api/edge/') || path === '/api/mcp' || path === '/api/session/activity' || path === '/api/cloud/model/query' || path === '/api/backup/inspect') return null;
   const editor = /^\/red\/([A-Za-z0-9._-]+)\/(.*)$/.exec(path);
   if (editor && (editor[2] === 'api' || editor[2]!.startsWith('api/'))) return null;
   if (!editor && !path.startsWith('/api/')) return null;
   const instanceId = editor?.[1] ?? /^\/api\/instances\/([A-Za-z0-9._-]+)/.exec(path)?.[1] ?? '';
   const segment = path.split('/')[2] ?? '';
   const modules: Record<string, string> = { instances: 'instances', users: 'users', nodes: 'nodes', cloud: 'cloud',
-    templates: 'flows', settings: 'settings', system: 'settings', audit: 'settings', backup: 'backup', diag: 'diagnostics',
+    templates: 'flows', settings: 'settings', system: 'settings', audit: 'settings', backup: 'backup', diag: 'diagnostics', agents: 'agents',
     login: 'security', logout: 'security', me: 'security', setup: 'security', 'change-password': 'security' };
   const module = editor ? 'editor' : path.includes('/flows') ? 'flows' : modules[segment] ?? 'other';
   const route = req.routeOptions.url ?? '/api/unknown';
