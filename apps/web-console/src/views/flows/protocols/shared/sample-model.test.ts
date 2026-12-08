@@ -1,10 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { protocolSampleRequest, sampleValues, sameSampleRequest } from './sample-model.ts';
-test('sampling excludes Cloud identity and bounds S7 samples to ten selected points', () => {
+import { protocolSampleRequest, sampleBatches, sampleBatchSize, sampleValues, sameSampleRequest } from './sample-model.ts';
+test('sampling excludes Cloud identity and covers every S7 point across budgeted batches', () => {
   const values = { host: 'plc', port: 102, nodeId: 'private-cloud-id', serviceCode: 'boiler', points: Array.from({ length: 12 }, (_, i) => ({ source: `DB1,INT${i * 2}`, dataType: 'number', property: `p${i}` })) };
   const request = protocolSampleRequest('s7', values);
-  assert.equal((request.points as unknown[]).length, 10); assert.equal(request.nodeId, undefined); assert.equal(request.serviceCode, undefined);
+  assert.equal((request.points as unknown[]).length, 12); assert.equal(request.nodeId, undefined); assert.equal(request.serviceCode, undefined);
+  const many = { ...values, points: Array.from({ length: 120 }, (_, i) => ({ source: `DB1,INT${i * 2}`, dataType: 'number' })) };
+  assert.deepEqual(sampleBatches('s7', many).map(batch => batch.length), [50, 50, 20]);
+  const batch = sampleBatches('s7', many)[2]!;
+  assert.deepEqual(protocolSampleRequest('s7', many, undefined, batch).points, batch);
+  // Each batch must stay inside the Manager's 370 s budget: S7 counts one timeout per point.
+  assert.equal(sampleBatchSize('s7', { timeoutMs: 10000 }), 35);
+  assert.equal(sampleBatchSize('opcua', { timeoutMs: 8000 }), 43);
+  assert.equal(sampleBatchSize('opcua', { timeoutMs: 60000 }), 5);
   assert.equal(sameSampleRequest('s7', request, { ...values, host: 'different' }), false);
   assert.equal(sameSampleRequest('s7', request, { ...values, serviceCode: 'other' }), true);
 });
@@ -24,12 +32,12 @@ test('duplicate physical addresses keep their own service mapping and conversion
   });
   assert.equal(rows[0]?.property, 'second'); assert.equal(rows[0]?.value, 20);
 });
-test('S7 and OPC UA read ten distinct physical sources before fanning out service mappings', () => {
+test('S7 and OPC UA read each distinct physical source once before fanning out service mappings', () => {
   for (const protocol of ['s7', 'opcua'] as const) {
     const points = Array.from({ length: 12 }, (_, i) => ['a', 'b'].map(serviceCode => ({ source: protocol === 's7' ? `DB1,INT${i * 2}` : `ns=2;s=P${i}`, property: 'temperature', dataType: protocol === 's7' ? 'number' : 'Double', scale: serviceCode === 'a' ? 1 : 2, serviceCode }))).flat();
     const request = protocolSampleRequest(protocol, { points });
     const reads = request.points as { source: string; dataType: string }[];
-    assert.equal(reads.length, 10); assert.equal(new Set(reads.map(point => point.source)).size, 10); assert.equal(reads[9]?.source, points[18]?.source);
+    assert.equal(reads.length, 12); assert.equal(new Set(reads.map(point => point.source)).size, 12); assert.equal(reads[11]?.source, points[22]?.source);
     const mapped = sampleValues([{ ...reads[0]!, raw: 12, quality: 'good' }], { points });
     assert.deepEqual(mapped.map(point => [point.serviceCode, point.value]), [['a', 12], ['b', 24]]);
   }
@@ -72,4 +80,14 @@ test('unmatched samples and explicit invalid conversion values cannot count as v
     const mapped = sampleValues([{ source: 'source', dataType, raw, quality: 'good' }], { points: [{ source: 'source', dataType, scale, offset }] });
     assert.ok(mapped[0]?.error, String(dataType)); assert.equal(mapped[0]?.value, undefined);
   }
+});
+
+test('points the device rejected or did not reach show why instead of a value', () => {
+  const values = { points: [{ source: 'DB1,REAL0', dataType: 'number', property: 'a' }, { source: 'DB1,REAL4', dataType: 'number', property: 'b' }] };
+  const rows = sampleValues([
+    { source: 'DB1,REAL0', dataType: 'number', quality: 'bad', error: { code: 'address', detail: 'Invalid address' } },
+    { source: 'DB1,REAL4', dataType: 'number', quality: 'unread' },
+  ], values);
+  assert.equal(rows[0]?.value, undefined); assert.match(rows[0]!.error!, /Invalid address/);
+  assert.equal(rows[1]?.value, undefined); assert.ok(rows[1]?.error);
 });

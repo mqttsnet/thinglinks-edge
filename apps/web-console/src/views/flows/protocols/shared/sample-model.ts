@@ -1,20 +1,38 @@
 import type { ProtocolReadTask, SampleProtocol } from '../../../../api/types.ts';
 import { canonicalOpcuaSource, sameSampleSource } from './opcua-source.ts';
 import { effectiveService } from '../../service-identity.ts';
-import { t } from '../../../../i18n/index.ts';
+import { t, type Key } from '../../../../i18n/index.ts';
+const POINT_ERRORS: Record<string, Key> = { address: 'protocols.sample.pointAddress', access: 'protocols.sample.pointAccess', type: 'protocols.sample.pointType', device: 'protocols.sample.pointDevice' };
 const rows = (values: Record<string, unknown>): Record<string, unknown>[] => Array.isArray(values.points) ? values.points : [];
-export function protocolSampleRequest(protocol: SampleProtocol, values: Record<string, unknown>, groupKey?: string): Record<string, unknown> {
-  const points = rows(values);
+/** S7/OPC UA 去重后的物理采集地址；同一地址的多服务映射共用一次读取 */
+export function samplePoints(protocol: 's7' | 'opcua', values: Record<string, unknown>): { source: unknown; dataType: unknown }[] {
   const seen = new Set<unknown>();
-  const readPoints: Record<string, unknown>[] = protocol === 'opcua' ? points.map(point => ({ ...point, source: canonicalOpcuaSource(point.source) ?? point.source })) : points;
-  const unique = readPoints.filter(point => { if (seen.has(point.source)) return false; seen.add(point.source); return true; }).slice(0, 10);
+  const readPoints: Record<string, unknown>[] = protocol === 'opcua' ? rows(values).map(point => ({ ...point, source: canonicalOpcuaSource(point.source) ?? point.source })) : rows(values);
+  return readPoints.filter(point => { if (seen.has(point.source)) return false; seen.add(point.source); return true; }).map(({ source, dataType }) => ({ source, dataType }));
+}
+/** 与 Manager 的单次上限和 370 秒预算一致：S7 每点按一次超时计，OPC UA 兼容驱动逐点串行另加会话开销 */
+export const SAMPLE_BATCH_LIMIT = 50;
+export function sampleBatchSize(protocol: 's7' | 'opcua', values: Record<string, unknown>): number {
+  const timeout = Number(values.timeoutMs ?? (protocol === 's7' ? 3000 : 8000));
+  const budget = 370000 - 13000 - (protocol === 'opcua' ? 10000 : 2000);
+  if (!Number.isFinite(timeout) || timeout <= 0) return 1;
+  return Math.max(1, Math.min(SAMPLE_BATCH_LIMIT, Math.floor(budget / timeout)));
+}
+export function sampleBatches(protocol: 's7' | 'opcua', values: Record<string, unknown>): { source: unknown; dataType: unknown }[][] {
+  const points = samplePoints(protocol, values), size = sampleBatchSize(protocol, values), batches = [];
+  for (let index = 0; index < points.length; index += size) batches.push(points.slice(index, index + size));
+  return batches;
+}
+/** batch 省略时包含全部点位：用于判断结果是否过期，不直接发给 Manager（S7/OPC UA 单次最多 50 点） */
+export function protocolSampleRequest(protocol: SampleProtocol, values: Record<string, unknown>, groupKey?: string, batch?: { source: unknown; dataType: unknown }[]): Record<string, unknown> {
+  const points = rows(values);
   if (protocol === 's7') return { host: values.host, port: values.port ?? 102, rack: values.rack ?? 0, slot: values.slot ?? 1,
-    timeoutMs: values.timeoutMs ?? 3000, points: unique.map(({ source, dataType }) => ({ source, dataType })) };
+    timeoutMs: values.timeoutMs ?? 3000, points: batch ?? samplePoints(protocol, values) };
   if (protocol === 'opcua') return { endpoint: values.endpoint, driver: values.driver ?? 'compat', timeoutMs: values.timeoutMs ?? 8000,
     securityPolicy: values.securityPolicy ?? 'None', securityMode: values.securityMode ?? 'None',
     applicationUri: values.applicationUri ?? 'urn:thinglinks:edge:opcua', certificateFile: values.certificateFile ?? '',
     privateKeyFile: values.privateKeyFile ?? '', trustedCertificates: values.trustedCertificates ?? '', revocationList: values.revocationList ?? '',
-    points: unique.map(({ source, dataType }) => ({ source, dataType })) };
+    points: batch ?? samplePoints(protocol, values) };
   return { host: values.host, port: values.port ?? 502, unitId: values.unitId ?? 1, interval: values.interval ?? 5,
     clientTimeout: values.clientTimeout ?? 2000, reconnectTimeout: values.reconnectTimeout ?? 5000,
     points: points.map((point, i) => ({ source: point.source, functionCode: point.functionCode ?? '3', dataType: point.dataType,
@@ -61,6 +79,8 @@ export function sampleValues(samples: NonNullable<NonNullable<ProtocolReadTask['
       const identity = { ...sample, property: point.property || t('protocols.sample.unmapped'), serviceCode: effectiveService(point.serviceCode, values.serviceCode) };
       try {
         if (!mappings.length) throw new Error(t('protocols.sample.unmatched'));
+        if (sample.quality === 'unread') throw new Error(t('protocols.sample.unread'));
+        if (sample.quality !== 'good') throw new Error(t(POINT_ERRORS[sample.error?.code ?? ''] ?? 'protocols.sample.pointDevice', { detail: sample.error?.detail ?? '' }));
         return { ...identity, value: convertSample(sample.raw, point.dataType ?? sample.dataType, point.scale === undefined ? 1 : point.scale, point.offset === undefined ? 0 : point.offset), error: undefined };
       }
       catch (error) { return { ...identity, value: undefined, error: error instanceof Error ? error.message : t('protocols.sample.conversionFailed') }; }

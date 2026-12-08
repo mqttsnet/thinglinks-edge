@@ -730,8 +730,17 @@ export interface ProtocolReadTask {
   state: ProtocolDiagnosticTask['state']; cleanup: ProtocolDiagnosticTask['cleanup']; deadline: number;
   connection: Record<string, unknown> | ModbusReadConnection; createdAt?: number; finishedAt?: number;
   error?: { code: string; message: string };
-  result?: { durationMs: number; registers?: number[]; hex?: string; points?: { source: string; dataType: string; raw: unknown; quality: string; pointIndex?: number; unitId?: number; functionCode?: number | string }[];
-    blocks?: { unitId: number; functionCode: number | string; address: number; values: (number | boolean)[] }[] };
+  result?: { durationMs: number; registers?: number[]; hex?: string; points?: ProtocolReadPoint[];
+    blocks?: { unitId: number; functionCode: number | string; address: number; values: (number | boolean)[] }[];
+    /** Modbus 点表中设备以异常码回复的读取块 */
+    failures?: { unitId: number; functionCode: number | string; address: number; quantity: number; exception: number }[];
+    summary?: { good: number; bad: number; unread: number } };
+}
+/** good 有读数；bad 设备对该点给出明确错误；unread 本轮因同批其他点被拒而未读到 */
+export type ProtocolReadQuality = 'good' | 'bad' | 'unread';
+export interface ProtocolReadPoint {
+  source: string; dataType: string; raw?: unknown; quality: ProtocolReadQuality | string; pointIndex?: number; unitId?: number; functionCode?: number | string;
+  error?: { code: 'address' | 'access' | 'type' | 'device' | string; detail: string };
 }
 export interface ModbusPointPlan {
   points: Record<string, unknown>[];
