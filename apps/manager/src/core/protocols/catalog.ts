@@ -76,9 +76,12 @@ export const PROTOCOL_COMPONENTS: readonly ProtocolDefinition[] = [
     notes: ['只读内存区读取（0101），FINS/UDP；PLC 应答须能回到实例主机。', '设备地址、网络可达性和实际数据需现场验证。'] },
   { ...driver('snmp', 'SNMP', 'node-red-node-snmp'), category: 'network',
     notes: ['只读 GET 轮询 SNMPv1/v2c；固定 UDP 161 端口。', '先批准并下发节点策略，再显式安装；不会自动重启实例。'] },
-  ...(['coap', 'bacnet', 'iec104'] as const).map((id): ProtocolDefinition => ({
-    id, name: { coap: 'CoAP', bacnet: 'BACnet', iec104: 'IEC 60870-5-104' }[id],
-    category: id === 'bacnet' ? 'building' : id === 'iec104' ? 'power' : 'network',
+  { ...base('bacnet', 'BACnet/IP', ['udp in', 'udp out']), category: 'building',
+    description: 'Node-RED 内置 UDP 节点 + 模板内的 BACnet 读取状态机，无需安装第三方组件',
+    notes: ['只读 ReadPropertyMultiple / ReadProperty，按 IP 单播访问设备；设备应答须能回到实例主机。', '设备地址、网络可达性和实际数据需现场验证。'] },
+  ...(['coap', 'iec104'] as const).map((id): ProtocolDefinition => ({
+    id, name: { coap: 'CoAP', iec104: 'IEC 60870-5-104' }[id],
+    category: id === 'iec104' ? 'power' : 'network',
     status: 'extension', description: '扩展候选，尚未提供已验证的固定驱动',
     notes: ['当前版本不提供可部署采集模板。'], requirements: [], builtinNodeTypes: [],
   })),

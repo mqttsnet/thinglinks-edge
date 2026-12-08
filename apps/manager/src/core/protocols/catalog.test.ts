@@ -23,9 +23,9 @@ test('Modbus readiness requires the native request node used by automatic read b
 });
 
 test('catalogue distinguishes available protocol adapters from serial and extension candidates', () => {
-  assert.equal(PROTOCOL_COMPONENTS.filter((p) => p.status === 'available').length, 11);
+  assert.equal(PROTOCOL_COMPONENTS.filter((p) => p.status === 'available').length, 12);
   assert.equal(PROTOCOL_COMPONENTS.find((p) => p.id === 'modbus-rtu')!.status, 'blocked');
-  for (const id of ['coap', 'bacnet', 'iec104']) {
+  for (const id of ['coap', 'iec104']) {
     assert.equal(PROTOCOL_COMPONENTS.find((p) => p.id === id)!.status, 'extension');
   }
   assert.ok(protocolStatuses(facts).every((p) => p.ready === null));
