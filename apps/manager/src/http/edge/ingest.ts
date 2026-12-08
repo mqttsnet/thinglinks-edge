@@ -41,7 +41,9 @@ export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
   const cloudReady = () => (cloud ? cloud.configured : Boolean(cloudSink));
   // 历史由这里的写入顺手落盘 —— 忘了传就是「趋势永远是空的」，
   // 而采集与当前值一切正常，从现象上完全看不出少了什么
-  const registry = new FieldRegistry(db, ctx.valueHistory);
+  // 点位告警同理：求值挂在唯一的写入口上，哪条上报路径都不会漏
+  const alarms = ctx.pointAlarms;
+  const registry = new FieldRegistry(db, ctx.valueHistory, alarms ? (instanceId, values) => alarms.observe(instanceId, values) : undefined);
   const observers = ctx.presenceObservers ?? new PresenceObservers(db);
   const aggregate = (instanceId: string, nodeId: string, freshData = false) => {
     const state = observers.aggregate(instanceId, nodeId);

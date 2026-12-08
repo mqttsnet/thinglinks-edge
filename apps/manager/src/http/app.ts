@@ -1,6 +1,7 @@
 import { registerProtocolDiagnostics } from './instance/protocol-diagnostics.ts';
 import { registerAgentTokens } from './agents/tokens.ts';
 import { registerMcp } from './agents/mcp.ts';
+import { registerPointAlarms } from './alarms/routes.ts';
 import { registerEdgeProtocolDiagnostics } from './edge/protocol-diagnostics.ts';
 /**
  * Manager HTTP 服务装配。
@@ -120,6 +121,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (deps.dataPolicy) registerDataPolicyRoutes(api, ctx, deps.dataPolicy);
     if (deps.alerts) registerSystemAlerts(api, ctx, deps.alerts);
     registerDashboard(api, ctx, { alerts: deps.alerts });
+    if (deps.pointAlarms) registerPointAlarms(api, ctx, deps.pointAlarms);
     if (deps.agentTokens) {
       registerAgentTokens(api, ctx, deps.agentTokens);
       registerMcp(api, ctx, {
@@ -130,6 +132,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           health: (id) => ctx.service.health(id),
           latestMetrics: ctx.metrics ? () => ctx.metrics!.latest() : undefined,
           alerts: deps.alerts,
+          pointAlarms: deps.pointAlarms,
         },
       });
     }

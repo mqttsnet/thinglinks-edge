@@ -15,6 +15,7 @@ import type { MetricSample } from '../health/metrics-history.ts';
 import type { InstanceHealth } from '../health/probes.ts';
 import type { InstanceView } from '../instance/service.ts';
 import type { AlertsService } from '../system/alerts/service.ts';
+import type { PointAlarmService } from '../alarms/service.ts';
 import type { AgentAccess, AgentScope } from './tokens.ts';
 
 export interface McpToolDeps {
@@ -25,6 +26,7 @@ export interface McpToolDeps {
   health: (id: string) => Promise<InstanceHealth>;
   latestMetrics?: (() => MetricSample | undefined) | undefined;
   alerts?: AlertsService | undefined;
+  pointAlarms?: PointAlarmService | undefined;
 }
 
 /** 参数不对：告诉调用方怎么改，不算越权 */
@@ -293,15 +295,29 @@ export const TOOLS: ToolDefinition[] = [
   },
   {
     name: 'list_alerts',
-    title: '运维告警',
-    description: '列出最近的运维告警事件（云端断连、缓存将满、写盘异常、磁盘不足、实例反复重启、证书将到期），以及这批事件里仍未恢复的告警。实例相关的告警只含此令牌可访问的实例。',
+    title: '告警',
+    description: '列出告警。operations：最近的运维告警事件（云端断连、缓存将满、写盘异常、磁盘不足、实例反复重启、证书将到期）及其中仍未恢复的告警；'
+      + 'pointAlarms：现场点位告警规则当前处于告警的条目（含是否已确认、是否被抑制）和最近的点位告警事件。实例相关的内容只含此令牌可访问的实例。',
     scope: 'alerts:read',
     inputSchema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 100 } }, additionalProperties: false },
     async run(args, access, deps) {
       onlyKeys(args, ['limit']);
       const limit = args['limit'] === undefined ? 50 : args['limit'];
       if (!Number.isInteger(limit) || (limit as number) < 1 || (limit as number) > 100) throw new ToolInputError('limit 须为 1–100 的整数');
-      if (!deps.alerts) return { data: { enabled: false, events: [], active: [] }, summary: { enabled: false } };
+      const visible = (instanceId: string) => access.instances.has(instanceId);
+      const point = deps.pointAlarms ? {
+        active: deps.pointAlarms.alarms(visible).filter((a) => a.status === 'active').map((a) => ({
+          ruleId: a.ruleId, ruleName: a.ruleName, instanceId: a.instanceId, nodeId: a.nodeId, serviceCode: a.serviceCode, tagId: a.tagId,
+          kind: a.kind, severity: a.severity, triggeredAt: a.triggeredAt, acknowledgedBy: a.acknowledgedBy, suppressedUntil: a.suppressedUntil, lastValue: a.lastValue,
+        })),
+        events: deps.pointAlarms.events({ limit: limit as number, visible }).items.map((e) => ({
+          id: e.id, incidentId: e.incidentId, ruleName: e.ruleName, instanceId: e.instanceId, nodeId: e.nodeId, tagId: e.tagId,
+          severity: e.severity, phase: e.phase, message: e.message, value: e.value, occurredAt: e.occurredAt,
+        })),
+      } : undefined;
+      if (!deps.alerts) {
+        return { data: { enabled: false, events: [], active: [], ...(point ? { pointAlarms: point } : {}) }, summary: { enabled: false, pointActive: point?.active.length ?? 0 } };
+      }
       const page = deps.alerts.events(limit as number);
       const events = page.items
         .filter((e) => e.kind !== 'instance-restarts' || access.instances.has(e.source))
@@ -310,7 +326,10 @@ export const TOOLS: ToolDefinition[] = [
       const latest = new Map<string, typeof events[number]>();
       for (const e of events) if (!latest.has(e.incidentId)) latest.set(e.incidentId, e);
       const active = [...latest.values()].filter((e) => e.phase === 'triggered');
-      return { data: { events, active, window: events.length }, summary: { events: events.length, active: active.length } };
+      return {
+        data: { events, active, window: events.length, ...(point ? { pointAlarms: point } : {}) },
+        summary: { events: events.length, active: active.length, pointActive: point?.active.length ?? 0 },
+      };
     },
   },
 ];

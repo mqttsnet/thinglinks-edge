@@ -14,6 +14,7 @@ import { openDb } from './core/db.ts';
 import { deriveKey } from './core/auth/crypto.ts';
 import { loadMasterKey } from './core/auth/master-key.ts';
 import { AgentTokenStore, agentTokenKey } from './core/agent/tokens.ts';
+import { PointAlarmService } from './core/alarms/service.ts';
 import { initializeAdministrator } from './core/auth/initialization.ts';
 import { AuthService } from './core/auth/service.ts';
 import { InstanceRepo } from './core/instance/repo.ts';
@@ -470,6 +471,8 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
   const auth = new AuthService(db, key);
   // Agent 令牌摘要的密钥与实例凭据密钥同源，按用途再派生一层，互不通用
   const agentTokens = new AgentTokenStore(db, agentTokenKey(key));
+  // 点位告警：Webhook 签名密钥与实例凭据同一把钥匙加密
+  const pointAlarms = new PointAlarmService({ db, key });
   const repo = new InstanceRepo(db, key);
   const platformOperation = assemblePlatformOperationBarrier(overrides);
   const operationGate = new InstanceOperationGate(new InstanceRepositoryOperationPolicy(repo));
@@ -915,6 +918,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
       }
       drainer.start();
       alerts.start();
+      pointAlarms.start();
     };
   context.buildServer = () => {
       const app = buildServer({
@@ -923,7 +927,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
         config, db, auth, repo, service, operationGate, migrationService, proxySessions,
         upstreamFor: instanceUpstreamFor,
         spool, metrics, drainer, outages,
-        dataPolicy, alerts, agentTokens,
+        dataPolicy, alerts, agentTokens, pointAlarms,
         cloud, cloudConfig, commandBridge, presence, presenceObservers, protocolDiagnostics,
         cloudSink: (payload) => cloud.publish(payload),
         webRoot: process.env['WEB_ROOT']?.trim() || undefined,
@@ -938,6 +942,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
       let editorServers: { close(): Promise<void> } | undefined;
       app.addHook('preClose', async () => { await editorServers?.close(); });
       app.addHook('preClose', async () => { await observerRuntime.close(); });
+      app.addHook('preClose', async () => { await pointAlarms.close(); });
       return {
         server: app,
         listen: async () => {

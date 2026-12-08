@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
-import { openDb } from '../../core/db.ts';
+import { openDb, type Db } from '../../core/db.ts';
+import { PointAlarmService } from '../../core/alarms/service.ts';
 import { AuthService } from '../../core/auth/service.ts';
 import { deriveKey } from '../../core/auth/crypto.ts';
 import { UserRepo } from '../../core/auth/user-repo.ts';
@@ -18,7 +19,7 @@ import { registerEditorOriginGate } from '../editor-origin-server.ts';
 
 const password = 'agent-test-password';
 
-async function fixture(tools: Partial<McpToolDeps> = {}) {
+async function fixture(tools: Partial<McpToolDeps> | ((db: Db) => Partial<McpToolDeps>) = {}) {
   const db = openDb(':memory:'); const auth = new AuthService(db, deriveKey('test-key', 'test-salt'));
   auth.createFirstAdmin('admin', password);
   const session = auth.login('admin', password); assert.ok('sid' in session);
@@ -51,7 +52,7 @@ async function fixture(tools: Partial<McpToolDeps> = {}) {
     limiter: new AgentRateLimiter(),
     tools: {
       db, history, listInstances: async () => [{ id: 'a', state: 'running', running: true }] as never,
-      health: health as never, ...tools,
+      health: health as never, ...(typeof tools === 'function' ? tools(db) : tools),
     },
   });
   const headers = { cookie: `tle_sid=${session.sid}; tle_csrf=test-csrf`, 'x-csrf-token': 'test-csrf' };
@@ -276,6 +277,22 @@ test('health tool hides raw error text; topology resource honours scope', async 
   assert.deepEqual((await f.rpc(health.token, 'resources/list')).json().result.resources, []);
   assert.equal((await f.rpc(health.token, 'resources/read', { uri: 'thinglinks://site/topology' })).json().error.code, -32002);
   assert.equal((await f.rpc(health.token, 'resources/read', { uri: 'thinglinks://nope' })).json().error.code, -32002);
+});
+
+test('list_alerts includes point alarms only for the token instances', async t => {
+  let alarms: PointAlarmService | undefined;
+  const f = await fixture((db) => { alarms = new PointAlarmService({ db, key: Buffer.alloc(32, 1), policy: () => null }); return { pointAlarms: alarms }; });
+  t.after(f.close);
+  const registry = new FieldRegistry(f.db, undefined, (id, values) => alarms!.observe(id, values));
+  for (const id of ['a', 'b']) {
+    alarms!.createRule({ name: `High ${id}`, enabled: true, instanceId: id, nodeId: 'pump-1', serviceCode: 'main', tagId: 'pressure', kind: 'threshold', operator: '>', threshold: 1.6, severity: 'warning' }, 'admin');
+    registry.recordValues(id, [{ nodeId: 'pump-1', serviceCode: 'main', tagId: 'pressure', value: 1.9 }]);
+  }
+  const { token } = f.issue({ name: 'alarms-a', scopes: ['alerts:read'], instanceIds: ['a'] });
+  const result = (await f.rpc(token, 'tools/call', { name: 'list_alerts', arguments: { limit: 10 } })).json().result.structuredContent;
+  assert.deepEqual(result.pointAlarms.active.map((a: { instanceId: string; lastValue: number }) => [a.instanceId, a.lastValue]), [['a', 1.9]]);
+  assert.deepEqual(result.pointAlarms.events.map((e: { instanceId: string; phase: string }) => [e.instanceId, e.phase]), [['a', 'triggered']]);
+  assert.ok(!JSON.stringify(result).includes('High b'));
 });
 
 test('the advertised endpoint keeps a sub-path mount exactly once', () => {

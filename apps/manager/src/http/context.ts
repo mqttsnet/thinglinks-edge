@@ -40,6 +40,7 @@ import type { PlatformMigrationService } from '../core/nodes/platform-migration.
 import type { DataPolicyService } from '../core/system/data-policy/service.ts';
 import type { AlertsService } from '../core/system/alerts/service.ts';
 import type { AgentTokenStore } from '../core/agent/tokens.ts';
+import type { PointAlarmService } from '../core/alarms/service.ts';
 
 export const SID = 'tle_sid';
 export const CSRF = 'tle_csrf';
@@ -49,6 +50,8 @@ export interface ServerDeps {
   alerts?: AlertsService;
   /** Agent 令牌（MCP）。未提供则不挂令牌管理与 MCP 端点 */
   agentTokens?: AgentTokenStore;
+  /** 点位告警。未提供则不挂告警接口，采集也不求值 */
+  pointAlarms?: PointAlarmService;
   config: EdgeConfig;
   db: Db;
   auth: AuthService;
@@ -142,6 +145,8 @@ export interface HttpContext {
   outages: OutageLog | undefined;
   metrics: MetricsHistory | undefined;
   valueHistory: ValueHistory | undefined;
+  /** 点位告警；采集入口写完当前值后交给它求值 */
+  pointAlarms: PointAlarmService | undefined;
   db: Db;
   auth: AuthService;
   repo: InstanceRepo;
@@ -238,6 +243,7 @@ export function createContext(deps: ServerDeps): HttpContext {
     outages: deps.outages,
     metrics: deps.metrics,
     valueHistory: deps.valueHistory,
+    pointAlarms: deps.pointAlarms,
     db: deps.db,
     auth,
     repo: deps.repo,
