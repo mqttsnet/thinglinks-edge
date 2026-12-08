@@ -535,6 +535,8 @@ export interface UserRecord {
   role: string;
   disabled: boolean;
   mustChangePassword: boolean;
+  /** 是否已开启两步验证；旧版 Manager 不返回 */
+  totpEnabled?: boolean;
   createdAt: string;
 }
 

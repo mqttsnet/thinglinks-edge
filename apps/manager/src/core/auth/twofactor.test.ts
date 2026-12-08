@@ -209,6 +209,16 @@ test('管理员强制解绑：手机丢了、恢复码也没了的唯一出路',
   assert.ok('sid' in auth.login('admin', PW));
 });
 
+test('用户列表带出两步验证状态：管理员页据此决定要不要给“重置两步验证”', () => {
+  const { auth, users } = fresh();
+  const admin = () => users.list().find((u) => u.username === 'admin');
+  assert.equal(admin()?.totpEnabled, false);
+  enroll(auth);
+  assert.equal(admin()?.totpEnabled, true);
+  auth.clearTotp('admin');
+  assert.equal(admin()?.totpEnabled, false);
+});
+
 test('强制两步验证：没绑的人照样发会话，但被标记为待绑定', () => {
   const { auth, settings } = fresh();
   settings.save({ require2fa: true }, 'admin');
