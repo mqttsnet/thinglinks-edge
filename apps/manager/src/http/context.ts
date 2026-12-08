@@ -39,6 +39,7 @@ import type { InstanceAdminRuntime } from '../core/instance/admin-runtime.ts';
 import type { PlatformMigrationService } from '../core/nodes/platform-migration.ts';
 import type { DataPolicyService } from '../core/system/data-policy/service.ts';
 import type { AlertsService } from '../core/system/alerts/service.ts';
+import type { AgentTokenStore } from '../core/agent/tokens.ts';
 
 export const SID = 'tle_sid';
 export const CSRF = 'tle_csrf';
@@ -46,6 +47,8 @@ export const CSRF = 'tle_csrf';
 export interface ServerDeps {
   dataPolicy?: DataPolicyService;
   alerts?: AlertsService;
+  /** Agent 令牌（MCP）。未提供则不挂令牌管理与 MCP 端点 */
+  agentTokens?: AgentTokenStore;
   config: EdgeConfig;
   db: Db;
   auth: AuthService;

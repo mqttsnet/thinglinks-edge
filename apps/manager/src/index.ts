@@ -13,6 +13,7 @@ import { startEditorOriginServers } from './http/editor-origin-server.ts';
 import { openDb } from './core/db.ts';
 import { deriveKey } from './core/auth/crypto.ts';
 import { loadMasterKey } from './core/auth/master-key.ts';
+import { AgentTokenStore, agentTokenKey } from './core/agent/tokens.ts';
 import { initializeAdministrator } from './core/auth/initialization.ts';
 import { AuthService } from './core/auth/service.ts';
 import { InstanceRepo } from './core/instance/repo.ts';
@@ -467,6 +468,8 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
   );
   // 主密钥同时用于两步验证的 TOTP 密钥加密，与实例凭据同一套
   const auth = new AuthService(db, key);
+  // Agent 令牌摘要的密钥与实例凭据密钥同源，按用途再派生一层，互不通用
+  const agentTokens = new AgentTokenStore(db, agentTokenKey(key));
   const repo = new InstanceRepo(db, key);
   const platformOperation = assemblePlatformOperationBarrier(overrides);
   const operationGate = new InstanceOperationGate(new InstanceRepositoryOperationPolicy(repo));
@@ -920,7 +923,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
         config, db, auth, repo, service, operationGate, migrationService, proxySessions,
         upstreamFor: instanceUpstreamFor,
         spool, metrics, drainer, outages,
-        dataPolicy, alerts,
+        dataPolicy, alerts, agentTokens,
         cloud, cloudConfig, commandBridge, presence, presenceObservers, protocolDiagnostics,
         cloudSink: (payload) => cloud.publish(payload),
         webRoot: process.env['WEB_ROOT']?.trim() || undefined,

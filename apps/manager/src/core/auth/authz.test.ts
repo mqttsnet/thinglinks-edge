@@ -75,7 +75,7 @@ test('每个动作至少归属一个角色 —— 否则谁都做不了', () => 
     'instance:create': true, 'instance:delete': true, 'instance:credentials': true, 'field:view': true, 'replay:run': true,
     'backup:run': true, 'cloud:view': true, 'cloud:manage': true, 'diag:run': true,
     'template:view': true, 'template:manage': true, 'node:view': true, 'node:manage': true,
-    'user:manage': true,
+    'agent:manage': true, 'user:manage': true,
   };
   for (const a of Object.keys(ALL) as Action[]) {
     assert.ok(ROLES.some((r) => can(r, a)), `动作 ${a} 没有任何角色能做`);

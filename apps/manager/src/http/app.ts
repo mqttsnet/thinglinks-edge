@@ -1,4 +1,5 @@
 import { registerProtocolDiagnostics } from './instance/protocol-diagnostics.ts';
+import { registerAgentTokens } from './agents/tokens.ts';
 import { registerEdgeProtocolDiagnostics } from './edge/protocol-diagnostics.ts';
 /**
  * Manager HTTP 服务装配。
@@ -118,6 +119,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (deps.dataPolicy) registerDataPolicyRoutes(api, ctx, deps.dataPolicy);
     if (deps.alerts) registerSystemAlerts(api, ctx, deps.alerts);
     registerDashboard(api, ctx, { alerts: deps.alerts });
+    if (deps.agentTokens) {
+      registerAgentTokens(api, ctx, deps.agentTokens);
+    }
     registerInstances(api, ctx);
     registerMetrics(api, ctx);
     registerSso(api, ctx);

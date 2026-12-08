@@ -17,6 +17,7 @@ import { DATA_POLICY_SCHEMA } from './system/data-policy/schema.ts';
 import { ALERTS_SCHEMA } from './system/alerts/schema.ts';
 import { AUDIT_SCHEMA } from './audit/schema.ts';
 import { PLATFORM_TENANT_SCHEMA } from './cloud/platform-tenant-schema.ts';
+import { AGENT_SCHEMA } from './agent/schema.ts';
 import { writeAudit, type AuditEntry } from './audit/write.ts';
 import { VERSION } from './version.ts';
 
@@ -482,6 +483,8 @@ const MIGRATIONS: string[] = [
   AUDIT_SCHEMA,
   // v26 — one persistent platform tenant, independent of connection credentials.
   PLATFORM_TENANT_SCHEMA,
+  // v27 — Agent 令牌（MCP 等机器客户端的只读凭据）
+  AGENT_SCHEMA,
 ];
 /** 本程序认识的最高数据库结构版本 */
 export const SCHEMA_VERSION = MIGRATIONS.length;
