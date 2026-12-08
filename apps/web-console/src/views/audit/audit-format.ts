@@ -3,10 +3,10 @@ import { formatTime, t, type Key } from '../../i18n/index.ts';
 const MODULES: Record<string, Key> = {
   instances: 'audit.modules.instances', editor: 'audit.modules.editor', flows: 'audit.modules.flows', nodes: 'audit.modules.nodes',
   cloud: 'audit.modules.cloud', commands: 'audit.modules.commands', security: 'audit.modules.security', users: 'audit.modules.users',
-  settings: 'audit.modules.settings', backup: 'audit.modules.backup', diagnostics: 'audit.modules.diagnostics', other: 'audit.modules.other',
+  settings: 'audit.modules.settings', backup: 'audit.modules.backup', diagnostics: 'audit.modules.diagnostics', agents: 'audit.modules.agents', other: 'audit.modules.other',
 };
 const STATES: Record<string, Key> = { running: 'audit.states.running', accepted: 'audit.states.accepted', ok: 'audit.states.ok', fail: 'audit.states.fail', unknown: 'audit.states.unknown' };
-const SOURCES: Record<string, Key> = { console: 'audit.sources.console', editor: 'audit.sources.editor', cloud: 'audit.sources.cloud', system: 'audit.sources.system', legacy: 'audit.sources.legacy' };
+const SOURCES: Record<string, Key> = { console: 'audit.sources.console', editor: 'audit.sources.editor', cloud: 'audit.sources.cloud', system: 'audit.sources.system', legacy: 'audit.sources.legacy', agent: 'audit.sources.agent' };
 const options = (table: Record<string, Key>) => Object.entries(table).map(([value, key]) => ({ value, label: t(key) }));
 /** 下拉选项：在模板或 computed 里调用，标签随语言切换 */
 export const moduleOptions = () => options(MODULES);
@@ -29,6 +29,9 @@ const actions: Record<string, Key> = {
   'editor.post.flows': 'audit.actions.editorDeployFlows', 'editor.post.inject': 'audit.actions.editorInject', 'editor.post.nodes': 'audit.actions.editorInstallNodes',
   'editor.delete.nodes': 'audit.actions.editorRemoveNodes', 'editor.post.flow': 'audit.actions.editorAddFlow', 'editor.put.flow': 'audit.actions.editorUpdateFlow',
   'command-received': 'audit.actions.commandReceived', 'command-result': 'audit.actions.commandResult',
+  'agent-token-create': 'audit.actions.agentTokenCreate', 'agent-token-revoke': 'audit.actions.agentTokenRevoke',
+  'mcp.initialize': 'audit.actions.mcpInitialize', 'mcp.discover': 'audit.actions.mcpDiscover', 'mcp.tools/call': 'audit.actions.mcpToolCall',
+  'mcp.resources/read': 'audit.actions.mcpResourceRead', 'mcp.auth-rejected': 'audit.actions.mcpAuthRejected',
 };
 const routeActions: Array<[RegExp, Key]> = [
   [/^POST \/api\/users$/, 'audit.actions.createUser'], [/\/users\/:username\/role$/, 'audit.actions.setRole'],

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { changesFrom, actionLabel, resultLabel } from './audit-format.ts';
+import { changesFrom, actionLabel, resultLabel, sourceLabel, moduleLabel, sourceOptions, moduleOptions } from './audit-format.ts';
 import { setLocale } from '../../i18n/index.ts';
 test('structured changes display only modified fields and safely handle missing/legacy details',()=>{
  assert.deepEqual(changesFrom('{"before":{"count":1,"enabled":true},"after":{"count":2,"enabled":true}}'),[{field:'count',before:'1',after:'2'}]);
@@ -16,5 +16,14 @@ test('labels follow the interface language and unknown codes stay as-is',()=>{
   assert.equal(actionLabel('POST /api/instances/:id/start'),'Start instance');
   assert.equal(actionLabel('toString'),'toString');
   assert.deepEqual(changesFrom('{"before":{"enabled":false},"after":{"enabled":true}}'),[{field:'Enabled',before:'Off',after:'On'}]);
+ } finally { setLocale('zh-CN'); }
+});
+test('agent calls have their own source, module and action labels in both languages',()=>{
+ assert.equal(sourceLabel('agent'),'AI Agent（MCP）');assert.equal(moduleLabel('agents'),'Agent 接入');
+ assert.equal(actionLabel('mcp.tools/call'),'Agent 调用只读工具');assert.equal(actionLabel('agent-token-revoke'),'吊销 Agent 令牌');
+ assert.ok(sourceOptions().some(o=>o.value==='agent'));assert.ok(moduleOptions().some(o=>o.value==='agents'));
+ try {
+  setLocale('en-US');
+  assert.equal(sourceLabel('agent'),'AI agent (MCP)');assert.equal(actionLabel('mcp.auth-rejected'),'Agent token rejected');
  } finally { setLocale('zh-CN'); }
 });

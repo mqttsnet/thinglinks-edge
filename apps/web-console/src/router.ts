@@ -22,6 +22,10 @@ const routes: RouteRecordRaw[] = [
       },
       { path: 'cloud', name: 'cloud', component: () => import('./views/cloud/CloudView.vue') },
       {
+        path: 'agents', name: 'agents', component: () => import('./views/agents/AgentsView.vue'),
+        meta: { need: 'agent:manage' },
+      },
+      {
         path: 'users', name: 'users', component: () => import('./views/auth/UsersView.vue'),
         meta: { need: 'user:manage' },
       },

@@ -16,6 +16,7 @@ const audit: SameShape<typeof zh> = {
     settings: 'System settings',
     backup: 'Backup and restore',
     diagnostics: 'Diagnostics',
+    agents: 'Agent access',
     other: 'Other',
   },
   states: {
@@ -31,6 +32,7 @@ const audit: SameShape<typeof zh> = {
     cloud: 'Cloud',
     system: 'System task',
     legacy: 'Legacy record',
+    agent: 'AI agent (MCP)',
   },
   actions: {
     flowPreview: 'Preflight flow (not deployed)',
@@ -69,6 +71,13 @@ const audit: SameShape<typeof zh> = {
     deployFlows: 'Deploy flows',
     alertPolicySave: 'Change alert policy',
     downloadBackup: 'Download backup',
+    agentTokenCreate: 'Issue agent token',
+    agentTokenRevoke: 'Revoke agent token',
+    mcpInitialize: 'Agent connected',
+    mcpDiscover: 'Agent discovered the server',
+    mcpToolCall: 'Agent called a read-only tool',
+    mcpResourceRead: 'Agent read a resource',
+    mcpAuthRejected: 'Agent token rejected',
   },
   fields: {
     sessionIdleMin: 'Session idle limit',
@@ -125,6 +134,7 @@ const audit: SameShape<typeof zh> = {
     source: 'Source',
     actionPlaceholder: 'Action code (exact)',
     action: 'Action code',
+    agentOnly: 'Agent only',
   },
   columns: {
     time: 'Time',

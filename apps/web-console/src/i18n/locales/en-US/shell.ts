@@ -80,6 +80,7 @@ const shell: SameShape<typeof zh> = {
     templates: 'Flow templates',
     field: 'Field devices',
     cloud: 'Cloud platform',
+    agents: 'Agent access',
     users: 'Users & access',
     audit: 'Audit log',
     nodes: 'Node management',

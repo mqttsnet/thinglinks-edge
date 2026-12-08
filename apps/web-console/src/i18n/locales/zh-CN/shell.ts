@@ -78,6 +78,7 @@ const shell = {
     templates: '流程模板',
     field: '现场设备',
     cloud: '云平台',
+    agents: 'Agent 接入',
     users: '用户与权限',
     audit: '审计日志',
     nodes: '节点管理',

@@ -35,6 +35,10 @@ export const NAV_GROUPS: NavGroup[] = [
     label: 'nav.groups.connect',
     items: [
       { name: 'cloud', title: 'nav.cloud', icon: 'M6 15.5a3.5 3.5 0 0 1 .3-6.99A5 5 0 0 1 15.6 8.2 3.4 3.4 0 0 1 15 15.5Z' },
+      // 放「对接」而不是「系统」：AI 助手和云平台一样是下游的消费方，这一页配的是它怎么连进来。
+      // 只有管理员（agent:manage）看得到：签发令牌等于把现场数据交给一台外部程序
+      { name: 'agents', title: 'nav.agents', need: 'agent:manage',
+        icon: 'M5 6.5h8a2 2 0 0 1 2 2V13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8.5a2 2 0 0 1 2-2ZM9 6.5V4M9 4h.01M7 10h.01M11 10h.01M7.5 12.5h3M1.5 10v2M16.5 10v2' },
     ],
   },
   {

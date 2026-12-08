@@ -15,8 +15,9 @@ import nodes from './nodes.ts';
 import diag from './diag.ts';
 import backup from './backup.ts';
 import about from './about.ts';
+import agents from './agents.ts';
 
 /** Same shape as the Chinese source: a missing or extra key fails the type check. */
-const enUS: SameShape<Messages> = { ...shell, dashboard, health, instances, templates, protocols, field, cloud, users, settings, audit, nodes, diag, backup, about };
+const enUS: SameShape<Messages> = { ...shell, dashboard, health, instances, templates, protocols, field, cloud, users, settings, audit, nodes, diag, backup, about, agents };
 
 export default enUS;

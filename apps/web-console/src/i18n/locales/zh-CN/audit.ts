@@ -14,6 +14,7 @@ const audit = {
     settings: '系统设置',
     backup: '备份恢复',
     diagnostics: '诊断',
+    agents: 'Agent 接入',
     other: '其他',
   },
   states: {
@@ -29,6 +30,7 @@ const audit = {
     cloud: 'Cloud',
     system: '系统任务',
     legacy: '历史记录',
+    agent: 'AI Agent（MCP）',
   },
   actions: {
     flowPreview: '预检流程（未部署）',
@@ -67,6 +69,13 @@ const audit = {
     deployFlows: '部署流程',
     alertPolicySave: '修改告警策略',
     downloadBackup: '下载备份',
+    agentTokenCreate: '签发 Agent 令牌',
+    agentTokenRevoke: '吊销 Agent 令牌',
+    mcpInitialize: 'Agent 连接',
+    mcpDiscover: 'Agent 查询服务能力',
+    mcpToolCall: 'Agent 调用只读工具',
+    mcpResourceRead: 'Agent 读取资源',
+    mcpAuthRejected: 'Agent 令牌被拒',
   },
   fields: {
     sessionIdleMin: '会话空闲上限',
@@ -123,6 +132,7 @@ const audit = {
     source: '来源',
     actionPlaceholder: '操作编码（完整）',
     action: '操作编码',
+    agentOnly: '只看 Agent',
   },
   columns: {
     time: '时间',

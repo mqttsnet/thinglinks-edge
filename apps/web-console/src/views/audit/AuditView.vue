@@ -40,6 +40,9 @@ async function load(filter = activeFilter.value, next = cursor.value, history = 
 const advancedCount = computed(() => [filters.instanceId, filters.source, filters.action].filter(Boolean).length);
 const showMore = ref(false);
 function search() { void load(filterValue(), undefined, []); }
+/** 只看 Agent：AI 客户端经 MCP 的调用单独成一类来源，一键切换，不必展开更多筛选 */
+const agentOnly = computed(() => filters.source === 'agent');
+function toggleAgent() { filters.source = agentOnly.value ? null : 'agent'; search(); }
 function reset() { Object.assign(filters, { actor: '', instanceId: '', action: '', module: null, state: null, source: null }); range.value = null; void load({}, undefined, []); }
 function nextPage() { if (result.value?.nextCursor) void load(activeFilter.value, result.value.nextCursor, [...previous.value, cursor.value]); }
 function previousPage() { const history = [...previous.value]; const next = history.pop(); void load(activeFilter.value, next, history); }
@@ -56,7 +59,8 @@ async function download() {
 }
 onMounted(() => {
   if (typeof route.query.record === 'string' && /^operation-[a-f0-9-]{36}$|^event-[1-9][0-9]{0,18}$/.test(route.query.record)) selected.value = route.query.record;
-  void load();
+  if (typeof route.query.source === 'string' && sources.value.some(o => o.value === route.query.source)) filters.source = route.query.source;
+  void load(filterValue());
 });
 onBeforeUnmount(() => { disposed = true; task.dispose(); });
 </script>
@@ -72,6 +76,7 @@ onBeforeUnmount(() => { disposed = true; task.dispose(); });
       <NSelect v-model:value="filters.module" :options="modules" :placeholder="t('audit.filter.allModules')" clearable :disabled="loading" :aria-label="t('audit.filter.module')" />
       <NSelect v-model:value="filters.state" :options="states" :placeholder="t('audit.filter.allResults')" clearable :disabled="loading" :aria-label="t('audit.filter.result')" />
       <div class="f-actions">
+        <NButton secondary :type="agentOnly ? 'primary' : 'default'" :disabled="loading" :aria-pressed="agentOnly" @click="toggleAgent">{{ t('audit.filter.agentOnly') }}</NButton>
         <NButton quaternary :disabled="loading" @click="showMore = !showMore">{{ showMore ? t('audit.filter.collapse') : t('audit.filter.more') }}<span v-if="advancedCount && !showMore" class="f-count">{{ advancedCount }}</span></NButton>
         <NButton :disabled="loading" @click="reset">{{ t('common.reset') }}</NButton>
         <NButton type="primary" attr-type="submit" :loading="loading">{{ t('audit.filter.query') }}</NButton>
