@@ -1,0 +1,360 @@
+/**
+ * Edge MCP 只读工具与资源。
+ *
+ * 这里只做三件事：声明工具、校验参数、按令牌的生效范围裁剪结果。
+ * 数据全部来自已有的核心读接口（台账、历史、实例服务、运维告警），不另写 SQL 查业务表，
+ * 免得 MCP 与控制台对同一份数据给出两种口径。
+ *
+ * 刻意不返回的内容：设备地址（可能含 IP 和寄存器信息）、实例凭据、日志原文、应用探针的错误原文。
+ */
+import type { Db } from '../db.ts';
+import { FieldRegistry, type FieldTagRecord } from '../edge/registry.ts';
+import type { ValueHistory } from '../edge/history.ts';
+import type { PresenceObservers } from '../edge/presence-observers/store.ts';
+import type { MetricSample } from '../health/metrics-history.ts';
+import type { InstanceHealth } from '../health/probes.ts';
+import type { InstanceView } from '../instance/service.ts';
+import type { AlertsService } from '../system/alerts/service.ts';
+import type { AgentAccess, AgentScope } from './tokens.ts';
+
+export interface McpToolDeps {
+  db: Db;
+  history?: ValueHistory | undefined;
+  observers?: PresenceObservers | undefined;
+  listInstances: () => Promise<InstanceView[]>;
+  health: (id: string) => Promise<InstanceHealth>;
+  latestMetrics?: (() => MetricSample | undefined) | undefined;
+  alerts?: AlertsService | undefined;
+}
+
+/** 参数不对：告诉调用方怎么改，不算越权 */
+export class ToolInputError extends Error {}
+/** 越权：令牌范围之外的实例。要写审计 */
+export class ToolAccessError extends Error {
+  readonly instanceId: string;
+  constructor(instanceId: string) {
+    super(`实例 ${instanceId} 不在此令牌的授权范围内`);
+    this.instanceId = instanceId;
+  }
+}
+
+export interface ToolResult {
+  data: Record<string, unknown>;
+  /** 写进审计的输出摘要：只要数量与范围，不要数值本身 */
+  summary: Record<string, unknown>;
+  instanceId?: string;
+}
+
+interface JsonSchema { type: 'object'; properties: Record<string, unknown>; required?: string[]; additionalProperties: false }
+
+export interface ToolDefinition {
+  name: string;
+  title: string;
+  description: string;
+  scope: AgentScope | 'any';
+  inputSchema: JsonSchema;
+  run: (args: Record<string, unknown>, access: AgentAccess, deps: McpToolDeps) => Promise<ToolResult>;
+}
+
+const ID = { type: 'string', minLength: 1, maxLength: 128 };
+const LIMIT_MAX = 1000;
+const READ_POINTS_MAX = 100;
+const TOPOLOGY_POINTS_MAX = 5000;
+
+function str(args: Record<string, unknown>, key: string, required: true): string;
+function str(args: Record<string, unknown>, key: string, required?: false): string | undefined;
+function str(args: Record<string, unknown>, key: string, required = false): string | undefined {
+  const value = args[key];
+  if (value === undefined || value === null) {
+    if (required) throw new ToolInputError(`缺少参数 ${key}`);
+    return undefined;
+  }
+  if (typeof value !== 'string' || value.length > 128 || (required && value === '')) throw new ToolInputError(`参数 ${key} 须为不超过 128 个字符的字符串`);
+  return value;
+}
+
+function onlyKeys(args: Record<string, unknown>, keys: string[]): void {
+  const extra = Object.keys(args).filter((key) => !keys.includes(key));
+  if (extra.length) throw new ToolInputError(`不支持的参数：${extra.join(', ')}`);
+}
+
+function inScope(access: AgentAccess, instanceId: string): void {
+  if (!access.instances.has(instanceId)) throw new ToolAccessError(instanceId);
+}
+
+function isoOrUndefined(args: Record<string, unknown>, key: string): string | undefined {
+  const raw = str(args, key);
+  if (raw === undefined) return undefined;
+  const at = Date.parse(raw);
+  if (!Number.isFinite(at)) throw new ToolInputError(`参数 ${key} 须为 ISO 8601 时间，例如 2026-12-08T08:00:00Z`);
+  // 历史表按字符串比较时间，统一成带 Z 的 ISO 才不会漏数据
+  return new Date(at).toISOString();
+}
+
+function instanceNames(db: Db): Map<string, string> {
+  return new Map((db.prepare('SELECT id, name FROM instance').all() as Array<{ id: string; name: string }>).map((r) => [r.id, r.name]));
+}
+
+function devicesOf(deps: McpToolDeps, instanceId: string) {
+  return new FieldRegistry(deps.db).devices(instanceId).map((d) => {
+    let online = d.online;
+    let presence: 'online' | 'offline' | 'unknown' = d.online ? 'online' : 'offline';
+    if (deps.observers?.hasObservers(d.instanceId, d.nodeId)) {
+      const state = deps.observers.aggregate(d.instanceId, d.nodeId);
+      online = state === true;
+      presence = state === undefined ? 'unknown' : state ? 'online' : 'offline';
+    }
+    return {
+      instanceId: d.instanceId, nodeId: d.nodeId, name: d.name, protocol: d.protocol, model: d.model,
+      manufacturer: d.manufacturer, online, presence, lastSeen: d.lastSeen,
+    };
+  });
+}
+
+function point(t: FieldTagRecord) {
+  return {
+    instanceId: t.instanceId, nodeId: t.nodeId, serviceCode: t.serviceCode, tagId: t.tagId, name: t.name,
+    unit: t.unit, dataType: t.dataType, value: t.lastValue, quality: t.quality || 'unknown', updatedAt: t.lastAt,
+  };
+}
+
+/** 没给 serviceCode 时：唯一匹配就用它，多个服务都有同名点位就要求调用方说清楚 */
+function resolveService(deps: McpToolDeps, instanceId: string, nodeId: string, tagId: string, serviceCode: string | undefined): string {
+  if (serviceCode !== undefined) return serviceCode;
+  const services = [...new Set(new FieldRegistry(deps.db).tags(instanceId, nodeId).filter((t) => t.tagId === tagId).map((t) => t.serviceCode))];
+  if (services.length > 1) throw new ToolInputError(`点位 ${tagId} 同时属于服务 ${services.join('、')}，请指定 serviceCode`);
+  return services[0] ?? '';
+}
+
+export const TOOLS: ToolDefinition[] = [
+  {
+    name: 'list_instances',
+    title: '列出实例',
+    description: '列出此令牌可访问的 Node-RED 采集实例，包含运行状态；令牌有 health:read 时附带最近一次健康判定（healthy / degraded / down / unknown）。',
+    scope: 'any',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    async run(args, access, deps) {
+      onlyKeys(args, []);
+      const names = instanceNames(deps.db);
+      let views: InstanceView[] | undefined;
+      try { views = await deps.listInstances(); } catch { views = undefined; }
+      const latest = access.scopes.has('health:read') ? deps.latestMetrics?.() : undefined;
+      const items = [...access.instances].filter((id) => names.has(id)).sort().map((id) => {
+        const view = views?.find((v) => v.id === id);
+        return {
+          id, name: names.get(id)!, state: view?.state ?? 'unknown', running: view?.running ?? null,
+          ...(access.scopes.has('health:read') ? { verdict: latest?.instances[id]?.verdict ?? 'unknown' } : {}),
+        };
+      });
+      return { data: { instances: items, statusAvailable: views !== undefined }, summary: { instances: items.length } };
+    },
+  },
+  {
+    name: 'get_instance_health',
+    title: '实例健康',
+    description: '实时探测一台实例的三层健康：容器（运行、重启次数、CPU、内存）、应用（HTTP 可达与延迟）、流程（是否启动、近期错误数），并给出综合判定。',
+    scope: 'health:read',
+    inputSchema: { type: 'object', properties: { instanceId: ID }, required: ['instanceId'], additionalProperties: false },
+    async run(args, access, deps) {
+      onlyKeys(args, ['instanceId']);
+      const instanceId = str(args, 'instanceId', true);
+      inScope(access, instanceId);
+      const h = await deps.health(instanceId);
+      const data = {
+        instanceId, verdict: h.verdict,
+        container: h.container,
+        app: { ok: h.app.ok, status: h.app.status, latencyMs: h.app.latencyMs },
+        flow: { started: h.flow.started, recentErrors: h.flow.recentErrors },
+      };
+      return { data, summary: { verdict: h.verdict }, instanceId };
+    },
+  },
+  {
+    name: 'list_devices',
+    title: '列出现场设备',
+    description: '列出现场设备台账：名称、协议、型号、在线状态（online / offline / unknown）和最后上报时间。不含设备地址。可按实例筛选。',
+    scope: 'field:read',
+    inputSchema: { type: 'object', properties: { instanceId: ID }, additionalProperties: false },
+    async run(args, access, deps) {
+      onlyKeys(args, ['instanceId']);
+      const instanceId = str(args, 'instanceId');
+      if (instanceId !== undefined) inScope(access, instanceId);
+      const ids = instanceId !== undefined ? [instanceId] : [...access.instances].sort();
+      const devices = ids.flatMap((id) => devicesOf(deps, id));
+      return { data: { devices }, summary: { devices: devices.length }, ...(instanceId ? { instanceId } : {}) };
+    },
+  },
+  {
+    name: 'list_points',
+    title: '列出设备点位',
+    description: '列出一台设备的点位及当前值：服务编码、点位编码、名称、单位、数据类型、当前值、质量码（good / bad / unknown 等）和更新时间。',
+    scope: 'field:read',
+    inputSchema: {
+      type: 'object',
+      properties: { instanceId: ID, nodeId: ID, serviceCode: { type: 'string', maxLength: 128 } },
+      required: ['instanceId', 'nodeId'], additionalProperties: false,
+    },
+    async run(args, access, deps) {
+      onlyKeys(args, ['instanceId', 'nodeId', 'serviceCode']);
+      const instanceId = str(args, 'instanceId', true);
+      const nodeId = str(args, 'nodeId', true);
+      const serviceCode = str(args, 'serviceCode');
+      inScope(access, instanceId);
+      let tags: FieldTagRecord[];
+      try { tags = new FieldRegistry(deps.db).tags(instanceId, nodeId, serviceCode); }
+      catch (error) { throw new ToolInputError((error as Error).message); }
+      const points = tags.map(point);
+      return { data: { points }, summary: { points: points.length }, instanceId };
+    },
+  },
+  {
+    name: 'read_points',
+    title: '读取点位当前值',
+    description: `按点位批量读取当前值（每次最多 ${READ_POINTS_MAX} 个）。每项给 instanceId、nodeId、tagId，点位编码在多个服务下重名时还要给 serviceCode。读的是边缘最近一次收到的值，不会向设备发请求。`,
+    scope: 'field:read',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        points: {
+          type: 'array', minItems: 1, maxItems: READ_POINTS_MAX,
+          items: {
+            type: 'object',
+            properties: { instanceId: ID, nodeId: ID, tagId: ID, serviceCode: { type: 'string', maxLength: 128 } },
+            required: ['instanceId', 'nodeId', 'tagId'], additionalProperties: false,
+          },
+        },
+      },
+      required: ['points'], additionalProperties: false,
+    },
+    async run(args, access, deps) {
+      onlyKeys(args, ['points']);
+      const list = args['points'];
+      if (!Array.isArray(list) || list.length === 0 || list.length > READ_POINTS_MAX) throw new ToolInputError(`points 须为 1–${READ_POINTS_MAX} 项的数组`);
+      const wanted = list.map((item) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) throw new ToolInputError('points 的每一项须为对象');
+        const entry = item as Record<string, unknown>;
+        onlyKeys(entry, ['instanceId', 'nodeId', 'tagId', 'serviceCode']);
+        return { instanceId: str(entry, 'instanceId', true), nodeId: str(entry, 'nodeId', true), tagId: str(entry, 'tagId', true), serviceCode: str(entry, 'serviceCode') };
+      });
+      for (const w of wanted) inScope(access, w.instanceId);
+      const registry = new FieldRegistry(deps.db);
+      const cache = new Map<string, FieldTagRecord[]>();
+      const values = wanted.map((w) => {
+        const key = `${w.instanceId}\0${w.nodeId}`;
+        if (!cache.has(key)) cache.set(key, registry.tags(w.instanceId, w.nodeId));
+        const matches = cache.get(key)!.filter((t) => t.tagId === w.tagId && (w.serviceCode === undefined || t.serviceCode === w.serviceCode));
+        if (matches.length === 1) return { found: true, ...point(matches[0]!) };
+        if (matches.length > 1) return { found: false, ...w, error: `点位在多个服务下重名（${matches.map((m) => m.serviceCode).join('、')}），请指定 serviceCode` };
+        return { found: false, ...w, error: '没有找到该点位' };
+      });
+      const instances = [...new Set(wanted.map((w) => w.instanceId))];
+      return {
+        data: { points: values },
+        summary: { requested: wanted.length, found: values.filter((v) => v.found).length },
+        ...(instances.length === 1 ? { instanceId: instances[0]! } : {}),
+      };
+    },
+  },
+  {
+    name: 'query_history',
+    title: '查询点位历史',
+    description: `查询一个点位在时间范围内的历史样本（时间升序）。边缘只在值或质量变化、或间隔足够久时才存一条，所以样本是稀疏的；没有降采样。范围内样本超过 limit（默认 200，最多 ${LIMIT_MAX}）时只返回最新的 limit 条，并标记 truncated。`,
+    scope: 'field:read',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        instanceId: ID, nodeId: ID, tagId: ID,
+        serviceCode: { type: 'string', maxLength: 128 },
+        since: { type: 'string', description: 'ISO 8601 开始时间（含）' },
+        until: { type: 'string', description: 'ISO 8601 结束时间（含）' },
+        limit: { type: 'integer', minimum: 1, maximum: LIMIT_MAX },
+      },
+      required: ['instanceId', 'nodeId', 'tagId'], additionalProperties: false,
+    },
+    async run(args, access, deps) {
+      onlyKeys(args, ['instanceId', 'nodeId', 'tagId', 'serviceCode', 'since', 'until', 'limit']);
+      const instanceId = str(args, 'instanceId', true);
+      const nodeId = str(args, 'nodeId', true);
+      const tagId = str(args, 'tagId', true);
+      inScope(access, instanceId);
+      const since = isoOrUndefined(args, 'since');
+      const until = isoOrUndefined(args, 'until');
+      if (since && until && since > until) throw new ToolInputError('since 不能晚于 until');
+      const limit = args['limit'] === undefined ? 200 : args['limit'];
+      if (!Number.isInteger(limit) || (limit as number) < 1 || (limit as number) > LIMIT_MAX) throw new ToolInputError(`limit 须为 1–${LIMIT_MAX} 的整数`);
+      if (!deps.history || !deps.history.enabled) {
+        return { data: { enabled: false, points: [], reason: '这台网关没有开启点位历史' }, summary: { enabled: false }, instanceId };
+      }
+      const serviceCode = resolveService(deps, instanceId, nodeId, tagId, str(args, 'serviceCode'));
+      const result = deps.history.series({ instanceId, nodeId, tagId, serviceCode, ...(since ? { since } : {}), ...(until ? { until } : {}), limit: limit as number });
+      const data = { enabled: true, serviceCode, points: result.points, truncated: result.points.length === limit, oldestStored: result.oldest };
+      return { data, summary: { points: result.points.length, truncated: data.truncated }, instanceId };
+    },
+  },
+  {
+    name: 'list_alerts',
+    title: '运维告警',
+    description: '列出最近的运维告警事件（云端断连、缓存将满、写盘异常、磁盘不足、实例反复重启、证书将到期），以及这批事件里仍未恢复的告警。实例相关的告警只含此令牌可访问的实例。',
+    scope: 'alerts:read',
+    inputSchema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 100 } }, additionalProperties: false },
+    async run(args, access, deps) {
+      onlyKeys(args, ['limit']);
+      const limit = args['limit'] === undefined ? 50 : args['limit'];
+      if (!Number.isInteger(limit) || (limit as number) < 1 || (limit as number) > 100) throw new ToolInputError('limit 须为 1–100 的整数');
+      if (!deps.alerts) return { data: { enabled: false, events: [], active: [] }, summary: { enabled: false } };
+      const page = deps.alerts.events(limit as number);
+      const events = page.items
+        .filter((e) => e.kind !== 'instance-restarts' || access.instances.has(e.source))
+        .map((e) => ({ id: e.id, incidentId: e.incidentId, kind: e.kind, source: e.source, phase: e.phase, message: e.message, occurredAt: e.occurredAt }));
+      // 事件按时间倒序：同一告警第一次出现的那条就是它的最新状态
+      const latest = new Map<string, typeof events[number]>();
+      for (const e of events) if (!latest.has(e.incidentId)) latest.set(e.incidentId, e);
+      const active = [...latest.values()].filter((e) => e.phase === 'triggered');
+      return { data: { events, active, window: events.length }, summary: { events: events.length, active: active.length } };
+    },
+  },
+];
+
+export const TOPOLOGY_URI = 'thinglinks://site/topology';
+
+export const RESOURCES = [
+  {
+    uri: TOPOLOGY_URI,
+    name: 'site-topology',
+    title: '站点拓扑',
+    description: '此令牌可访问的实例 → 现场设备 → 服务 → 点位（名称、单位、数据类型），用来理解现场有哪些数据。不含当前值。',
+    mimeType: 'application/json',
+    scope: 'field:read' as AgentScope,
+  },
+];
+
+export function readTopology(access: AgentAccess, deps: McpToolDeps): { data: Record<string, unknown>; summary: Record<string, unknown> } {
+  const names = instanceNames(deps.db);
+  const registry = new FieldRegistry(deps.db);
+  let budget = TOPOLOGY_POINTS_MAX;
+  let truncated = false;
+  const instances = [...access.instances].filter((id) => names.has(id)).sort().map((id) => {
+    const tags = registry.tags(id);
+    const devices = new Map<string, { nodeId: string; name: string; protocol: string; services: Map<string, Array<Record<string, string>>> }>();
+    for (const d of registry.devices(id)) devices.set(d.nodeId, { nodeId: d.nodeId, name: d.name, protocol: d.protocol, services: new Map() });
+    for (const t of tags) {
+      if (budget === 0) { truncated = true; break; }
+      budget--;
+      // 有点位没有设备行（例如网关自身的 _gateway）也要显示出来
+      const device = devices.get(t.nodeId) ?? { nodeId: t.nodeId, name: '', protocol: '', services: new Map() };
+      devices.set(t.nodeId, device);
+      const list = device.services.get(t.serviceCode) ?? [];
+      list.push({ tagId: t.tagId, name: t.name, unit: t.unit, dataType: t.dataType });
+      device.services.set(t.serviceCode, list);
+    }
+    return {
+      id, name: names.get(id)!,
+      devices: [...devices.values()].map((d) => ({
+        nodeId: d.nodeId, name: d.name, protocol: d.protocol,
+        services: [...d.services.entries()].map(([serviceCode, points]) => ({ serviceCode, points })),
+      })),
+    };
+  });
+  const points = TOPOLOGY_POINTS_MAX - budget;
+  return { data: { instances, truncated, pointLimit: TOPOLOGY_POINTS_MAX }, summary: { instances: instances.length, points, truncated } };
+}

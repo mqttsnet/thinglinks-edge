@@ -1,5 +1,6 @@
 import { registerProtocolDiagnostics } from './instance/protocol-diagnostics.ts';
 import { registerAgentTokens } from './agents/tokens.ts';
+import { registerMcp } from './agents/mcp.ts';
 import { registerEdgeProtocolDiagnostics } from './edge/protocol-diagnostics.ts';
 /**
  * Manager HTTP 服务装配。
@@ -121,6 +122,16 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     registerDashboard(api, ctx, { alerts: deps.alerts });
     if (deps.agentTokens) {
       registerAgentTokens(api, ctx, deps.agentTokens);
+      registerMcp(api, ctx, {
+        tokens: deps.agentTokens,
+        tools: {
+          db: deps.db, history: ctx.valueHistory, observers: ctx.presenceObservers,
+          listInstances: () => ctx.service.list(AbortSignal.timeout(4000)),
+          health: (id) => ctx.service.health(id),
+          latestMetrics: ctx.metrics ? () => ctx.metrics!.latest() : undefined,
+          alerts: deps.alerts,
+        },
+      });
     }
     registerInstances(api, ctx);
     registerMetrics(api, ctx);
