@@ -351,6 +351,41 @@ test('S7 task uses a scoped single lease, validates raw identity and waits for d
     assert.throws(() => f.service.claim('a', task.id, { readerId }));
   } finally { await f.service.close(); f.db.close(); }
 });
+test('an S7 range rejection completes with per-point results and a summary; rejection is S7-only and exclusive', async () => {
+  const f = fixture([sampleModule('node-red-contrib-s7', '3.1.3', ['s7 endpoint', 's7 in', 's7 control'])]);
+  try {
+    const points = [{ source: 'DB1,REAL0', dataType: 'number' }, { source: 'DB1,REAL100', dataType: 'number' }];
+    const task = await f.service.startProtocol('a', 's7', { host: '192.0.2.1', points }, 'actor');
+    await until(() => f.service.get('a', task.id).state === 'connecting');
+    const readerId = f.store.get(task.id)!.readerId, lease = f.service.claim('a', task.id, { readerId });
+    const rejected = { area: 132, db: '1', address: 100, length: 4, reason: 'Invalid address' };
+    assert.throws(() => f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 1, rejected, points: [] }));
+    assert.throws(() => f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 1, rejected, errorCode: 'READ_FAILED' }));
+    assert.throws(() => f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 1, rejected: { ...rejected, reason: 'socket hang up' } }));
+    f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 1, rejected });
+    await until(() => f.service.get('a', task.id).cleanup === 'done');
+    const done = f.service.get('a', task.id);
+    assert.equal(done.state, 'succeeded');
+    const result = done.result as { points: { quality: string; error?: unknown }[]; summary: unknown };
+    assert.deepEqual(result.points.map(point => point.quality), ['unread', 'bad']);
+    assert.deepEqual(result.points[1]!.error, { code: 'address', detail: 'Invalid address' });
+    assert.deepEqual(result.summary, { good: 0, bad: 1, unread: 1 });
+  } finally { await f.service.close(); f.db.close(); }
+});
+test('rejections are refused for OPC UA', async () => {
+  const f = fixture([sampleModule('node-red-contrib-opcua', '0.2.355', ['OpcUa-Endpoint', 'OpcUa-Client'])]);
+  try {
+    const task = await f.service.startProtocol('a', 'opcua', { endpoint: 'opc.tcp://192.0.2.1:4840', points: [{ source: 'ns=1;i=12', dataType: 'Double' }] }, 'actor');
+    await until(() => f.service.get('a', task.id).state === 'connecting');
+    const readerId = f.store.get(task.id)!.readerId, lease = f.service.claim('a', task.id, { readerId });
+    assert.throws(() => f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 1, rejected: { area: 132, db: 1, address: 0, length: 4, reason: 'Invalid address' } }));
+    f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 1, points: [{ source: 'ns=1;i=12', dataType: 'Double', quality: 'bad', status: 'BadNodeIdUnknown' }] });
+    await until(() => f.service.get('a', task.id).cleanup === 'done');
+    const done = f.service.get('a', task.id);
+    assert.equal(done.state, 'succeeded');
+    assert.deepEqual((done.result as { summary: unknown }).summary, { good: 0, bad: 1, unread: 0 });
+  } finally { await f.service.close(); f.db.close(); }
+});
 test('OPC UA interruption preserves protocol and cleanup responsibility without replaying its read', async () => {
   const f = fixture([sampleModule('@tier0/opcua-client', '0.6.0', ['tier0-opcua-connection', 'tier0-opcua-read'])]);
   try {

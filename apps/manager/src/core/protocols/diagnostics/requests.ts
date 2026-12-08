@@ -5,6 +5,7 @@ import { buildModbusDiagnosticFlow } from './modbus-flow.ts';
 import { validateSampleConnection, validateSampleResult } from './sample-validation.ts';
 import { buildSampleDiagnosticFlow, sampleReadDurationMs } from './sample-flow.ts';
 import { buildPointsDiagnosticFlow, pointsReadDurationMs, pointsTaskDurationMs, validatePointsConnection, validatePointsResult } from './points-flow.ts';
+import { parseS7Rejection, pointSummary, s7RejectedPoints } from './point-status.ts';
 import { DiagnosticError, diagnosticFailure, type AnyDiagnosticResult, type DiagnosticConnection, type DiagnosticProtocol, type ModbusDiagnosticConnection, type ModbusPointsDiagnosticConnection, type OpcuaDiagnosticConnection, type S7DiagnosticConnection } from './types.ts';
 
 export function diagnosticReadDurationMs(protocol: DiagnosticProtocol, connection: DiagnosticConnection): number {
@@ -47,6 +48,15 @@ export function diagnosticResult(protocol: DiagnosticProtocol, connection: Diagn
     const registers = body.registers as number[];
     return { registers, hex: registers.map(v => v.toString(16).padStart(4, '0').toUpperCase()).join(' '), durationMs };
   }
-  if (protocol === 'modbus-points') return { ...validatePointsResult(connection as ModbusPointsDiagnosticConnection, body.blocks), durationMs };
-  return { points: validateSampleResult(protocol, connection as S7DiagnosticConnection | OpcuaDiagnosticConnection, body.points), durationMs };
+  if (protocol === 'modbus-points') {
+    const result = validatePointsResult(connection as ModbusPointsDiagnosticConnection, body.blocks, body.failures);
+    return { ...result, durationMs, summary: pointSummary(result.points) };
+  }
+  const sample = connection as S7DiagnosticConnection | OpcuaDiagnosticConnection;
+  let points;
+  if (body.rejected !== undefined) {
+    if (protocol !== 's7' || body.points !== undefined) throw new DiagnosticError('INVALID_CALLBACK', '试读回报格式无效。');
+    points = s7RejectedPoints(sample.points, parseS7Rejection(body.rejected));
+  } else points = validateSampleResult(protocol, sample, body.points);
+  return { points, durationMs, summary: pointSummary(points) };
 }

@@ -181,8 +181,9 @@ export class ProtocolDiagnosticService {
   complete(instanceId: string, id: string, input: unknown): AnyProtocolDiagnosticTask {
     const body = object(input);
     const row = this.record(instanceId, id);
-    const resultKey = row.protocol === 'modbus-tcp' ? 'registers' : row.protocol === 'modbus-points' ? 'blocks' : 'points';
-    if (Object.keys(body).some(k => !['readerId', 'leaseToken', 'durationMs', resultKey, 'errorCode'].includes(k)))
+    // S7 的 rejected、Modbus 点表的 failures：设备对部分点位给出了明确错误，其余点位照常回报
+    const resultKeys = row.protocol === 'modbus-tcp' ? ['registers'] : row.protocol === 'modbus-points' ? ['blocks', 'failures'] : row.protocol === 's7' ? ['points', 'rejected'] : ['points'];
+    if (Object.keys(body).some(k => !['readerId', 'leaseToken', 'durationMs', ...resultKeys, 'errorCode'].includes(k)))
       throw new DiagnosticError('INVALID_CALLBACK', '试读回报格式无效。');
     if (body.readerId !== row.readerId || typeof body.leaseToken !== 'string' || body.leaseToken.length > 128 || !row.leaseHash || !timingSafeEqual(Buffer.from(hash(body.leaseToken), 'hex'), Buffer.from(row.leaseHash, 'hex')))
       throw new DiagnosticError('LEASE_MISMATCH', '试读租约不匹配。', 403);
@@ -193,7 +194,7 @@ export class ProtocolDiagnosticService {
     if (typeof body.durationMs !== 'number' || !Number.isFinite(body.durationMs) || body.durationMs < 0 || body.durationMs > row.leaseDeadline - row.claimAt)
       throw new DiagnosticError('INVALID_CALLBACK', '试读耗时无效。');
     if (body.errorCode !== undefined) {
-      if (body[resultKey] !== undefined || !['CONNECT_FAILED', 'READ_TIMEOUT', 'READ_FAILED', 'INVALID_RESPONSE'].includes(String(body.errorCode)))
+      if (resultKeys.some(key => body[key] !== undefined) || !['CONNECT_FAILED', 'READ_TIMEOUT', 'READ_FAILED', 'INVALID_RESPONSE'].includes(String(body.errorCode)))
         throw new DiagnosticError('INVALID_CALLBACK', '试读错误类型无效。');
       this.store.update(id, { outcome: 'failed', outcomeError: diagnosticFailure(body.errorCode as DiagnosticFailureCode) });
     }

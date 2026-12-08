@@ -19,7 +19,10 @@ function harness(protocol: 's7' | 'opcua', input = protocol === 's7' ? s7 : opc)
 
 test('sample validation does not require cloud identity and rejects unknown credentials or security downgrade', () => {
   assert.equal(validation.validateSampleConnection('s7', s7).points.length, 1);
-  assert.throws(() => validation.validateSampleConnection('s7', { ...s7, points: Array(11).fill(s7.points[0]) }));
+  const many = (count: number) => Array.from({ length: count }, (_, index) => ({ source: `DB1,REAL${index * 4}`, dataType: 'number' }));
+  assert.equal(validation.validateSampleConnection('s7', { ...s7, points: many(50) }).points.length, 50);
+  assert.throws(() => validation.validateSampleConnection('s7', { ...s7, points: many(51) }), /1–50/);
+  assert.throws(() => validation.validateSampleConnection('s7', { ...s7, points: [s7.points[0], s7.points[0]] }), /重复/);
   assert.throws(() => validation.validateSampleConnection('opcua', { ...opc, password: 'must-not-persist' }));
   assert.throws(() => validation.validateSampleConnection('opcua', { ...opc, driver: 'compat', securityPolicy: 'Basic256Sha256', securityMode: 'SignAndEncrypt' }));
   assert.throws(() => validation.validateSampleConnection('opcua', { ...opc, securityPolicy: 'Basic256Sha256', securityMode: 'SignAndEncrypt' }));
@@ -99,4 +102,53 @@ test('manager validates all sample identities, qualities, ranges and scalar type
 test('sample S7 reads cap native text width and reject conversions that deployment cannot accept', () => {
   assert.throws(() => validation.validateSampleConnection('s7', { ...s7, points: [{ source: 'DB1,C0.65536', dataType: 'string' }] }));
   assert.throws(() => validation.validateSampleConnection('s7', { ...s7, points: [{ source: 'DB1,X0.0', dataType: 'number' }] }));
+});
+
+test('S7 range errors from the endpoint are reported as a rejection; other read errors end the read', () => {
+  const two = { ...s7, points: [{ source: 'DB1,REAL0', dataType: 'number' }, { source: 'DB1,REAL100', dataType: 'number' }] };
+  const start = () => {
+    const h = harness('s7', two);
+    const claim = h.run({ status: { source: { id: 'reader1' }, fill: 'green', shape: 'dot', text: 'online' } })![0]!;
+    h.run({ ...claim, statusCode: 200, payload: { leaseToken: 'a'.repeat(43), deadline: 10000 } });
+    return h;
+  };
+  let h = start();
+  const message = 'NodeS7Error: Error returned from request of Area [132] DB [1] Addr [100] Len [4]: "Invalid address"';
+  const report = h.run({ error: { message, source: { id: 'tld-task1-client' } } })![2]!;
+  assert.deepEqual(JSON.parse(JSON.stringify((report.payload as Record<string, unknown>).rejected)), { area: 132, db: '1', address: 100, length: 4, reason: 'Invalid address' });
+  const points = validation.validateSampleConnection('s7', two).points;
+  assert.equal((report.payload as Record<string, unknown>).points, undefined);
+  h = start();
+  const failed = h.run({ error: { message: 'Error: read ECONNRESET', source: { id: 'tld-task1-client' } } })![2]!;
+  assert.equal((failed.payload as Record<string, unknown>).errorCode, 'READ_FAILED');
+  assert.equal(points.length, 2);
+});
+
+test('compatibility OPC UA records Bad status and type mismatches on the point and keeps reading', () => {
+  const three = { ...opc, driver: 'compat', points: [{ source: 'ns=2;s=Missing', dataType: 'Double' }, { source: 'ns=2;s=Text', dataType: 'Int16' }, { source: 'ns=2;s=Pressure', dataType: 'Double' }] };
+  const h = harness('opcua', three);
+  const claim = h.run({ _tleDiagnosticTick: true })![0]!;
+  let read = h.run({ ...claim, statusCode: 200, payload: { leaseToken: 'c'.repeat(43), deadline: 40000 } })![1]!;
+  read = h.run({ ...read, topic: 'ns=2;s=Missing', payload: null, statusCode: { value: 0x80340000, name: 'BadNodeIdUnknown' } })![1]!;
+  assert.equal(read.topic, 'ns=2;s=Text;datatype=Int16');
+  read = h.run({ ...read, topic: 'ns=2;s=Text', payload: 'abc', statusCode: { value: 0 } })![1]!;
+  const report = h.run({ ...read, topic: 'ns=2;s=Pressure', payload: 2.5, statusCode: { value: 0 } })![2]!;
+  const rows = JSON.parse(JSON.stringify((report.payload as Record<string, unknown>).points));
+  assert.deepEqual(rows, [
+    { source: 'ns=2;s=Missing', dataType: 'Double', quality: 'bad', status: 'BadNodeIdUnknown' },
+    { source: 'ns=2;s=Text', dataType: 'Int16', quality: 'bad', status: 'BadTypeMismatch' },
+    { source: 'ns=2;s=Pressure', dataType: 'Double', raw: 2.5, quality: 'good' },
+  ]);
+  const connection = validation.validateSampleConnection('opcua', three);
+  const result = validation.validateSampleResult('opcua', connection, rows);
+  assert.deepEqual(result.map(point => point.error?.code ?? point.quality), ['address', 'type', 'good']);
+});
+
+test('only the compatibility OPC UA driver may report a bad point row', () => {
+  const bad = { source: 'ns=2;s=Temperature', dataType: 'Double', quality: 'bad', status: 'BadNodeIdUnknown' };
+  assert.throws(() => validation.validateSampleResult('opcua', validation.validateSampleConnection('opcua', opc), [bad]), 'tier0 keeps all-or-nothing results');
+  assert.throws(() => validation.validateSampleResult('s7', validation.validateSampleConnection('s7', s7), [{ ...bad, source: 'DB1,REAL0', dataType: 'number' }]));
+  const compat = validation.validateSampleConnection('opcua', { ...opc, driver: 'compat' });
+  assert.throws(() => validation.validateSampleResult('opcua', compat, [{ ...bad, status: 'Good' }]));
+  assert.throws(() => validation.validateSampleResult('opcua', compat, [{ ...bad, raw: 5 }]));
 });

@@ -39,3 +39,47 @@ test('trial defaults match the template and null scale cannot pass trial then fa
   assert.equal(defaults.interval, 5); assert.equal(defaults.clientTimeout, 2000); assert.equal(defaults.reconnectTimeout, 5000);
   assert.throws(() => validatePointsConnection({ ...connection, points: [{ source: '0', dataType: 'uint16be', scale: null }] }));
 });
+function pointsHarness() {
+  const c = validatePointsConnection(connection), built = buildPointsDiagnosticFlow({ taskId: 'a', readerId: 'b', expiresAt: 60000, connection: c });
+  const fn = built.flow.nodes.find(n => n.type === 'function')!;
+  const sandbox = vm.createContext({ Date: { now: () => 1000 }, env: { get: (key: string) => key === 'TLE_MANAGER_URL' ? 'http://manager' : 'fixture-ingest' }, msg: {} });
+  vm.runInContext(String(fn.initialize), sandbox);
+  const run = (msg: Record<string, unknown>) => { sandbox.msg = structuredClone(msg); return vm.runInContext(`(function(){${String(fn.func)}})()`, sandbox) as (Record<string, unknown> | null)[] | null; };
+  const claim = run({ status: { source: { id: 'b' }, text: 'active', fill: 'green', shape: 'dot' } })![0]!;
+  const first = run({ ...claim, statusCode: 200, payload: { leaseToken: 'a'.repeat(43), deadline: 15000 } })![1]!;
+  return { c, run, first };
+}
+const exception2 = 'Modbus exception 2: Illegal data address (register not supported by device)';
+test('a device exception marks its block bad, skips the rest of that group and continues with the next group', () => {
+  const { c, run, first } = pointsHarness();
+  // The driver reports the same exception through the catch node; only the failed reply is used.
+  assert.equal(run({ ...first, error: { message: `Error: ${exception2}`, source: { id: 'b' } } }), null);
+  const next = run({ ...first, payload: '', error: { message: exception2 } })![1]!;
+  assert.deepEqual(JSON.parse(JSON.stringify(next.payload)), { fc: 1, unitid: 2, address: 15, quantity: 1 }, 'address 200 in the failed group is skipped');
+  const report = run({ ...next, modbusRequest: next.payload, payload: [true, false, false, false, false, false, false, false] })![2]!;
+  const body = report.payload as Record<string, unknown>;
+  assert.deepEqual(JSON.parse(JSON.stringify(body.failures)), [{ groupIndex: 0, unitId: 1, functionCode: '3', address: 0, quantity: 1, exception: 2 }]);
+  const result = validatePointsResult(c, body.blocks, body.failures);
+  assert.deepEqual(result.points.map(p => p.quality), ['bad', 'unread', 'good']);
+  assert.deepEqual(result.points[0]!.error, { code: 'address', detail: 'Modbus exception 2' });
+  assert.equal(result.points[1]!.raw, undefined);
+  assert.deepEqual(result.failures, [{ unitId: 1, functionCode: '3', address: 0, quantity: 1, exception: 2 }]);
+});
+test('transport errors still end the whole trial read', () => {
+  const { run, first } = pointsHarness();
+  const report = run({ ...first, error: { message: 'connect ECONNRESET', source: { id: 'b' } } })![2]!;
+  assert.equal((report.payload as Record<string, unknown>).errorCode, 'READ_FAILED');
+  const timed = pointsHarness();
+  const timeout = timed.run({ ...timed.first, payload: '', error: { message: 'Timed out' } })![2]!;
+  assert.equal((timeout.payload as Record<string, unknown>).errorCode, 'READ_TIMEOUT');
+});
+test('reported block failures must name a planned block, in group order, at most one per group', () => {
+  const c = validatePointsConnection(connection);
+  const bits = [{ unitId: 2, functionCode: '1', address: 15, values: [true] }];
+  const failure = { groupIndex: 0, unitId: 1, functionCode: '3', address: 0, quantity: 1, exception: 2 };
+  assert.equal(validatePointsResult(c, bits, [failure]).points.length, 3);
+  for (const bad of [[{ ...failure, address: 1 }], [{ ...failure, groupIndex: 9 }], [{ ...failure, exception: 0 }], [failure, failure], [{ ...failure, note: 'x' }], []]) {
+    assert.throws(() => validatePointsResult(c, bits, bad), JSON.stringify(bad));
+  }
+  assert.throws(() => validatePointsResult(c, [], [failure]), 'the healthy group must still report its blocks');
+});

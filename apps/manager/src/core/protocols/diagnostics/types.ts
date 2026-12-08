@@ -34,13 +34,25 @@ export interface ModbusPointsDiagnosticConnection {
   host: string; port: number; unitId: number; interval: number; clientTimeout: number; reconnectTimeout: number;
   serviceCode?: string; groupKey?: string; points: Record<string, unknown>[];
 }
+/**
+ * 单点结论：address 地址无效或不存在；access 设备拒绝访问；type 设备上的数据类型与点表不符；device 其他设备侧错误。
+ * detail 只取自驱动的固定文案、OPC UA 状态名或 Modbus 异常码，不带原始报文。
+ */
+export type DiagnosticPointErrorCode = 'address' | 'access' | 'type' | 'device';
+export interface DiagnosticPointError { code: DiagnosticPointErrorCode; detail: string }
+/** good 有读数；bad 设备对该点给出了明确错误；unread 本轮因同批其他点被拒而没有读到，可以排除坏点后重读。 */
+export type DiagnosticPointQuality = 'good' | 'bad' | 'unread';
 export interface DiagnosticSampleValue {
-  source: string; dataType: string; raw: number | boolean | string; quality: 'good';
+  source: string; dataType: string; raw?: number | boolean | string; quality: DiagnosticPointQuality;
   value?: number | boolean | string; unitId?: number; functionCode?: string; pointIndex?: number;
+  error?: DiagnosticPointError;
 }
-export interface SampleDiagnosticResult { points: DiagnosticSampleValue[]; durationMs: number }
+export interface DiagnosticPointSummary { good: number; bad: number; unread: number }
+export interface SampleDiagnosticResult { points: DiagnosticSampleValue[]; durationMs: number; summary?: DiagnosticPointSummary }
 export interface ModbusPointsDiagnosticBlock { unitId: number; functionCode: string; address: number; values: (number | boolean)[] }
-export interface ModbusPointsDiagnosticResult extends SampleDiagnosticResult { blocks: ModbusPointsDiagnosticBlock[] }
+/** 设备以 Modbus 异常回复了这个读取块；同组之后的块没有发出。 */
+export interface ModbusPointsDiagnosticFailure { unitId: number; functionCode: string; address: number; quantity: number; exception: number }
+export interface ModbusPointsDiagnosticResult extends SampleDiagnosticResult { blocks: ModbusPointsDiagnosticBlock[]; failures?: ModbusPointsDiagnosticFailure[] }
 export interface ProtocolDiagnosticTask<C = ModbusDiagnosticConnection, R = DiagnosticResult, P = 'modbus-tcp'> {
   id: string;
   instanceId: string;

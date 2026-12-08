@@ -2,6 +2,8 @@
 export function diagnosticControllerProgram(options: {
   config: Record<string, unknown>; readDurationMs: number; readyInitially: boolean;
   prelude: string; onStatus: string; start: string; read: string; tick?: string;
+  /** 读取中收到读取端/连接端的错误时先执行；能落到具体点位的错误在这里报告，否则按整次读取失败处理 */
+  onError?: string;
 }): string {
   return `const config=${JSON.stringify(options.config)},readDurationMs=${options.readDurationMs};
 ${options.prelude}
@@ -43,7 +45,7 @@ if(matched&&marker.kind==='claim'){
 if(state.phase==='reading'){
  if(now>=state.leaseDeadline){state.phase='done';return null;}
  if(now>=state.readDeadline)return report({errorCode:'READ_TIMEOUT'});
- if(msg.error&&msg.error.source&&[config.readerId,config.connectionId,config.triggerId].includes(msg.error.source.id))return report({errorCode:'READ_FAILED'});
+ if(msg.error&&msg.error.source&&[config.readerId,config.connectionId,config.triggerId].includes(msg.error.source.id)){${options.onError ?? ''}return report({errorCode:'READ_FAILED'});}
  if(msg._tleDiagnosticTick===true){${options.tick ?? 'return null;'}}
  if(msg.status)return null;
  ${options.read}

@@ -57,13 +57,20 @@ return report({points:values});`;
       read = `if(!matched||marker.kind!=='read'||marker.leaseToken!==state.leaseToken||marker.index!==state.index)return null;
 const p=config.points[state.index];
 if(msg.error)return report({errorCode:'READ_FAILED'});
-if(msg.topic!==p.source||!msg.statusCode||msg.statusCode.value!==0||!valid(msg.payload,p.rawType))return report({errorCode:'INVALID_RESPONSE'});
-state.values.push({source:p.source,dataType:p.dataType,raw:msg.payload,quality:'good'});state.index++;
+if(msg.topic!==p.source||!msg.statusCode||typeof msg.statusCode.value!=='number')return report({errorCode:'INVALID_RESPONSE'});
+// 单点 Bad/Uncertain 记在该点上，继续读下一个；值与点表类型不符同样只影响该点
+if(msg.statusCode.value!==0)state.values.push({source:p.source,dataType:p.dataType,quality:'bad',status:String(msg.statusCode.name||'Bad').slice(0,120)});
+else if(!valid(msg.payload,p.rawType))state.values.push({source:p.source,dataType:p.dataType,quality:'bad',status:'BadTypeMismatch'});
+else state.values.push({source:p.source,dataType:p.dataType,raw:msg.payload,quality:'good'});
+state.index++;
 if(state.index===config.points.length)return report({points:state.values});
 const next=config.points[state.index];return [null,{topic:next.source+';datatype='+next.dataType,payload:'',_tleDiagnostic:{...readMarker(),index:state.index}},null];`;
     }
   }
-  const script = diagnosticControllerProgram({ config, readDurationMs: sampleReadDurationMs(input.protocol, connection), readyInitially: !s7, prelude: validValueProgram,
+  // nodes7 一个点出错就整组失败，但错误文案带出错的请求范围；交给 Manager 落到具体点位
+  const onError = s7 ? `const rejected=/Area \\[(\\d{1,3})\\] DB \\[(\\d{1,5}|undefined)\\] Addr \\[(\\d{1,8})\\] Len \\[(\\d{1,6})\\]: "([^"]{1,64})"/.exec(String(msg.error.message||''));
+if(rejected)return report({rejected:{area:Number(rejected[1]),db:rejected[2],address:Number(rejected[3]),length:Number(rejected[4]),reason:rejected[5]}});` : '';
+  const script = diagnosticControllerProgram({ config, readDurationMs: sampleReadDurationMs(input.protocol, connection), readyInitially: !s7, prelude: validValueProgram, onError,
     onStatus: s7 ? "if(msg.status.source?.id===config.readerId)state.ready=msg.status.fill==='green'&&msg.status.shape==='dot';" : '', start, read });
   const http = (nodeId: string): FlowNode => ({ id: nodeId, z: id, type: 'http request', name: '试读回报', method: 'use', ret: 'obj', paytoqs: 'ignore', url: '', tls: '', persist: false, proxy: '', authType: '', senderr: true, headers: [], x: 450, y: nodeId === claim ? 300 : 370, wires: [[controller]] });
   nodes.push({ id: `${id}-tick`, z: id, type: 'inject', name: '检查试读租约', props: [{ p: '_tleDiagnosticTick', v: 'true', vt: 'bool' }], repeat: '0.25', crontab: '', once: true, onceDelay: 0.1, x: 150, y: 100, wires: [[controller]] },
