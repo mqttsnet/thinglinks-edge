@@ -3,6 +3,7 @@ import { ref, watch } from 'vue';
 import { NAlert, NButton, NForm, NFormItem, NInput, NModal, NSpace } from 'naive-ui';
 import { api, ApiError } from '../../api/client';
 import type { Instance } from '../../api/types';
+import { t } from '../../i18n/index.ts';
 
 const shown = ref(false);
 const instance = ref<Instance>();
@@ -23,31 +24,31 @@ async function submit() {
     password.value = '';
     window.location.assign(result.editorUrl);
   } catch (cause) {
-    error.value = cause instanceof ApiError ? cause.message : '暂时无法打开编辑器，请重试';
+    error.value = cause instanceof ApiError ? cause.message : t('instances.editorAccess.failed');
   } finally { busy.value = false; }
 }
 defineExpose({ open });
 </script>
 
 <template>
-  <NModal v-model:show="shown" preset="card" title="验证编辑器口令" style="max-width: 440px"
+  <NModal v-model:show="shown" preset="card" :title="t('instances.editorAccess.title')" style="max-width: 440px"
     :mask-closable="!busy" :closable="!busy">
-    <p>即将进入「{{ instance?.name }}」。请输入创建该实例时设置的编辑器口令。</p>
+    <p>{{ t('instances.editorAccess.intro', { name: instance?.name ?? '' }) }}</p>
     <NAlert v-if="error" type="error" style="margin-bottom: 16px">{{ error }}</NAlert>
     <NForm @submit.prevent="submit">
-      <NFormItem label="编辑器口令" required>
+      <NFormItem :label="t('instances.editorAccess.password')" required>
         <NInput v-model:value="password" type="password" show-password-on="click" autofocus
-          autocomplete="current-password" :disabled="busy" placeholder="输入该实例的独立口令" />
+          autocomplete="current-password" :disabled="busy" :placeholder="t('instances.editorAccess.placeholder')" />
       </NFormItem>
-      <p class="help">验证不扩大账号权限；忘记口令时，请由有权限的人员在实例菜单中重置。</p>
+      <p class="help">{{ t('instances.editorAccess.help') }}</p>
       <NSpace justify="end">
-        <NButton :disabled="busy" @click="shown = false">取消</NButton>
-        <NButton type="primary" attr-type="submit" :loading="busy" :disabled="!password">验证并进入</NButton>
+        <NButton :disabled="busy" @click="shown = false">{{ t('common.cancel') }}</NButton>
+        <NButton type="primary" attr-type="submit" :loading="busy" :disabled="!password">{{ t('instances.editorAccess.submit') }}</NButton>
       </NSpace>
     </NForm>
   </NModal>
 </template>
 
 <style scoped>
-.help { font-size: 12px; color: var(--text-muted, #777); margin: 0 0 20px; }
+.help { font-size: var(--fs-xs); color: var(--text-muted, #777); margin: 0 0 20px; }
 </style>

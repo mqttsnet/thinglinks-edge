@@ -1,28 +1,29 @@
 import { MODBUS_MAX_REGISTER_RANGE } from './read-limits.ts';
 import type { ModbusReadConnection } from '../../../../api/types.ts';
 import { effectiveService } from '../../service-identity.ts';
+import { t, type Key } from '../../../../i18n/index.ts';
 
 export function modbusReadConnection(values: Record<string, unknown>): { connection?: ModbusReadConnection; issues: string[] } {
   const issues: string[] = [];
   const host = typeof values.host === 'string' ? values.host.trim() : '';
-  if (!host) issues.push('请填写设备地址');
-  function integer(key: string, label: string, fallback: number, min: number, max: number): number {
+  if (!host) issues.push(t('protocols.modbus.model.hostRequired'));
+  function integer(key: string, message: Key, fallback: number, min: number, max: number): number {
     const value = values[key] === undefined ? fallback : values[key];
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
-      issues.push(`${label}需为 ${min}–${max} 的整数`); return fallback;
+      issues.push(t(message, { min, max })); return fallback;
     }
     return value;
   }
   const registerType = values.registerType ?? 'HoldingRegister';
-  if (!['HoldingRegister', 'InputRegister'].includes(String(registerType))) issues.push('请选择 FC3 或 FC4');
+  if (!['HoldingRegister', 'InputRegister'].includes(String(registerType))) issues.push(t('protocols.modbus.model.chooseFc'));
   const connection: ModbusReadConnection = {
-    host, port: integer('port', '端口', 502, 1, 65535), unitId: integer('unitId', '站号', 1, 0, 255),
+    host, port: integer('port', 'protocols.modbus.model.portRange', 502, 1, 65535), unitId: integer('unitId', 'protocols.modbus.model.unitIdRange', 1, 0, 255),
     registerType: registerType as ModbusReadConnection['registerType'],
-    address: integer('address', '起始地址', 0, 0, 65535), quantity: integer('quantity', '读取数量', 2, 1, MODBUS_MAX_REGISTER_RANGE),
-    clientTimeout: integer('clientTimeout', '读取超时', 2000, 100, 60000),
-    reconnectTimeout: integer('reconnectTimeout', '重连间隔', 5000, 100, 60000),
+    address: integer('address', 'protocols.modbus.model.addressRange', 0, 0, 65535), quantity: integer('quantity', 'protocols.modbus.model.quantityRange', 2, 1, MODBUS_MAX_REGISTER_RANGE),
+    clientTimeout: integer('clientTimeout', 'protocols.modbus.model.clientTimeoutRange', 2000, 100, 60000),
+    reconnectTimeout: integer('reconnectTimeout', 'protocols.modbus.model.reconnectTimeoutRange', 5000, 100, 60000),
   };
-  if (connection.address + connection.quantity > 65536) issues.push('读取范围越过协议地址 65535');
+  if (connection.address + connection.quantity > 65536) issues.push(t('protocols.modbus.model.rangeOverflow'));
   return issues.length ? { issues } : { connection, issues };
 }
 
@@ -48,25 +49,25 @@ export function previewRegisterPoints(registers: number[], points: unknown, defa
   if (valid) registers.forEach((word, i) => view.setUint16(i * 2, word));
   return points.map((candidate: unknown, index: number) => {
     const point = candidate && typeof candidate === 'object' ? candidate as Record<string, unknown> : {};
-    const property = typeof point.property === 'string' && point.property ? point.property : `点位 ${index + 1}`;
+    const property = typeof point.property === 'string' && point.property ? point.property : t('protocols.common.point', { index: index + 1 });
     const serviceCode = effectiveService(point.serviceCode, defaultService);
     const identity = { property, ...(serviceCode ? { serviceCode } : {}) };
     try {
-      if (!valid) throw new Error('试读返回的寄存器无效');
+      if (!valid) throw new Error(t('protocols.modbus.model.invalidRegisters'));
       const kind = String(point.dataType), source = String(point.source), offset = Number(source) * 2;
       const reader = Object.hasOwn(readers, kind) ? readers[kind] : undefined;
-      if (!reader && kind !== 'float32swap') throw new Error('请选择支持的数据类型');
+      if (!reader && kind !== 'float32swap') throw new Error(t('protocols.modbus.model.chooseType'));
       const length = kind.includes('16') ? 2 : 4;
-      if (!/^\d+$/.test(source) || !Number.isSafeInteger(offset) || offset < 0 || offset + length > bytes.length) throw new Error('点位超出本次试读范围');
+      if (!/^\d+$/.test(source) || !Number.isSafeInteger(offset) || offset < 0 || offset + length > bytes.length) throw new Error(t('protocols.modbus.model.pointOutOfRange'));
       const raw = kind === 'float32swap'
         ? new DataView(Uint8Array.from([bytes[offset + 2]!, bytes[offset + 3]!, bytes[offset]!, bytes[offset + 1]!]).buffer).getFloat32(0)
         : reader!(view, offset);
       const scale = point.scale === undefined ? 1 : point.scale, shift = point.offset === undefined ? 0 : point.offset;
       if (typeof scale !== 'number' || !Number.isFinite(scale) || Math.abs(scale) > 1e12
-        || typeof shift !== 'number' || !Number.isFinite(shift) || Math.abs(shift) > 1e12) throw new Error('请填写有效的倍率和偏移');
+        || typeof shift !== 'number' || !Number.isFinite(shift) || Math.abs(shift) > 1e12) throw new Error(t('protocols.modbus.model.invalidConversion'));
       const value = raw * scale + shift;
-      if (![raw, value].every(number => Number.isFinite(number) && (!Number.isInteger(number) || Number.isSafeInteger(number)))) throw new Error('换算值无法安全表示');
+      if (![raw, value].every(number => Number.isFinite(number) && (!Number.isInteger(number) || Number.isSafeInteger(number)))) throw new Error(t('protocols.modbus.model.valueUnsafe'));
       return { ...identity, raw, value };
-    } catch (error) { return { ...identity, error: error instanceof Error ? error.message : '点位换算失败' }; }
+    } catch (error) { return { ...identity, error: error instanceof Error ? error.message : t('protocols.sample.conversionFailed') }; }
   });
 }

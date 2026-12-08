@@ -3,6 +3,7 @@ import { api, ApiError } from '../../../api/client';
 import { loadPermissions } from '../../../api/permissions';
 import type { FlowTemplate, Instance, ProtocolComponentStatus } from '../../../api/types';
 import { filterTemplates } from '../template-model';
+import { t } from '../../../i18n/index.ts';
 
 export function useTemplateLibrary() {
   const templates = ref<FlowTemplate[]>([]);
@@ -24,9 +25,9 @@ export function useTemplateLibrary() {
     const results = await Promise.allSettled([api.templates(), api.instances(), api.protocols()]);
     const [templateResult, instanceResult, protocolResult] = results;
     if (templateResult.status === 'fulfilled') templates.value = templateResult.value.templates;
-    else error.value = templateResult.reason instanceof ApiError ? templateResult.reason.message : '加载模板失败，请重试';
+    else error.value = templateResult.reason instanceof ApiError ? templateResult.reason.message : t('templates.library.loadFailed');
     if (instanceResult.status === 'fulfilled') instances.value = instanceResult.value.instances;
-    else { instances.value = []; instanceError.value = '实例列表未能加载，请刷新后重试。'; }
+    else { instances.value = []; instanceError.value = t('templates.library.instancesFailed'); }
     if (protocolResult.status === 'fulfilled') protocols.value = protocolResult.value.protocols;
     loading.value = false;
   }

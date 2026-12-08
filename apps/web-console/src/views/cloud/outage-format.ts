@@ -6,19 +6,20 @@
  * 只是显示的内容是错的 —— 正是该被单测钉住的那类逻辑。
  */
 import type { OutageRecord, ReplayProgress } from '../../api/types.ts';
+import { t } from '../../i18n/index.ts';
 
 /** 秒转人读时长。**不省略单位**：现场看「3」不知道是 3 秒还是 3 分钟 */
 export function humanDuration(sec: number | null): string {
   if (sec === null) return '—';
-  if (sec < 60) return `${sec} 秒`;
+  if (sec < 60) return t('cloud.duration.seconds', { s: sec });
   if (sec < 3600) {
     const m = Math.floor(sec / 60);
     const s = sec % 60;
-    return s === 0 ? `${m} 分钟` : `${m} 分 ${s} 秒`;
+    return s === 0 ? t('cloud.duration.minutes', { m }) : t('cloud.duration.minutesSeconds', { m, s });
   }
   const h = Math.floor(sec / 3600);
   const m = Math.round((sec % 3600) / 60);
-  return m === 0 ? `${h} 小时` : `${h} 小时 ${m} 分`;
+  return m === 0 ? t('cloud.duration.hours', { h }) : t('cloud.duration.hoursMinutes', { h, m });
 }
 
 export interface OutageView {
@@ -35,19 +36,20 @@ export interface OutageView {
 export function summarizeOutage(o: OutageRecord): OutageView {
   if (o.dropped > 0) {
     return {
-      text: `丢弃 ${o.dropped} 条 · 断网 ${humanDuration(o.outageSec)}`,
+      text: t('cloud.outage.dropped', { dropped: o.dropped, duration: humanDuration(o.outageSec) }),
       tone: 'error',
     };
   }
   if (o.status === 'ongoing') {
-    return { text: `断网中 · 已积压 ${o.peakPending} 条`, tone: 'error' };
+    return { text: t('cloud.outage.ongoing', { peak: o.peakPending }), tone: 'error' };
   }
   if (o.status === 'restoring') {
-    return { text: `已连上，补传中 · 积压过 ${o.peakPending} 条`, tone: 'warning' };
+    return { text: t('cloud.outage.restoring', { peak: o.peakPending }), tone: 'warning' };
   }
   return {
-    text: `断网 ${humanDuration(o.outageSec)} · 补传 ${humanDuration(o.recoverySec)} · `
-      + `${o.replayed} 条已补回`,
+    text: t('cloud.outage.done', {
+      outage: humanDuration(o.outageSec), recovery: humanDuration(o.recoverySec), replayed: o.replayed,
+    }),
     tone: 'success',
   };
 }
@@ -59,8 +61,8 @@ export function summarizeOutage(o: OutageRecord): OutageView {
  * 「链路未恢复」和「还没有补传样本」对现场是完全不同的两件事。
  */
 export function summarizeReplay(r: ReplayProgress | null): string {
-  if (!r) return '补传状态不可用';
-  if (r.pending === 0) return '没有待补传数据';
-  if (r.etaSec === null) return `待补传 ${r.pending} 条 · ${r.reason}`;
-  return `待补传 ${r.pending} 条 · ${r.ratePerSec} 条/秒 · 预计还需 ${humanDuration(r.etaSec)}`;
+  if (!r) return t('cloud.replay.unavailable');
+  if (r.pending === 0) return t('cloud.replay.nothingPending');
+  if (r.etaSec === null) return t('cloud.replay.pendingReason', { pending: r.pending, reason: r.reason });
+  return t('cloud.replay.pendingEta', { pending: r.pending, rate: String(r.ratePerSec), eta: humanDuration(r.etaSec) });
 }

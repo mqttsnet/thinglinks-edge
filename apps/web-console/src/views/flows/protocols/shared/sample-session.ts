@@ -1,4 +1,5 @@
 import type { ProtocolReadTask } from '../../../../api/types.ts';
+import { t } from '../../../../i18n/index.ts';
 export type ReadTask = Pick<ProtocolReadTask, 'id' | 'instanceId' | 'protocol' | 'state' | 'cleanup'>;
 
 export interface ReadPort<T extends ReadTask, C> {
@@ -25,7 +26,7 @@ export function createReadSession<T extends ReadTask, C>(port: ReadPort<T, C>, c
   function update(patch: Partial<ReadState<T>>) { state = { ...state, ...patch }; if (!disposed) changed(state); }
   function validate(task: T, instance: string, id?: string) {
     if (!task || task.instanceId !== instance || !accepts(task) || typeof task.id !== 'string' || (id && task.id !== id)) {
-      throw new Error('诊断结果与当前实例不匹配');
+      throw new Error(t('protocols.session.mismatch'));
     }
     return task;
   }
@@ -50,7 +51,7 @@ export function createReadSession<T extends ReadTask, C>(port: ReadPort<T, C>, c
     if (previous && previous.instanceId !== instance) void cancelDetached(previous);
     if (!instance) return;
     try { await load(ticket, instance); }
-    catch (error) { if (current(ticket)) update({ pending: false, error: errorText(error, '暂时无法查询该实例的试读任务，请刷新后重试。') }); }
+    catch (error) { if (current(ticket)) update({ pending: false, error: errorText(error, t('protocols.session.listFailed')) }); }
   }
   async function start(connection: C) {
     if (disposed || !instanceId || state.pending || (state.task && state.task.cleanup !== 'done')) return;
@@ -62,7 +63,7 @@ export function createReadSession<T extends ReadTask, C>(port: ReadPort<T, C>, c
       update({ task, pending: false }); schedule();
     } catch (error) {
       if (!current(ticket)) return;
-      update({ pending: false, error: errorText(error, '试读请求未能确认，请刷新任务状态后重试。') });
+      update({ pending: false, error: errorText(error, t('protocols.session.startUnconfirmed')) });
       // A lost response may still have created a job. Discover it, never resend.
       try {
         const tasks = await port.list(instance);
@@ -83,7 +84,7 @@ export function createReadSession<T extends ReadTask, C>(port: ReadPort<T, C>, c
         if (current(ticket)) { update({ task: next, error: '' }); schedule(); }
       }
     } catch (error) {
-      if (current(ticket)) update({ error: errorText(error, '暂时无法刷新试读状态，可重新查询或取消；请勿把状态未知当作读取成功。') });
+      if (current(ticket)) update({ error: errorText(error, t('protocols.session.refreshFailed')) });
     } finally { if (pollingEpoch === ticket) pollingEpoch = undefined; }
   }
   async function cancel() {
@@ -94,7 +95,7 @@ export function createReadSession<T extends ReadTask, C>(port: ReadPort<T, C>, c
       const next = validate(await port.cancel(task.instanceId, task.id), task.instanceId, task.id);
       if (current(ticket)) { update({ task: next, pending: false }); schedule(); }
     } catch (error) {
-      if (current(ticket)) update({ pending: false, error: errorText(error, '取消或清理结果未确认，请重新查询并重试清理。') });
+      if (current(ticket)) update({ pending: false, error: errorText(error, t('protocols.session.cancelUnconfirmed')) });
     }
   }
   function dispose() {

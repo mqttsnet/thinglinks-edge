@@ -3,6 +3,7 @@ import type { Ref } from 'vue';
 import { api, ApiError } from '../../../api/client';
 import type { EdgeCommandRecord } from '../../../api/types';
 import { createPreviewGate } from '../template-model';
+import { t } from '../../../i18n/index.ts';
 export function useCommandHistory(instanceId: Ref<string>, nodeId: Ref<string>) {
   const commands = ref<EdgeCommandRecord[]>([]);
   const loading = ref(false);
@@ -20,7 +21,7 @@ export function useCommandHistory(instanceId: Ref<string>, nodeId: Ref<string>) 
     try {
       const result = await api.commands(instanceId.value, nodeId.value.trim());
       if (gate.current(ticket)) { commands.value = result.commands; loaded.value = true; }
-    } catch (e) { if (gate.current(ticket)) error.value = e instanceof ApiError ? e.message : '暂时无法读取控制记录'; }
+    } catch (e) { if (gate.current(ticket)) error.value = e instanceof ApiError ? e.message : t('templates.commands.loadFailed'); }
     finally { if (gate.current(ticket)) loading.value = false; }
   }
   return { commands, loading, loaded, error, canLoad, refresh };

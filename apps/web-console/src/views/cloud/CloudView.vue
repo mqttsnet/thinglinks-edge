@@ -30,6 +30,8 @@ import { summarizeOutage } from './outage-format.ts';
 import { describeCorruption, describeSpoolCapacity, summarizeSpoolReplay } from './spool-health.ts';
 import { tenantIdForForm, validateTenantForm } from './tenant-form.ts';
 import type { ReplayProgress, OutageRecord } from '../../api/types.ts';
+import { formatTime, t, type Key } from '../../i18n/index.ts';
+import I18nText from '../../i18n/I18nText.ts';
 
 const message = useMessage();
 const dialog = useDialog();
@@ -57,10 +59,10 @@ const corruption = computed(() => describeCorruption(currentSpool.value?.corrupt
 /** 补传按钮为什么不能点。**必须说清楚** —— 一个灰着不解释的按钮等于没有 */
 const replayBlock = computed(() => {
   const m = metrics.value;
-  if (!m) return '正在读取数据面状态';
-  if (!m.spool) return '未启用断网缓存，没有可补传的数据';
-  if (m.cloud !== 'configured') return '云连接未配置，补传无处可发';
-  if (m.spool.pending === 0 && !m.spool.corruption) return '当前没有积压，不需要补传';
+  if (!m) return t('cloud.replayBlock.loading');
+  if (!m.spool) return t('cloud.replayBlock.noSpool');
+  if (m.cloud !== 'configured') return t('cloud.replayBlock.noCloud');
+  if (m.spool.pending === 0 && !m.spool.corruption) return t('cloud.replayBlock.noBacklog');
   return '';
 });
 
@@ -69,11 +71,11 @@ async function doReplay() {
   try {
     const r = await api.replaySpool();
     // 报实数而不是「已触发」：现场要的是「到底补出去几条」
-    if (r.failed > 0) message.warning(`已补传 ${r.sent} 条，本轮仍有失败，请查看缓存与云连接状态`);
-    else message.success(`补传完成，共 ${r.sent} 条`);
+    if (r.failed > 0) message.warning(t('cloud.toast.replayPartial', { sent: r.sent }));
+    else message.success(t('cloud.toast.replayDone', { sent: r.sent }));
     await refresh(true);
   } catch (e) {
-    message.error(e instanceof ApiError ? e.message : '补传失败');
+    message.error(e instanceof ApiError ? e.message : t('cloud.toast.replayFailed'));
   } finally {
     replaying.value = false;
   }
@@ -129,27 +131,27 @@ const tenantReadOnly = computed(() => !tenant.value || tenant.value.bound || ten
 const saveBlock = computed(() => tenantValidation.value.bindingError
   || tenantValidation.value.tenantError || tenantValidation.value.clientIdError);
 
-const CIPHER_OPTIONS = [
-  { label: '0 · 明文（仅签名，不加密）', value: 0 },
-  { label: '1 · SM4（国密，密钥 16 字节）', value: 1 },
-  { label: '2 · AES（密钥 16/24/32 字节）', value: 2 },
-];
+const CIPHER_OPTIONS = computed(() => [
+  { label: t('cloud.options.cipherPlain'), value: 0 },
+  { label: t('cloud.options.cipherSm4'), value: 1 },
+  { label: t('cloud.options.cipherAes'), value: 2 },
+]);
 const SCHEME_OPTIONS = BROKER_SCHEMES.map((value) => ({ label: value, value }));
-const MQTT_VERSION_OPTIONS = [
-  { label: 'MQTT 5.0（推荐）', value: 5 },
+const MQTT_VERSION_OPTIONS = computed(() => [
+  { label: t('cloud.options.mqtt5'), value: 5 },
   { label: 'MQTT 3.1.1', value: 4 },
   { label: 'MQTT 3.1', value: 3 },
-];
-const TLS_MODE_OPTIONS = [
-  { label: '系统根证书（公网签发的证书选这个）', value: 'system' },
-  { label: '自签 CA（上传 CA 证书）', value: 'ca' },
-  { label: '双向认证（CA + 客户端证书与私钥）', value: 'mutual' },
-];
-const QOS_OPTIONS = [
-  { label: 'QoS 0 · 最多一次', value: 0 },
-  { label: 'QoS 1 · 至少一次（推荐）', value: 1 },
-  { label: 'QoS 2 · 恰好一次', value: 2 },
-];
+]);
+const TLS_MODE_OPTIONS = computed(() => [
+  { label: t('cloud.options.tlsSystem'), value: 'system' },
+  { label: t('cloud.options.tlsCa'), value: 'ca' },
+  { label: t('cloud.options.tlsMutual'), value: 'mutual' },
+]);
+const QOS_OPTIONS = computed(() => [
+  { label: t('cloud.options.qos0'), value: 0 },
+  { label: t('cloud.options.qos1'), value: 1 },
+  { label: t('cloud.options.qos2'), value: 2 },
+]);
 
 async function refresh(quiet = false) {
   if (!quiet) loading.value = true;
@@ -199,7 +201,7 @@ async function refresh(quiet = false) {
       };
     }
   } catch (e) {
-    if (!quiet) message.error(e instanceof ApiError ? e.message : '加载失败');
+    if (!quiet) message.error(e instanceof ApiError ? e.message : t('cloud.toast.loadFailed'));
   } finally {
     loading.value = false;
   }
@@ -211,15 +213,23 @@ onMounted(() => {
 });
 onUnmounted(() => { if (timer) clearInterval(timer); });
 
-const STATE_TEXT: Record<string, { text: string; type: 'success' | 'error' | 'warning' | 'default' }> = {
-  online: { text: '已连接', type: 'success' },
-  connecting: { text: '连接中', type: 'warning' },
-  offline: { text: '已断开', type: 'error' },
-  disabled: { text: '已关闭', type: 'default' },
-  unconfigured: { text: '未配置', type: 'default' },
+const STATE_TEXT: Record<string, { key: Key; type: 'success' | 'error' | 'warning' | 'default' }> = {
+  online: { key: 'cloud.state.online', type: 'success' },
+  connecting: { key: 'cloud.state.connecting', type: 'warning' },
+  offline: { key: 'cloud.state.offline', type: 'error' },
+  disabled: { key: 'cloud.state.disabled', type: 'default' },
+  unconfigured: { key: 'cloud.state.unconfigured', type: 'default' },
 };
-const stateInfo = computed(() => STATE_TEXT[status.value?.state ?? 'unconfigured']
-  ?? { text: status.value?.state ?? '—', type: 'default' as const });
+/** 状态文案：已知状态走词典，未知状态原样显示 */
+function stateText(state: string): string {
+  const entry = STATE_TEXT[state];
+  return entry ? t(entry.key) : state;
+}
+const stateInfo = computed(() => {
+  const entry = STATE_TEXT[status.value?.state ?? 'unconfigured'];
+  return entry ? { text: t(entry.key), type: entry.type }
+    : { text: status.value?.state ?? '—', type: 'default' as const };
+});
 
 /** 加密关闭时不必填密钥，界面也不该逼着填 */
 const needsCipherKeys = computed(() => form.value.cipherFlag !== 0);
@@ -275,7 +285,7 @@ async function pickPem(field: 'ca' | 'cert' | 'key') {
     try {
       form.value.tls[field] = (await file.text()).trim();
     } catch {
-      message.error('读取证书文件失败');
+      message.error(t('cloud.toast.readCertFailed'));
     }
   };
   el.click();
@@ -283,7 +293,7 @@ async function pickPem(field: 'ca' | 'cert' | 'key') {
 
 /** 摘要里的有效期给本地时间，别让人去换算 UTC */
 const certValid = (c: CertSummary) =>
-  `${new Date(c.validFrom).toLocaleDateString()} — ${new Date(c.validTo).toLocaleDateString()}`;
+  `${formatTime(c.validFrom, 'date')} — ${formatTime(c.validTo, 'date')}`;
 
 /** 已存过的密钥字段留空表示不改；没存过的必须填 */
 function secretField(local: string, alreadySet: boolean | undefined): string | undefined {
@@ -302,10 +312,10 @@ async function save() {
     if (!tenant.value?.bound) {
       const confirmed = await new Promise<boolean>((resolve) => {
         dialog.warning({
-          title: '确认平台租户归属',
-          content: `保存后，此 Edge 将固定绑定租户 ${tenantId}。所有内置云端联动将共用此租户；清除连接凭据也不会解除归属。请确认与云端网关设备的租户一致。`,
-          positiveText: '确认绑定并保存',
-          negativeText: '返回核对',
+          title: t('cloud.bindDialog.title'),
+          content: t('cloud.bindDialog.content', { tenantId }),
+          positiveText: t('cloud.bindDialog.confirm'),
+          negativeText: t('cloud.bindDialog.back'),
           closable: false,
           maskClosable: false,
           closeOnEsc: false,
@@ -315,7 +325,7 @@ async function save() {
       });
       if (!confirmed) return;
       if (tenantId !== form.value.tenantId.trim() || saveBlock.value) {
-        message.error('平台租户归属已变化，请刷新核对后再保存');
+        message.error(t('cloud.toast.tenantChanged'));
         return;
       }
     }
@@ -360,11 +370,11 @@ async function save() {
     form.value.tls.cert = '';
     form.value.tls.key = '';
 
-    if (r.status.state === 'online') message.success('已保存，云平台连接成功');
-    else if (r.status.state === 'disabled') message.success('已保存（云对接处于关闭状态）');
-    else message.warning(`已保存，但当前状态为「${STATE_TEXT[r.status.state]?.text ?? r.status.state}」，后台仍在重试`);
+    if (r.status.state === 'online') message.success(t('cloud.toast.savedOnline'));
+    else if (r.status.state === 'disabled') message.success(t('cloud.toast.savedDisabled'));
+    else message.warning(t('cloud.toast.savedRetrying', { state: stateText(r.status.state) }));
   } catch (e) {
-    message.error(e instanceof ApiError ? e.message : '保存失败');
+    message.error(e instanceof ApiError ? e.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
   }
@@ -378,30 +388,30 @@ async function reconnect() {
   try {
     const r = await api.reconnectCloud();
     status.value = r.status;
-    if (r.status.state === 'online') message.success('已重新连接');
-    else message.warning(`重连未成功：${r.status.lastError || r.status.state}`);
+    if (r.status.state === 'online') message.success(t('cloud.toast.reconnected'));
+    else message.warning(t('cloud.toast.reconnectUnsuccessful', { error: r.status.lastError || r.status.state }));
   } catch (e) {
-    message.error(e instanceof ApiError ? e.message : '重连失败');
+    message.error(e instanceof ApiError ? e.message : t('cloud.toast.reconnectFailed'));
   }
 }
 
 function unlink() {
   dialog.warning({
-    title: '清除云连接',
-    content: '将断开连接并删除已保存的接入凭据（口令、signKey、加密密钥、客户端私钥与证书）。'
-      + `此 Edge 的租户归属${tenant.value?.tenantId ? ` ${tenant.value.tenantId}` : ''}仍会保留，重新配置只能使用原租户。`
-      + '本地采集与实例不受影响；后续上行数据将按当前缓存策略处理。',
-    positiveText: '清除连接凭据',
-    negativeText: '取消',
+    title: t('cloud.unlinkDialog.title'),
+    content: tenant.value?.tenantId
+      ? t('cloud.unlinkDialog.contentTenant', { tenantId: tenant.value.tenantId })
+      : t('cloud.unlinkDialog.content'),
+    positiveText: t('cloud.unlinkDialog.confirm'),
+    negativeText: t('common.cancel'),
     onPositiveClick: async () => {
       try {
         const r = await api.unlinkCloud();
         status.value = r.status;
         config.value = null;
-        message.success('已清除云连接，租户归属已保留');
+        message.success(t('cloud.toast.unlinked'));
         await refresh();
       } catch (e) {
-        message.error(e instanceof ApiError ? e.message : '操作失败');
+        message.error(e instanceof ApiError ? e.message : t('common.operationFailed'));
       }
     },
   });
@@ -409,23 +419,21 @@ function unlink() {
 
 const mb = (n: number) => (n / 1024 / 1024).toFixed(1);
 const kb = (n: number) => (n / 1024).toFixed(1);
-const localTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
+const localTime = (iso: string | null) => formatTime(iso);
 
 /**
  * SQLite 的 `datetime('now')` 是 **UTC**，且不带时区标记（`2026-08-27 08:46:02`）。
  * 直接丢给 `new Date()` 会被当成本地时间，于是同一张卡上「上次修改 08:46」
  * 与「上次连上 16:46」差了 8 小时 —— 看的人会以为是两回事。补上 Z 再转本地。
  */
-const dbTime = (v: string | undefined) =>
-  (v ? new Date(`${v.replace(' ', 'T')}Z`).toLocaleString() : '—');
+const dbTime = (v: string | undefined) => formatTime(v);
 </script>
 
 <template>
   <div class="page">
     <div class="bar">
       <div>
-        <h2>云平台对接</h2>
-        <p class="sub">边缘以一台「网关设备」的身份接入，现场设备作为它的子设备</p>
+        <h2>{{ t('cloud.title') }}</h2>
       </div>
     </div>
 
@@ -438,200 +446,186 @@ const dbTime = (v: string | undefined) =>
           <span v-if="status?.brokerUrl" class="mono muted">{{ status.brokerUrl }}</span>
           <NTag v-if="status?.configured" size="small" :bordered="false"
                 :type="status.secure ? 'success' : 'default'">
-            {{ status.secure ? 'TLS 加密' : '明文' }}
+            {{ status.secure ? t('cloud.status.tlsEncrypted') : t('cloud.plaintext') }}
           </NTag>
           <!-- 关掉证书校验是一次安全降级，必须一直挂在第一屏，而不是只在保存那一刻提一句 -->
           <NTag v-if="status?.secure && !status.rejectUnauthorized" size="small"
-                :bordered="false" type="warning">未校验服务端证书</NTag>
+                :bordered="false" type="warning">{{ t('cloud.status.certNotVerified') }}</NTag>
           <div class="spacer" />
-          <NButton size="small" :disabled="!status?.configured || !!tenantValidation.bindingError || saving" @click="reconnect">重新连接</NButton>
-          <NButton size="small" quaternary type="error" :disabled="!config || saving" @click="unlink">清除云连接</NButton>
+          <NButton size="small" :disabled="!status?.configured || !!tenantValidation.bindingError || saving" @click="reconnect">{{ t('cloud.status.reconnect') }}</NButton>
+          <NButton size="small" quaternary type="error" :disabled="!config || saving" @click="unlink">{{ t('cloud.unlinkDialog.title') }}</NButton>
         </div>
 
         <div class="kv">
-          <div><span class="lb">平台租户</span><span class="mono">{{ tenant?.tenantId || '—' }}</span></div>
-          <div><span class="lb">网关设备</span><span class="mono">{{ status?.deviceIdentification || '—' }}</span></div>
-          <div><span class="lb">上次连上</span><span>{{ localTime(status?.connectedAt ?? null) }}</span></div>
-          <div><span class="lb">已上行</span><span class="num">{{ status?.published ?? 0 }} 批</span></div>
-          <div><span class="lb">发送失败</span><span class="num">{{ status?.failed ?? 0 }} 批</span></div>
+          <div><span class="lb">{{ t('cloud.status.tenant') }}</span><span class="mono">{{ tenant?.tenantId || '—' }}</span></div>
+          <div><span class="lb">{{ t('cloud.status.gateway') }}</span><span class="mono">{{ status?.deviceIdentification || '—' }}</span></div>
+          <div><span class="lb">{{ t('cloud.status.lastConnected') }}</span><span>{{ localTime(status?.connectedAt ?? null) }}</span></div>
+          <div><span class="lb">{{ t('cloud.status.published') }}</span><span class="num">{{ t('cloud.status.batches', { count: status?.published ?? 0 }) }}</span></div>
+          <div><span class="lb">{{ t('cloud.status.failed') }}</span><span class="num">{{ t('cloud.status.batches', { count: status?.failed ?? 0 }) }}</span></div>
         </div>
 
         <NAlert v-if="tenantValidation.bindingError" type="error" :bordered="false" style="margin-top:12px">
           {{ tenantValidation.bindingError }}
-          <div style="margin-top:8px"><NButton size="small" :loading="loading" @click="refresh()">刷新归属</NButton></div>
+          <div style="margin-top:8px"><NButton size="small" :loading="loading" @click="refresh()">{{ t('cloud.status.refreshBinding') }}</NButton></div>
         </NAlert>
 
         <NAlert v-if="status?.lastError" type="warning" :bordered="false" style="margin-top:12px">
-          最近一次错误（{{ localTime(status.lastErrorAt) }}）：{{ status.lastError }}
+          {{ t('cloud.status.lastError', { time: localTime(status.lastErrorAt), error: status.lastError }) }}
         </NAlert>
 
-        <NAlert v-if="corruption" type="error" title="缓存损坏，已保护原文件，补传受阻" :bordered="false" style="margin-top:12px">
-          补传停在损坏位置之前，保留原缓存文件。重启不会清除保护，也不会跳过损坏记录。
+        <NAlert v-if="corruption" type="error" :title="t('cloud.corruption.title')" :bordered="false" style="margin-top:12px">
+          {{ t('cloud.corruption.body') }}
           <div class="corruption-details">
-            <span>文件 <b class="mono">{{ corruption.fileName }}</b></span>
-            <span>字节偏移 <b>{{ corruption.offset }}</b></span>
-            <span>发现时文件大小 {{ corruption.segmentBytes }} 字节</span>
+            <span><I18nText k="cloud.corruption.file"><template #file><b class="mono">{{ corruption.fileName }}</b></template></I18nText></span>
+            <span><I18nText k="cloud.corruption.offset"><template #offset><b>{{ corruption.offset }}</b></template></I18nText></span>
+            <span>{{ t('cloud.corruption.size', { bytes: corruption.segmentBytes }) }}</span>
             <span>{{ corruption.reason }}</span>
-            <span>发现于 {{ localTime(corruption.detectedAt) }}</span>
+            <span>{{ t('cloud.corruption.detectedAt', { time: localTime(corruption.detectedAt) }) }}</span>
           </div>
           <details class="recovery-guide">
-            <summary>查看恢复步骤</summary>
+            <summary>{{ t('cloud.corruption.guide') }}</summary>
             <ol>
-              <li>记录以上信息，安排维护并停止 Manager；停止 Manager 不会自动停止采集实例，维护期间 Manager 无法接收新上报。</li>
-              <li>停止其他缓存写入者，备份整个 spool 目录，包含 index.db、数据库附属文件和所有分段。控制台的业务备份不包含此目录。</li>
-              <li>由维护人员核对可靠的原始副本，离线恢复损坏文件的原始字节。不要删除分段或 index.db，也不要截短文件、修改校验值或在线改写文件。</li>
-              <li>启动 Manager 后，补传会重新校验整个受保护分段；校验通过且文件未缩短后解除保护。核对告警消失、积压减少及云端数据。</li>
+              <li>{{ t('cloud.corruption.step1') }}</li>
+              <li>{{ t('cloud.corruption.step2') }}</li>
+              <li>{{ t('cloud.corruption.step3') }}</li>
+              <li>{{ t('cloud.corruption.step4') }}</li>
             </ol>
-            <p>校验只能发现部分损坏，不能还原丢失数据。没有可靠副本时保留现场，交由维护人员处理。</p>
+            <p>{{ t('cloud.corruption.note') }}</p>
           </details>
         </NAlert>
 
         <NAlert v-if="currentSpool && (currentSpool.pending > 0 || corruption)" :type="corruption ? 'warning' : 'info'" :bordered="false" style="margin-top:12px">
-          {{ summarizeSpoolReplay(currentSpool, replay) }}，占用 {{ mb(currentSpool.bytes) }} MB / {{ mb(currentSpool.maxBytes) }} MB。
+          {{ t('cloud.status.spoolSummary', { summary: summarizeSpoolReplay(currentSpool, replay), used: mb(currentSpool.bytes), max: mb(currentSpool.maxBytes) }) }}
           <template v-if="corruption">
-            <br /><span class="sm">待补传数不代表损坏文件中的全部原始数据；恢复前无法预计完成时间。</span>
+            <br /><span class="sm">{{ t('cloud.status.corruptedNote') }}</span>
           </template>
           <template v-else-if="replay?.etaSec === null">
             <br /><span class="sm muted">
-              预计完成时间要有实测速率才算得出来 —— 没有就如实说没有，不猜一个数。
+              {{ t('cloud.status.noEtaNote') }}
             </span>
           </template>
         </NAlert>
       </NCard>
 
       <NCard v-if="status?.configured" class="card" :bordered="false">
-        <div class="head"><h3>子设备云边诊断</h3><NButton size="small" @click="refresh()">刷新诊断</NButton></div>
-        <p class="hint">现场采集、Cloud 归属核验和云端状态确认分开显示；失败不会自动改绑设备。</p>
+        <div class="head"><h3>{{ t('cloud.presence.title') }}</h3><NButton size="small" @click="refresh()">{{ t('cloud.presence.refresh') }}</NButton></div>
+        <p class="hint">{{ t('cloud.presence.hint') }}</p>
         <div v-if="presence.length" class="presence-diagnostics">
           <div v-for="item in presence" :key="item.deviceId" class="presence-row">
             <span class="mono">{{ item.deviceId }}</span>
             <NTag size="small" :type="item.desiredStatus === 'ONLINE' && item.confirmedStatus === 'ONLINE' ? 'success' : item.sourceConflict ? 'error' : 'warning'">
-              现场 {{ item.desiredStatus ?? '待确认' }} · 云端 {{ item.confirmedStatus ?? '待确认' }}
+              {{ t('cloud.presence.status', { desired: item.desiredStatus ?? t('cloud.presence.pending'), confirmed: item.confirmedStatus ?? t('cloud.presence.pending') }) }}
             </NTag>
-            <span class="muted">来源 {{ item.sources.length }} · 成功采样 {{ item.observed }} 次 · 失败 {{ item.failures }} 次</span>
-            <span v-if="item.sourceConflict || item.lastError" class="error-text">{{ item.sourceConflict ? '来源不完整，需人工核对' : item.lastError }}</span>
+            <span class="muted">{{ t('cloud.presence.stats', { sources: item.sources.length, observed: item.observed, failures: item.failures }) }}</span>
+            <span v-if="item.sourceConflict || item.lastError" class="error-text">{{ item.sourceConflict ? t('cloud.presence.conflict') : item.lastError }}</span>
           </div>
         </div>
-        <p v-else class="hint">当前没有可展示的子设备状态证据。</p>
+        <p v-else class="hint">{{ t('cloud.presence.empty') }}</p>
       </NCard>
 
       <!-- 第一屏半：数据面明细。紧跟状态卡，回答「数据到底走没走出去」 -->
       <NCard class="card" :bordered="false">
         <div class="head">
           <h3>
-            微批与积压
+            {{ t('cloud.metrics.title') }}
             <FieldHelp>
-              <p>点位不是一条一发。<b>攒批</b>把同一时间窗内的点合成一条消息上行，
-                现场几千个点时能把消息数降两个数量级。</p>
-              <p>发不出去时（断网、云端拒绝）转入<b>断网缓存</b>落盘，
-                链路恢复后在实时数据之外的余量里自动补发。</p>
-              <p>这张卡回答的是「数据到底走没走出去」—— 连接是绿的但积压一直涨，
-                说明能连上却发不成功。</p>
+              <p><I18nText k="cloud.metrics.help1"><template #batching><b>{{ t('cloud.metrics.help1Batching') }}</b></template></I18nText></p>
+              <p><I18nText k="cloud.metrics.help2"><template #spool><b>{{ t('cloud.metrics.help2Spool') }}</b></template></I18nText></p>
+              <p>{{ t('cloud.metrics.help3') }}</p>
             </FieldHelp>
           </h3>
           <NButton
             v-if="canReplay" size="small" :loading="replaying"
             :disabled="replayBlock !== ''" :title="replayBlock"
-            @click="doReplay">立即补传</NButton>
+            @click="doReplay">{{ t('cloud.metrics.replayNow') }}</NButton>
         </div>
 
         <template v-if="metrics">
           <h4 class="sec">
-            微批
+            {{ t('cloud.metrics.batchTitle') }}
             <span class="lim mono">
-              {{ metrics.batch.limits.windowMs }}ms /
-              {{ metrics.batch.limits.maxPoints }} 点 /
-              {{ Math.round(metrics.batch.limits.maxBytes / 1024) }}KB
+              {{ t('cloud.metrics.batchLimits', { windowMs: metrics.batch.limits.windowMs, maxPoints: metrics.batch.limits.maxPoints, kb: Math.round(metrics.batch.limits.maxBytes / 1024) }) }}
             </span>
             <FieldHelp>
-              <p>三个阈值<b>任一达到就立刻发出</b>，不是等三个都满。</p>
-              <p>时间窗保证低频点位不会一直压着不发；点数与字节上限保证高频时
-                单条消息不至于过大。</p>
+              <p><I18nText k="cloud.metrics.batchHelp1"><template #any><b>{{ t('cloud.metrics.batchHelp1Any') }}</b></template></I18nText></p>
+              <p>{{ t('cloud.metrics.batchHelp2') }}</p>
             </FieldHelp>
           </h4>
           <div class="kv">
             <div>
-              <span class="lb">当前待发</span>
-              <span class="num">{{ metrics.batch.pending }} 点 · {{ kb(metrics.batch.pendingBytes) }} KB</span>
+              <span class="lb">{{ t('cloud.metrics.pending') }}</span>
+              <span class="num">{{ t('cloud.metrics.pendingValue', { points: metrics.batch.pending, kb: kb(metrics.batch.pendingBytes) }) }}</span>
             </div>
-            <div><span class="lb">累计发出</span><span class="num">{{ metrics.batch.batches }} 批 / {{ metrics.batch.points }} 点</span></div>
+            <div><span class="lb">{{ t('cloud.metrics.sent') }}</span><span class="num">{{ t('cloud.metrics.sentValue', { batches: metrics.batch.batches, points: metrics.batch.points }) }}</span></div>
             <div>
               <span class="lb">
-                发送失败
+                {{ t('cloud.metrics.failed') }}
                 <FieldHelp>
-                  <p>失败的点会尝试转入断网缓存。缓存写满、写入失败或损坏保护拒收时，新数据可能无法保留，请查看下方状态。</p>
-                  <p>这个数只增不减 —— 它记的是「历史上失败过多少点」，
-                    不是「现在还有多少没发出去」。后者看下面的「待补传」。</p>
+                  <p>{{ t('cloud.metrics.failedHelp1') }}</p>
+                  <p>{{ t('cloud.metrics.failedHelp2') }}</p>
                 </FieldHelp>
               </span>
-              <span class="num" :class="{ bad: metrics.batch.failures > 0 }">{{ metrics.batch.failures }} 点</span>
+              <span class="num" :class="{ bad: metrics.batch.failures > 0 }">{{ t('cloud.metrics.pointsValue', { count: metrics.batch.failures }) }}</span>
             </div>
-            <div><span class="lb">转入缓存</span><span class="num">{{ metrics.batch.spooled }} 批</span></div>
+            <div><span class="lb">{{ t('cloud.metrics.spooled') }}</span><span class="num">{{ t('cloud.status.batches', { count: metrics.batch.spooled }) }}</span></div>
           </div>
 
           <template v-if="metrics.spool">
             <h4 class="sec">
-              断网缓存
+              {{ t('cloud.metrics.spoolTitle') }}
               <span class="lim mono">{{ metrics.spool.policy }}</span>
               <FieldHelp>
-                <p>写满之后怎么办由<b>写满策略</b>决定，部署时配置：
-                  丢最旧、丢最新、或拒绝新数据。</p>
-                <p>三种都会丢数据，区别只在丢哪一头 —— 现场要按业务性质选：
-                  趋势类丢最旧，告警类宁可拒绝新写入也不能丢历史。</p>
-                <p>发现缓存损坏后优先保护原文件，不回收旧数据；空间不足时三种策略都拒绝新写入。</p>
+                <p><I18nText k="cloud.metrics.spoolHelp1"><template #policy><b>{{ t('cloud.metrics.spoolHelp1Policy') }}</b></template></I18nText></p>
+                <p>{{ t('cloud.metrics.spoolHelp2') }}</p>
+                <p>{{ t('cloud.metrics.spoolHelp3') }}</p>
               </FieldHelp>
             </h4>
             <div class="kv">
               <div>
-                <span class="lb">{{ corruption ? '已知待补传' : '待补传' }}</span>
-                <span class="num" :class="{ warn: metrics.spool.pending > 0 }">{{ metrics.spool.pending }} 条</span>
+                <span class="lb">{{ corruption ? t('cloud.metrics.knownPending') : t('cloud.metrics.pendingResend') }}</span>
+                <span class="num" :class="{ warn: metrics.spool.pending > 0 }">{{ t('cloud.metrics.messagesValue', { count: metrics.spool.pending }) }}</span>
               </div>
               <div>
-                <span class="lb">占用</span>
+                <span class="lb">{{ t('cloud.metrics.usage') }}</span>
                 <span class="num" :class="{ bad: metrics.spool.usagePercent >= 90 }">
-                  {{ mb(metrics.spool.bytes) }} / {{ mb(metrics.spool.maxBytes) }} MB
-                  （{{ metrics.spool.usagePercent }}%）
+                  {{ t('cloud.metrics.usageValue', { used: mb(metrics.spool.bytes), max: mb(metrics.spool.maxBytes), percent: metrics.spool.usagePercent }) }}
                 </span>
               </div>
-              <div><span class="lb">分段数</span><span class="num">{{ metrics.spool.segments }}</span></div>
-              <div><span class="lb">已补传</span><span class="num">{{ metrics.spool.replayed }} 条</span></div>
+              <div><span class="lb">{{ t('cloud.metrics.segments') }}</span><span class="num">{{ metrics.spool.segments }}</span></div>
+              <div><span class="lb">{{ t('cloud.metrics.replayed') }}</span><span class="num">{{ t('cloud.metrics.messagesValue', { count: metrics.spool.replayed }) }}</span></div>
             </div>
 
             <NAlert v-if="metrics.spool.full" type="error" :bordered="false" style="margin-top:12px">
               {{ describeSpoolCapacity(metrics.spool) }}
-              <br />累计计数：丢弃最旧 {{ metrics.spool.droppedOldest }} 条 ·
-              最新 {{ metrics.spool.droppedNewest }} 条 ·
-              拒绝写入 {{ metrics.spool.rejected }} 条。
+              <br />{{ t('cloud.metrics.fullTotals', { oldest: metrics.spool.droppedOldest, newest: metrics.spool.droppedNewest, rejected: metrics.spool.rejected }) }}
             </NAlert>
             <NAlert
               v-else-if="metrics.spool.droppedOldest + metrics.spool.droppedNewest + metrics.spool.rejected > 0"
               type="warning" :bordered="false" style="margin-top:12px">
-              历史上曾丢弃或拒绝过数据：最旧 {{ metrics.spool.droppedOldest }} 条 ·
-              最新 {{ metrics.spool.droppedNewest }} 条 · 拒绝写入 {{ metrics.spool.rejected }} 条。
+              {{ t('cloud.metrics.droppedHistory', { oldest: metrics.spool.droppedOldest, newest: metrics.spool.droppedNewest, rejected: metrics.spool.rejected }) }}
             </NAlert>
             <NAlert v-if="!corruption && metrics.spool.lastReplayError" type="error" :bordered="false" style="margin-top:12px">
-              最近一次缓存补传错误：{{ metrics.spool.lastReplayError }}
+              {{ t('cloud.metrics.lastReplayError', { error: metrics.spool.lastReplayError }) }}
             </NAlert>
             <NAlert v-if="!corruption && (metrics.spool.lastAppendError || metrics.spool.lastFlushError)" type="error" :bordered="false" style="margin-top:12px">
-              最近一次缓存写入错误：{{ metrics.spool.lastAppendError || metrics.spool.lastFlushError }}
+              {{ t('cloud.metrics.lastWriteError', { error: metrics.spool.lastAppendError || metrics.spool.lastFlushError || '' }) }}
             </NAlert>
           </template>
           <p v-else class="hint sec">
-            未启用断网缓存。发不出去的数据会<b>直接丢弃</b>并计入上面的「发送失败」，
-            断网期间的现场数据不会保留。
+            <I18nText k="cloud.metrics.noSpool"><template #dropped><b>{{ t('cloud.metrics.noSpoolDropped') }}</b></template></I18nText>
           </p>
 
           <NAlert v-if="metrics.batch.lastError" type="warning" :bordered="false" style="margin-top:12px">
-            数据面最近一次错误：{{ metrics.batch.lastError }}
+            {{ t('cloud.metrics.lastError', { error: metrics.batch.lastError }) }}
           </NAlert>
         </template>
-        <p v-else class="hint">读取数据面状态失败，稍后自动重试。</p>
+        <p v-else class="hint">{{ t('cloud.metrics.readFailed') }}</p>
       </NCard>
 
       <!-- 断网记录：事后追溯「昨晚断了多久、丢没丢、补完没有」 -->
-      <NCard v-if="outages && outages.length" class="card" title="最近断网记录" :bordered="false">
+      <NCard v-if="outages && outages.length" class="card" :title="t('cloud.outages.title')" :bordered="false">
         <template #header-extra>
-          <span class="sm muted">最近 {{ outages.length }} 次</span>
+          <span class="sm muted">{{ t('cloud.outages.count', { count: outages.length }) }}</span>
         </template>
         <div class="outages">
           <div v-for="o in outages" :key="o.id" class="outage">
@@ -644,60 +638,68 @@ const dbTime = (v: string | undefined) =>
               <div v-if="o.note" class="sm muted">{{ o.note }}</div>
             </div>
             <div class="o-num sm muted">
-              峰值 {{ o.peakPending }} 条
+              {{ t('cloud.outages.peak', { count: o.peakPending }) }}
             </div>
           </div>
         </div>
       </NCard>
 
       <!-- 第二屏：接入参数 -->
-      <NCard class="card" title="接入参数" :bordered="false">
+      <NCard class="card" :title="t('cloud.form.title')" :bordered="false">
         <NForm label-placement="top" :disabled="saving || !tenant || tenant.source === 'unresolved'">
           <NFormItem v-bind="form.tenantId && tenantValidation.tenantError ? { validationStatus: 'error' as const } : {}">
             <template #label>
-              平台租户 ID
-              <NTag v-if="tenant?.bound" size="small" :bordered="false" style="margin-left:8px">已固定绑定</NTag>
+              {{ t('cloud.form.tenantId') }}
+              <NTag v-if="tenant?.bound" size="small" :bordered="false" style="margin-left:8px">{{ t('cloud.form.tenantBound') }}</NTag>
               <FieldHelp>
-                <p>由平台管理员提供。一套 Edge 固定归属一个租户，模板、物模型、命令及其他内置云端联动共用此配置。</p>
-                <p>租户 ID 只标识平台归属，不代替身份认证；MQTT 仍使用平台分配的完整 clientId 和凭据。</p>
-                <p>后续接入的 Cloud HTTP 接口同样复用此配置，不需要在各个功能中重复填写。</p>
+                <p>{{ t('cloud.form.tenantHelp1') }}</p>
+                <p>{{ t('cloud.form.tenantHelp2') }}</p>
+                <p>{{ t('cloud.form.tenantHelp3') }}</p>
               </FieldHelp>
             </template>
             <NInput v-model:value="form.tenantId" class="mono" :readonly="tenantReadOnly"
-                    :input-props="{ 'aria-label': '平台租户 ID', inputmode: 'numeric' }"
-                    placeholder="填写平台管理员提供的租户 ID" />
+                    :input-props="{ 'aria-label': t('cloud.form.tenantId'), inputmode: 'numeric' }"
+                    :placeholder="t('cloud.form.tenantPlaceholder')" />
             <template #feedback>
               <span v-if="form.tenantId && tenantValidation.tenantError">{{ tenantValidation.tenantError }}</span>
-              <span v-else-if="tenant?.source === 'legacy'" class="hint">已从既有 MQTT 身份迁移，请核对平台租户。清除云连接也会保留此归属。</span>
-              <span v-else-if="tenant?.bound" class="hint">此 Edge 固定归属该租户；清除云连接也会保留，不能在此切换租户。</span>
-              <span v-else class="hint">首次保存后固定绑定。请按平台提供的完整 ID 填写。</span>
+              <span v-else-if="tenant?.source === 'legacy'" class="hint">{{ t('cloud.form.tenantLegacy') }}</span>
+              <span v-else-if="tenant?.bound" class="hint">{{ t('cloud.form.tenantFixed') }}</span>
+              <span v-else class="hint">{{ t('cloud.form.tenantFirstSave') }}</span>
             </template>
           </NFormItem>
           <NFormItem>
             <template #label>
-              启用云对接
+              {{ t('cloud.form.enabled') }}
               <FieldHelp>
-                <p>关掉之后<b>不删除凭据</b>，只是断开连接、停止上行。</p>
-                <p class="fh-warn">关闭期间采集到的数据会进断网缓存，缓存写满后按部署时配置的策略取舍。
-                  清除连接凭据请使用「清除云连接」，租户归属仍会保留。</p>
+                <p><I18nText k="cloud.form.enabledHelp1"><template #keep><b>{{ t('cloud.form.enabledHelp1Keep') }}</b></template></I18nText></p>
+                <p class="fh-warn">{{ t('cloud.form.enabledHelp2') }}</p>
               </FieldHelp>
             </template>
-            <NSwitch v-model:value="form.enabled" />
+            <!-- 未配置时开关表示“保存后要不要连接”，不是当前状态；旁边写明，免得和上方“未配置”对不上 -->
+            <div class="switch-line">
+              <NSwitch v-model:value="form.enabled" />
+              <span class="hint">{{ form.enabled ? t('cloud.form.enabledOn') : t('cloud.form.enabledOff') }}</span>
+            </div>
           </NFormItem>
 
           <NFormItem>
             <template #label>
-              Broker 地址
+              {{ t('cloud.form.broker') }}
               <FieldHelp>
-                <p>ThingLinks 公有云默认主机 <code>{{ DEFAULT_BROKER_HOST }}</code>，
-                  明文端口 <code>11883</code>、加密端口 <code>11884</code>。自建平台按实际地址填。</p>
-                <p>加不加密<b>由左边的协议决定</b>：<code>mqtts</code>/<code>wss</code> 加密，
-                  <code>mqtt</code>/<code>ws</code> 不加密 —— 选了加密协议，下面的
-                  「传输加密（TLS）」那一段才会展开。走公网请务必用加密的，
-                  明文链路上的 MQTT 口令等于没有口令。</p>
-                <p>换协议时端口会跟着换成该协议的默认值，但<b>你自己改过的端口不会被动</b>。</p>
-                <p class="fh-warn">不要把账号口令填进主机格（<code>user:pass@host</code>），
-                  填到下面的用户名与口令里 —— 写进地址会让凭据同时躺在两处。</p>
+                <p><I18nText k="cloud.form.brokerHelp1">
+                  <template #host><code>{{ DEFAULT_BROKER_HOST }}</code></template>
+                  <template #plainPort><code>11883</code></template>
+                  <template #securePort><code>11884</code></template>
+                </I18nText></p>
+                <p><I18nText k="cloud.form.brokerHelp2">
+                  <template #decided><b>{{ t('cloud.form.brokerHelp2Decided') }}</b></template>
+                  <template #mqtts><code>mqtts</code></template>
+                  <template #wss><code>wss</code></template>
+                  <template #mqtt><code>mqtt</code></template>
+                  <template #ws><code>ws</code></template>
+                </I18nText></p>
+                <p><I18nText k="cloud.form.brokerHelp3"><template #kept><b>{{ t('cloud.form.brokerHelp3Kept') }}</b></template></I18nText></p>
+                <p class="fh-warn"><I18nText k="cloud.form.brokerHelp4"><template #example><code>user:pass@host</code></template></I18nText></p>
               </FieldHelp>
             </template>
             <!-- 协议下拉 + 主机 + 端口：手敲整条 URL 最容易错在协议和端口这两处 -->
@@ -709,7 +711,7 @@ const dbTime = (v: string | undefined) =>
                       :placeholder="DEFAULT_BROKER_HOST" />
               <span class="colon">:</span>
               <NInputNumber v-model:value="form.port" class="mono addr-port"
-                            :min="1" :max="65535" :show-button="false" placeholder="端口" />
+                            :min="1" :max="65535" :show-button="false" :placeholder="t('cloud.form.port')" />
               <NInput v-if="isWs(form.scheme)" v-model:value="form.path"
                       class="mono addr-path" placeholder="/mqtt" />
             </div>
@@ -717,16 +719,16 @@ const dbTime = (v: string | undefined) =>
               <span class="quick">
                 <!-- 无 href 的 a 默认不可聚焦，补 tabindex 与回车，别让只用键盘的人够不着 -->
                 <a tabindex="0" @click="useDefaultBroker(true)"
-                   @keydown.enter="useDefaultBroker(true)">用默认加密地址（11884）</a>
+                   @keydown.enter="useDefaultBroker(true)">{{ t('cloud.form.useDefaultSecure') }}</a>
                 <span class="sep">·</span>
                 <a tabindex="0" @click="useDefaultBroker(false)"
-                   @keydown.enter="useDefaultBroker(false)">用默认明文地址（11883）</a>
+                   @keydown.enter="useDefaultBroker(false)">{{ t('cloud.form.useDefaultPlain') }}</a>
                 <span class="sep">·</span>
                 <!-- 拼出来的整条地址就在眼前，省得人去脑补四段拼起来是什么样 -->
                 <span class="mono url">{{ brokerUrl }}</span>
                 <span class="sep">·</span>
                 <span :class="secure ? 'ok' : 'warn'">
-                  {{ secure ? '加密' : '明文' }}
+                  {{ secure ? t('cloud.encrypted') : t('cloud.plaintext') }}
                 </span>
               </span>
             </template>
@@ -738,25 +740,29 @@ const dbTime = (v: string | undefined) =>
               <template #label>
                 clientId
                 <FieldHelp>
-                  <p>平台分配的完整 <b>接入 ID@租户 ID</b>，后缀必须与上面的平台租户 ID 一致。</p>
-                  <p class="fh-warn">它与下面的「设备标识」<b>不是同一个值</b>（同一台网关实测差 1），
-                    互相代填会连不上，而且报错只说鉴权失败，看不出是这里错了。</p>
-                  <p>从云平台的设备详情页原样复制，不要自己拼。</p>
+                  <p><I18nText k="cloud.form.clientIdHelp1"><template #format><b>{{ t('cloud.form.clientIdHelp1Format') }}</b></template></I18nText></p>
+                  <p class="fh-warn"><I18nText k="cloud.form.clientIdHelp2"><template #notSame><b>{{ t('cloud.form.clientIdHelp2NotSame') }}</b></template></I18nText></p>
+                  <p>{{ t('cloud.form.clientIdHelp3') }}</p>
                 </FieldHelp>
               </template>
-              <NInput v-model:value="form.clientId" class="mono" placeholder="从平台设备详情复制完整 clientId" />
+              <NInput v-model:value="form.clientId" class="mono" :placeholder="t('cloud.form.clientIdPlaceholder')" />
               <template #feedback>
                 <span v-if="form.clientId && tenantValidation.clientIdError">{{ tenantValidation.clientIdError }}</span>
               </template>
             </NFormItem>
             <NFormItem style="flex:1;min-width:280px">
               <template #label>
-                设备标识
+                {{ t('cloud.form.deviceId') }}
                 <FieldHelp>
-                  <p>网关设备的 <code>deviceIdentification</code>，所有 topic 里用的就是它，
-                    例如 <code>/v1/devices/&lt;设备标识&gt;/datas</code>。</p>
-                  <p>不能含空格、<code>/</code>、<code>+</code>、<code>#</code> —— 会把 topic 切坏，
-                    而云端不会报错，只是收不到。</p>
+                  <p><I18nText k="cloud.form.deviceIdHelp1">
+                    <template #field><code>deviceIdentification</code></template>
+                    <template #example><code>{{ t('cloud.form.topicExample') }}</code></template>
+                  </I18nText></p>
+                  <p><I18nText k="cloud.form.deviceIdHelp2">
+                    <template #slash><code>/</code></template>
+                    <template #plus><code>+</code></template>
+                    <template #hash><code>#</code></template>
+                  </I18nText></p>
                 </FieldHelp>
               </template>
               <NInput v-model:value="form.deviceIdentification" class="mono" placeholder="edge-gw-01" />
@@ -764,47 +770,50 @@ const dbTime = (v: string | undefined) =>
           </NSpace>
 
           <NSpace :size="14">
-            <NFormItem style="flex:1;min-width:280px" label="MQTT 用户名">
+            <NFormItem style="flex:1;min-width:280px" :label="t('cloud.form.username')">
               <NInput v-model:value="form.username" class="mono" />
             </NFormItem>
             <NFormItem style="flex:1;min-width:280px">
               <template #label>
-                MQTT 口令
-                <span v-if="config?.secretsSet.password" class="kept">已设置 · 留空表示不修改</span>
+                {{ t('cloud.form.password') }}
+                <span v-if="config?.secretsSet.password" class="kept">{{ t('cloud.form.secretKept') }}</span>
               </template>
               <NInput v-model:value="form.password" type="password" show-password-on="click"
-                      :placeholder="config?.secretsSet.password ? '留空表示不修改' : ''" />
+                      :placeholder="config?.secretsSet.password ? t('cloud.form.keepBlank') : ''" />
             </NFormItem>
           </NSpace>
 
           <NFormItem>
             <template #label>
               signKey
-              <span v-if="config?.secretsSet.signKey" class="kept">已设置 · 留空表示不修改</span>
+              <span v-if="config?.secretsSet.signKey" class="kept">{{ t('cloud.form.secretKept') }}</span>
               <FieldHelp>
-                <p>每条上行报文的 <code>dataSign</code> 都由它算出：
-                  <code>sha256(时间戳 + ":" + signKey)</code>。</p>
-                <p class="fh-warn">填错<b>不会连不上</b>，只是云端每条都验签失败、数据全被丢弃 ——
-                  现场表现为「连接正常但平台看不到数据」，很难查。</p>
+                <p><I18nText k="cloud.form.signKeyHelp1">
+                  <template #field><code>dataSign</code></template>
+                  <template #formula><code>{{ t('cloud.form.signKeyFormula') }}</code></template>
+                </I18nText></p>
+                <p class="fh-warn"><I18nText k="cloud.form.signKeyHelp2"><template #stillConnects><b>{{ t('cloud.form.signKeyHelp2Connects') }}</b></template></I18nText></p>
               </FieldHelp>
             </template>
             <NInput v-model:value="form.signKey" type="password" show-password-on="click"
-                    :placeholder="config?.secretsSet.signKey ? '留空表示不修改' : ''" />
+                    :placeholder="config?.secretsSet.signKey ? t('cloud.form.keepBlank') : ''" />
           </NFormItem>
 
           <NSpace :size="14">
             <NFormItem style="flex:1;min-width:280px">
               <template #label>
-                报文加密
+                {{ t('cloud.form.cipher') }}
                 <FieldHelp>
-                  <p>决定 <code>dataBody</code> 是否加密传输，必须与云端产品配置<b>完全一致</b>。</p>
-                  <p>加密算法为 CBC + PKCS5Padding，密钥与初始向量按 UTF-8 取字节：
-                    SM4 密钥 16 字节，AES 密钥 16/24/32 字节，初始向量固定 16 字节。</p>
+                  <p><I18nText k="cloud.form.cipherHelp1">
+                    <template #field><code>dataBody</code></template>
+                    <template #exact><b>{{ t('cloud.form.cipherHelp1Exact') }}</b></template>
+                  </I18nText></p>
+                  <p>{{ t('cloud.form.cipherHelp2') }}</p>
                 </FieldHelp>
               </template>
               <NSelect v-model:value="form.cipherFlag" :options="CIPHER_OPTIONS" />
             </NFormItem>
-            <NFormItem style="flex:1;min-width:280px" label="上行 QoS">
+            <NFormItem style="flex:1;min-width:280px" :label="t('cloud.form.qos')">
               <NSelect v-model:value="form.qos" :options="QOS_OPTIONS" />
             </NFormItem>
           </NSpace>
@@ -813,29 +822,30 @@ const dbTime = (v: string | undefined) =>
             <NFormItem style="flex:1;min-width:280px">
               <template #label>
                 encryptKey
-                <span v-if="config?.secretsSet.encryptKey" class="kept">已设置 · 留空表示不修改</span>
+                <span v-if="config?.secretsSet.encryptKey" class="kept">{{ t('cloud.form.secretKept') }}</span>
               </template>
               <NInput v-model:value="form.encryptKey" type="password" show-password-on="click"
-                      :placeholder="config?.secretsSet.encryptKey ? '留空表示不修改' : ''" />
+                      :placeholder="config?.secretsSet.encryptKey ? t('cloud.form.keepBlank') : ''" />
             </NFormItem>
             <NFormItem style="flex:1;min-width:280px">
               <template #label>
                 encryptVector
-                <span v-if="config?.secretsSet.encryptVector" class="kept">已设置 · 留空表示不修改</span>
+                <span v-if="config?.secretsSet.encryptVector" class="kept">{{ t('cloud.form.secretKept') }}</span>
               </template>
               <NInput v-model:value="form.encryptVector" type="password" show-password-on="click"
-                      :placeholder="config?.secretsSet.encryptVector ? '留空表示不修改' : ''" />
+                      :placeholder="config?.secretsSet.encryptVector ? t('cloud.form.keepBlank') : ''" />
             </NFormItem>
           </NSpace>
 
           <NFormItem>
             <template #label>
-              Topic 协议版本
+              {{ t('cloud.form.topicVersion') }}
               <FieldHelp>
-                <p>topic 首段，当前为 <code>v1</code>，例如
-                  <code>/v1/devices/&lt;设备标识&gt;/datas</code>。除非平台明确要求，保持默认。</p>
-                <p class="fh-warn">它<b>不是</b> MQTT 版本 —— MQTT 版本在下面的「连接参数」里。
-                  两者名字挨着，改错了会连不上，而报错看不出是哪一个。</p>
+                <p><I18nText k="cloud.form.topicVersionHelp1">
+                  <template #version><code>v1</code></template>
+                  <template #example><code>{{ t('cloud.form.topicExample') }}</code></template>
+                </I18nText></p>
+                <p class="fh-warn"><I18nText k="cloud.form.topicVersionHelp2"><template #not><b>{{ t('cloud.form.topicVersionHelp2Not') }}</b></template></I18nText></p>
               </FieldHelp>
             </template>
             <NInput v-model:value="form.protocolVersion" class="mono ver-input" />
@@ -843,41 +853,35 @@ const dbTime = (v: string | undefined) =>
 
           <!-- ── 连接参数。写死在代码里的时候现场没得调，这几项恰恰是要按现场调的 ── -->
           <h4 class="sec">
-            连接参数
+            {{ t('cloud.connection.title') }}
             <FieldHelp>
-              <p>这几项决定<b>怎么连</b>，不决定连上之后发什么。默认值就是这些参数
-                可配之前写死的那一组，不动它与升级前的行为完全一致。</p>
+              <p><I18nText k="cloud.connection.help"><template #how><b>{{ t('cloud.connection.helpHow') }}</b></template></I18nText></p>
             </FieldHelp>
           </h4>
 
           <NSpace :size="14">
             <NFormItem style="flex:1;min-width:280px">
               <template #label>
-                MQTT 版本
+                {{ t('cloud.connection.mqttVersion') }}
                 <FieldHelp>
-                  <p>默认 <b>5.0</b>。ThingLinks 云支持 5.0，保持默认即可。</p>
-                  <p>只有在云侧或中间的网关/负载均衡不认 5.0 时才往下调 ——
-                    表现是连接被拒或握手后立刻断开，而不是连上了没数据。</p>
-                  <p class="fh-warn">3.1 是给老旧网关兜底的，除非对方明确要求，
-                    不要选它：没有会话过期、没有原因码，出了问题什么都查不到。</p>
+                  <p><I18nText k="cloud.connection.mqttVersionHelp1"><template #version><b>5.0</b></template></I18nText></p>
+                  <p>{{ t('cloud.connection.mqttVersionHelp2') }}</p>
+                  <p class="fh-warn">{{ t('cloud.connection.mqttVersionHelp3') }}</p>
                 </FieldHelp>
               </template>
               <NSelect v-model:value="form.connection.mqttVersion" :options="MQTT_VERSION_OPTIONS" />
             </NFormItem>
             <NFormItem style="flex:1;min-width:280px">
               <template #label>
-                心跳间隔
+                {{ t('cloud.connection.keepalive') }}
                 <FieldHelp>
-                  <p>每隔这么久发一次 PINGREQ，让链路上的设备知道连接还活着。默认 60 秒。</p>
-                  <p><b>什么时候要调小</b>：中间过 NAT 网关或 4G 拨号的现场，
-                    空闲连接常在 60 秒左右被回收 —— 表现是「看着在线，数据却发不出去」，
-                    压到 30 甚至 20 秒就好了。</p>
-                  <p class="fh-warn">填 0 表示不发心跳。链路被无声掐断后，
-                    要等到下一次发数据失败才会发现，不确定的话别用。</p>
+                  <p>{{ t('cloud.connection.keepaliveHelp1') }}</p>
+                  <p><I18nText k="cloud.connection.keepaliveHelp2"><template #when><b>{{ t('cloud.connection.keepaliveHelp2When') }}</b></template></I18nText></p>
+                  <p class="fh-warn">{{ t('cloud.connection.keepaliveHelp3') }}</p>
                 </FieldHelp>
               </template>
               <NInputNumber v-model:value="form.connection.keepaliveSec" :min="0" :max="65535">
-                <template #suffix>秒</template>
+                <template #suffix>{{ t('cloud.connection.seconds') }}</template>
               </NInputNumber>
             </NFormItem>
           </NSpace>
@@ -885,41 +889,38 @@ const dbTime = (v: string | undefined) =>
           <NSpace :size="14">
             <NFormItem style="flex:1;min-width:280px">
               <template #label>
-                连接超时
+                {{ t('cloud.connection.connectTimeout') }}
                 <FieldHelp>
-                  <p>一次连接尝试等多久算失败，默认 15 秒。卫星或窄带链路可以放大到 30 以上。</p>
+                  <p>{{ t('cloud.connection.connectTimeoutHelp') }}</p>
                 </FieldHelp>
               </template>
               <NInputNumber v-model:value="form.connection.connectTimeoutSec" :min="1" :max="300">
-                <template #suffix>秒</template>
+                <template #suffix>{{ t('cloud.connection.seconds') }}</template>
               </NInputNumber>
             </NFormItem>
             <NFormItem style="flex:1;min-width:280px">
               <template #label>
-                重连周期
+                {{ t('cloud.connection.reconnectPeriod') }}
                 <FieldHelp>
-                  <p>断开后每隔这么久重试一次，默认 5000 毫秒。</p>
-                  <p>4G 弱网现场可以放大到 10000 以上：重连本身也要占上行带宽，
-                    在本来就不通的链路上密集重试只会让恢复更慢。</p>
+                  <p>{{ t('cloud.connection.reconnectPeriodHelp1') }}</p>
+                  <p>{{ t('cloud.connection.reconnectPeriodHelp2') }}</p>
                 </FieldHelp>
               </template>
               <NInputNumber
                 v-model:value="form.connection.reconnectPeriodMs"
                 :min="500" :max="300000" :step="500"
                 :disabled="!form.connection.autoReconnect">
-                <template #suffix>毫秒</template>
+                <template #suffix>{{ t('cloud.connection.milliseconds') }}</template>
               </NInputNumber>
             </NFormItem>
           </NSpace>
 
           <NFormItem>
             <template #label>
-              自动重连
+              {{ t('cloud.connection.autoReconnect') }}
               <FieldHelp>
-                <p>默认开启。断开后按上面的周期一直重试，直到连上。</p>
-                <p class="fh-warn">关掉之后断线就<b>不再自己恢复</b>，要人来点「重新连接」。
-                  现场没人值守，关掉等于断一次就一直断着 —— 数据会一路堆在断网缓存里
-                  直到写满。除非在排查问题，否则不要关。</p>
+                <p>{{ t('cloud.connection.autoReconnectHelp1') }}</p>
+                <p class="fh-warn"><I18nText k="cloud.connection.autoReconnectHelp2"><template #noRecover><b>{{ t('cloud.connection.autoReconnectHelp2NoRecover') }}</b></template></I18nText></p>
               </FieldHelp>
             </template>
             <NSwitch v-model:value="form.connection.autoReconnect" />
@@ -927,86 +928,85 @@ const dbTime = (v: string | undefined) =>
 
           <NAlert v-if="!form.connection.autoReconnect" type="warning" :bordered="false"
                   style="margin-bottom:14px">
-            已关闭自动重连：断开后不会自己恢复，需要人工点「重新连接」。
-            无人值守的现场请开着它。
+            {{ t('cloud.connection.autoReconnectOff') }}
           </NAlert>
 
           <!-- ── 传输加密。与上面的「报文加密」是两回事，标题里就把话说清楚 ── -->
           <h4 class="sec">
-            传输加密（TLS）
+            {{ t('cloud.tls.title') }}
             <FieldHelp>
-              <p>这一段管的是 <b>链路</b> 加不加密、认不认得对方，与上面的
-                「报文加密」是两回事：那个管 <code>dataBody</code> 的密文，
-                <b>两者可以同时开</b>，也常常同时开。</p>
-              <p>是否启用由 Broker 地址的协议决定；这里配的是<b>拿什么证书去校验</b>。</p>
+              <p><I18nText k="cloud.tls.help1">
+                <template #link><b>{{ t('cloud.tls.help1Link') }}</b></template>
+                <template #field><code>dataBody</code></template>
+                <template #both><b>{{ t('cloud.tls.help1Both') }}</b></template>
+              </I18nText></p>
+              <p><I18nText k="cloud.tls.help2"><template #what><b>{{ t('cloud.tls.help2What') }}</b></template></I18nText></p>
             </FieldHelp>
           </h4>
 
           <p v-if="!secure" class="hint">
-            当前地址是明文协议，TLS 设置不参与连接。
-            需要加密请把地址改成 <code class="mono">mqtts://</code> 或
-            <code class="mono">wss://</code>（
-            <a class="quick" tabindex="0" @click="useDefaultBroker(true)"
-               @keydown.enter="useDefaultBroker(true)">用默认加密地址</a>）。
+            <I18nText k="cloud.tls.plainNotice">
+              <template #mqtts><code class="mono">mqtts://</code></template>
+              <template #wss><code class="mono">wss://</code></template>
+              <template #link><a class="quick" tabindex="0" @click="useDefaultBroker(true)"
+                 @keydown.enter="useDefaultBroker(true)">{{ t('cloud.tls.useDefaultSecure') }}</a></template>
+            </I18nText>
           </p>
 
           <NAlert v-if="willDropCerts" type="warning" :bordered="false" style="margin:10px 0">
-            地址已改为明文协议，保存后会<b>清除已保存的证书与客户端私钥</b>。
-            证书通常要向运维重新索取，改回加密地址前请先确认这是你想要的。
+            <I18nText k="cloud.tls.dropCerts"><template #clear><b>{{ t('cloud.tls.dropCertsClear') }}</b></template></I18nText>
           </NAlert>
 
           <template v-if="secure">
             <NSpace :size="14">
               <NFormItem style="flex:1;min-width:280px">
                 <template #label>
-                  证书模式
+                  {{ t('cloud.tls.mode') }}
                   <FieldHelp>
-                    <p><b>系统根证书</b>：云平台用的是公网 CA 签发的证书（多数公有云如此），
-                      不用传任何文件。</p>
-                    <p><b>自签 CA</b>：私有化部署最常见 —— 平台证书由自家 CA 签发，
-                      系统根证书里没有它，必须把 CA 传上来。</p>
-                    <p><b>双向认证</b>：平台还要反过来验网关的身份，需要客户端证书与私钥。
-                      没被明确要求就不必选。</p>
+                    <p><I18nText k="cloud.tls.modeHelpSystem"><template #name><b>{{ t('cloud.tls.modeSystem') }}</b></template></I18nText></p>
+                    <p><I18nText k="cloud.tls.modeHelpCa"><template #name><b>{{ t('cloud.tls.modeCa') }}</b></template></I18nText></p>
+                    <p><I18nText k="cloud.tls.modeHelpMutual"><template #name><b>{{ t('cloud.tls.modeMutual') }}</b></template></I18nText></p>
                   </FieldHelp>
                 </template>
                 <NSelect v-model:value="form.tls.mode" :options="TLS_MODE_OPTIONS" />
               </NFormItem>
               <NFormItem style="flex:1;min-width:280px">
                 <template #label>
-                  SNI 主机名
+                  {{ t('cloud.tls.sni') }}
                   <FieldHelp>
-                    <p>留空即用地址里的主机名，绝大多数情况留空。</p>
-                    <p>只有一种情况要填：<b>用 IP 连、而证书签的是域名</b>。
-                      不填会报「主机名不匹配」，填了才对得上。</p>
+                    <p>{{ t('cloud.tls.sniHelp1') }}</p>
+                    <p><I18nText k="cloud.tls.sniHelp2"><template #case><b>{{ t('cloud.tls.sniHelp2Case') }}</b></template></I18nText></p>
                   </FieldHelp>
                 </template>
-                <NInput v-model:value="form.tls.servername" class="mono" placeholder="留空即用地址里的主机名" />
+                <NInput v-model:value="form.tls.servername" class="mono" :placeholder="t('cloud.tls.sniPlaceholder')" />
               </NFormItem>
             </NSpace>
 
             <template v-if="needsCa">
               <NFormItem>
                 <template #label>
-                  CA 证书
-                  <span v-if="config?.tls.ca" class="kept">已上传 · 留空表示不修改</span>
+                  {{ t('cloud.tls.ca') }}
+                  <span v-if="config?.tls.ca" class="kept">{{ t('cloud.tls.uploadedKept') }}</span>
                   <FieldHelp>
-                    <p>用来验证<b>平台</b>证书的那份根证书，通常叫 <code>ca.crt</code>
-                      或 <code>ca.pem</code>，由平台运维提供。</p>
-                    <p>可以是一整条链（根 + 中间），直接把多段 PEM 拼在一起即可。</p>
-                    <p class="fh-warn">别把平台的服务器证书当 CA 传上来 —— 两个文件长得很像，
-                      传错了握手只会报一句看不出所以然的错。</p>
+                    <p><I18nText k="cloud.tls.caHelp1">
+                      <template #platform><b>{{ t('cloud.tls.caHelp1Platform') }}</b></template>
+                      <template #crt><code>ca.crt</code></template>
+                      <template #pem><code>ca.pem</code></template>
+                    </I18nText></p>
+                    <p>{{ t('cloud.tls.caHelp2') }}</p>
+                    <p class="fh-warn">{{ t('cloud.tls.caHelp3') }}</p>
                   </FieldHelp>
                 </template>
                 <div class="pem">
                   <NInput v-model:value="form.tls.ca" type="textarea" class="mono pem-in"
-                          :rows="3" :placeholder="config?.tls.ca ? '留空表示不修改' : '-----BEGIN CERTIFICATE-----'" />
-                  <NButton size="small" @click="pickPem('ca')">选择文件…</NButton>
+                          :rows="3" :placeholder="config?.tls.ca ? t('cloud.form.keepBlank') : '-----BEGIN CERTIFICATE-----'" />
+                  <NButton size="small" @click="pickPem('ca')">{{ t('cloud.tls.chooseFile') }}</NButton>
                 </div>
                 <template v-if="config?.tls.ca" #feedback>
                   <span class="cert">
                     <b>{{ config.tls.ca.subject }}</b>
                     <span class="sep">·</span>{{ certValid(config.tls.ca) }}
-                    <span v-if="config.tls.ca.expired" class="warn">（已过期）</span>
+                    <span v-if="config.tls.ca.expired" class="warn">{{ t('cloud.tls.expired') }}</span>
                     <span class="sep">·</span>
                     <span class="fp mono">{{ config.tls.ca.fingerprint }}</span>
                   </span>
@@ -1017,25 +1017,23 @@ const dbTime = (v: string | undefined) =>
             <template v-if="needsClientCert">
               <NFormItem>
                 <template #label>
-                  客户端证书
-                  <span v-if="config?.tls.cert" class="kept">已上传 · 留空表示不修改</span>
+                  {{ t('cloud.tls.clientCert') }}
+                  <span v-if="config?.tls.cert" class="kept">{{ t('cloud.tls.uploadedKept') }}</span>
                   <FieldHelp>
-                    <p>本网关的身份证明，平台用它来认这台设备，通常叫
-                      <code>client.crt</code>。</p>
-                    <p>必须与下面的私钥<b>来自同一次签发</b> —— 配错了两份文件各自都合法，
-                      只有配到一起才不对，保存时会当场告诉你。</p>
+                    <p><I18nText k="cloud.tls.clientCertHelp1"><template #file><code>client.crt</code></template></I18nText></p>
+                    <p><I18nText k="cloud.tls.clientCertHelp2"><template #same><b>{{ t('cloud.tls.clientCertHelp2Same') }}</b></template></I18nText></p>
                   </FieldHelp>
                 </template>
                 <div class="pem">
                   <NInput v-model:value="form.tls.cert" type="textarea" class="mono pem-in"
-                          :rows="3" :placeholder="config?.tls.cert ? '留空表示不修改' : '-----BEGIN CERTIFICATE-----'" />
-                  <NButton size="small" @click="pickPem('cert')">选择文件…</NButton>
+                          :rows="3" :placeholder="config?.tls.cert ? t('cloud.form.keepBlank') : '-----BEGIN CERTIFICATE-----'" />
+                  <NButton size="small" @click="pickPem('cert')">{{ t('cloud.tls.chooseFile') }}</NButton>
                 </div>
                 <template v-if="config?.tls.cert" #feedback>
                   <span class="cert">
                     <b>{{ config.tls.cert.subject }}</b>
                     <span class="sep">·</span>{{ certValid(config.tls.cert) }}
-                    <span v-if="config.tls.cert.expired" class="warn">（已过期）</span>
+                    <span v-if="config.tls.cert.expired" class="warn">{{ t('cloud.tls.expired') }}</span>
                     <span class="sep">·</span>
                     <span class="fp mono">{{ config.tls.cert.fingerprint }}</span>
                   </span>
@@ -1044,32 +1042,31 @@ const dbTime = (v: string | undefined) =>
 
               <NFormItem>
                 <template #label>
-                  客户端私钥
-                  <span v-if="config?.secretsSet.tlsKey" class="kept">已设置 · 留空表示不修改</span>
+                  {{ t('cloud.tls.clientKey') }}
+                  <span v-if="config?.secretsSet.tlsKey" class="kept">{{ t('cloud.form.secretKept') }}</span>
                   <FieldHelp>
-                    <p>与上面的客户端证书配对的私钥，通常叫 <code>client.key</code>。
-                      与口令同级加密存储，界面永远读不回。</p>
-                    <p class="fh-warn">必须是<b>未加密</b>的 PEM。带口令保护的私钥请先解密：
-                      <code>openssl pkcs8 -topk8 -nocrypt -in enc.key -out plain.key</code></p>
+                    <p><I18nText k="cloud.tls.clientKeyHelp1"><template #file><code>client.key</code></template></I18nText></p>
+                    <p class="fh-warn"><I18nText k="cloud.tls.clientKeyHelp2">
+                      <template #unencrypted><b>{{ t('cloud.tls.clientKeyHelp2Unencrypted') }}</b></template>
+                      <template #command><code>openssl pkcs8 -topk8 -nocrypt -in enc.key -out plain.key</code></template>
+                    </I18nText></p>
                   </FieldHelp>
                 </template>
                 <div class="pem">
                   <NInput v-model:value="form.tls.key" type="textarea" class="mono pem-in"
-                          :rows="3" :placeholder="config?.secretsSet.tlsKey ? '留空表示不修改' : '-----BEGIN PRIVATE KEY-----'" />
-                  <NButton size="small" @click="pickPem('key')">选择文件…</NButton>
+                          :rows="3" :placeholder="config?.secretsSet.tlsKey ? t('cloud.form.keepBlank') : '-----BEGIN PRIVATE KEY-----'" />
+                  <NButton size="small" @click="pickPem('key')">{{ t('cloud.tls.chooseFile') }}</NButton>
                 </div>
               </NFormItem>
             </template>
 
             <NFormItem>
               <template #label>
-                校验服务端证书
+                {{ t('cloud.tls.verify') }}
                 <FieldHelp>
-                  <p>默认开启，<b>不要关</b>。</p>
-                  <p class="fh-warn">关掉之后链路仍然加密，但<b>不再验证对方是谁</b> ——
-                    任何人只要能劫持流量就能冒充云平台，把这台网关的数据收走、
-                    再往下发命令，而界面上一切正常。</p>
-                  <p>证书报错的正确解法是把 CA 传上来（选「自签 CA」），不是关掉校验。</p>
+                  <p><I18nText k="cloud.tls.verifyHelp1"><template #dont><b>{{ t('cloud.tls.verifyHelp1Dont') }}</b></template></I18nText></p>
+                  <p class="fh-warn"><I18nText k="cloud.tls.verifyHelp2"><template #noVerify><b>{{ t('cloud.tls.verifyHelp2NoVerify') }}</b></template></I18nText></p>
+                  <p>{{ t('cloud.tls.verifyHelp3') }}</p>
                 </FieldHelp>
               </template>
               <NSwitch v-model:value="form.tls.rejectUnauthorized" />
@@ -1077,25 +1074,23 @@ const dbTime = (v: string | undefined) =>
 
             <NAlert v-if="!form.tls.rejectUnauthorized" type="warning" :bordered="false"
                     style="margin-bottom:14px">
-              已关闭服务端证书校验：链路仍加密，但<b>无法确认对方是不是真的云平台</b>，
-              中间人可冒充。仅限内网自测，生产现场请改用「自签 CA」并传入 CA 证书。
+              <I18nText k="cloud.tls.verifyOff"><template #cannot><b>{{ t('cloud.tls.verifyOffCannot') }}</b></template></I18nText>
             </NAlert>
           </template>
 
           <NAlert type="info" :bordered="false">
-            口令、密钥与客户端私钥加密存储，界面永远读不回明文（证书只回摘要）；
-            保存后会立即应用，无需重启。
+            {{ t('cloud.secretsInfo') }}
           </NAlert>
         </NForm>
 
         <template #footer>
           <NSpace justify="space-between" align="center">
             <span v-if="config" class="muted sm">
-              上次修改 {{ dbTime(config.updatedAt) }} · {{ config.updatedBy }}
+              {{ t('cloud.footer.updated', { time: dbTime(config.updatedAt), user: config.updatedBy }) }}
             </span>
-            <span v-else class="muted sm">尚未配置</span>
+            <span v-else class="muted sm">{{ t('cloud.footer.notConfigured') }}</span>
             <NButton type="primary" :loading="saving" :disabled="!!saveBlock" :title="saveBlock"
-                     @click="save">{{ form.enabled ? '保存并连接' : '保存配置' }}</NButton>
+                     @click="save">{{ form.enabled ? t('cloud.footer.saveConnect') : t('cloud.footer.saveOnly') }}</NButton>
           </NSpace>
         </template>
       </NCard>
@@ -1105,21 +1100,21 @@ const dbTime = (v: string | undefined) =>
 
 <style scoped>
 .page { display: flex; flex-direction: column; gap: 18px; }
-.bar h2 { margin: 0; font-size: 23px; font-weight: 650; letter-spacing: -.02em; color: var(--primary); }
-.bar .sub { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
+.switch-line { display: flex; align-items: center; gap: 10px; }
+.bar h2 { margin: 0; font-size: var(--fs-xl); font-weight: 600; }
 .card { border-radius: var(--r); box-shadow: var(--shadow); margin-bottom: 16px; }
 .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.head h3 { margin: 0; font-size: 14px; }
+.head h3 { margin: 0; font-size: var(--fs-md); }
 h4.sec {
   display: flex; align-items: center; gap: 8px;
-  margin: 18px 0 8px; font-size: 13px; color: var(--text-2);
+  margin: 18px 0 8px; font-size: var(--fs-sm); color: var(--text-2);
 }
-.lim { font-size: 11.5px; color: var(--muted); font-weight: 400; }
+.lim { font-size: var(--fs-xs); color: var(--muted); font-weight: 400; }
 .num.warn { color: var(--warning); }
 .num.bad { color: var(--error); }
-.hint { font-size: 12px; color: var(--muted); line-height: 1.7; margin: 0; }
+.hint { font-size: var(--fs-xs); color: var(--muted); line-height: 1.7; margin: 0; }
 .hint.sec { margin-top: 18px; }
-.corruption-details { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 10px; font-size: 12px; }
+.corruption-details { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 10px; font-size: var(--fs-xs); }
 .recovery-guide { margin-top: 12px; }
 .recovery-guide summary { width: fit-content; padding: 4px 10px; border: 1px solid currentColor;
   border-radius: 4px; cursor: pointer; font-weight: 500; }
@@ -1134,7 +1129,7 @@ h4.sec {
 .dot.s-success { background: var(--success); }
 .dot.s-error { background: var(--error); }
 .dot.s-warning { background: var(--warning); }
-.st-text { font-size: 15px; font-weight: 600; }
+.st-text { font-size: var(--fs-lg); font-weight: 600; }
 .st-text.t-success { color: var(--success); }
 .st-text.t-error { color: var(--error); }
 .st-text.t-warning { color: var(--warning); }
@@ -1142,7 +1137,7 @@ h4.sec {
 /* 状态明细：窄屏自动降到两列或一列，不横向挤 */
 .kv {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-  gap: 10px 20px; margin-top: 14px; font-size: 12.5px;
+  gap: 10px 20px; margin-top: 14px; font-size: var(--fs-sm);
 }
 .kv > div { display: flex; justify-content: space-between; gap: 10px; }
 .lb { color: var(--muted); }
@@ -1150,7 +1145,7 @@ h4.sec {
 
 /* 一键填地址 / 当前是否加密。放在输入框的 feedback 位，不占额外一行。
    下方留白是必要的：贴着下一个字段时，这行会被读成下一个字段的说明 */
-.quick { display: inline-block; padding-bottom: 8px; font-size: 11.5px; color: var(--muted); }
+.quick { display: inline-block; padding-bottom: 8px; font-size: var(--fs-xs); color: var(--muted); }
 .quick a, a.quick { color: var(--primary); cursor: pointer; }
 .quick a:hover, a.quick:hover { text-decoration: underline; }
 .quick a:focus-visible, a.quick:focus-visible {
@@ -1163,14 +1158,14 @@ h4.sec {
 /* PEM 输入：文本框占满，选文件的按钮贴在右侧顶端 */
 .pem { display: flex; align-items: flex-start; gap: 10px; width: 100%; }
 .pem-in { flex: 1; }
-.pem-in :deep(textarea) { font-size: 11.5px; line-height: 1.5; }
+.pem-in :deep(textarea) { font-size: var(--fs-xs); line-height: 1.5; }
 
 /* 已存证书的摘要。指纹很长，窄屏时让它自己断行而不是把卡片撑宽 */
-.cert { font-size: 11.5px; color: var(--muted); }
+.cert { font-size: var(--fs-xs); color: var(--muted); }
 .cert .fp { word-break: break-all; opacity: .8; }
-.sm { font-size: 12px; }
+.sm { font-size: var(--fs-xs); }
 /* 「已设置」提示紧跟在标签后面，弱化处理，不跟字段名抢注意力 */
-.kept { margin-left: 8px; font-size: 11.5px; font-weight: 400; color: var(--muted); }
+.kept { margin-left: 8px; font-size: var(--fs-xs); font-weight: 400; color: var(--muted); }
 .ver-input { max-width: 160px; }
 
 /* 协议 + 主机 + 端口（+ ws 的 path）排成一行，窄屏时端口和 path 换行不挤主机 */
@@ -1189,8 +1184,8 @@ h4.sec {
 .outages { display: flex; flex-direction: column; gap: 10px; }
 .outage { display: flex; align-items: flex-start; gap: 10px; }
 .o-main { flex: 1; min-width: 0; }
-.o-when { font-size: 11.5px; color: var(--muted); }
-.o-text { font-size: 12.5px; margin-top: 1px; }
+.o-when { font-size: var(--fs-xs); color: var(--muted); }
+.o-text { font-size: var(--fs-sm); margin-top: 1px; }
 .o-num { white-space: nowrap; padding-top: 12px; }
 
 </style>

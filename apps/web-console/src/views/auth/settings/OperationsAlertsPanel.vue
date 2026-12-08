@@ -10,6 +10,7 @@ import { ApiError } from '../../../api/client';
 import { can, loadPermissions } from '../../../api/permissions';
 import { createSettingsDraft } from './draft-state';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { formatTime, t, type Key } from '../../../i18n/index.ts';
 
 const draft = createSettingsDraft<AlertConfig>();
 const form = draft.value;
@@ -28,23 +29,24 @@ const manage = computed(() => can('system:manage'));
 const message = useMessage();
 let disposed = false;
 
+/** label 存词典键，渲染时再翻译 */
 const fields = [
-  { key: 'cloudOfflineSec', label: '云连接断开持续时间（秒）', min: 10, max: 86400 },
-  { key: 'spoolPercent', label: '缓存占用告警阈值（%）', min: 10, max: 100 },
-  { key: 'diskPercent', label: '数据盘占用告警阈值（%）', min: 50, max: 99 },
-  { key: 'debounceSec', label: '异常持续确认（秒）', min: 5, max: 3600 },
-  { key: 'recoverySec', label: '恢复持续确认（秒）', min: 5, max: 3600 },
-  { key: 'restartCount', label: '窗口内重启次数', min: 1, max: 100 },
-  { key: 'restartWindowSec', label: '重启观察窗口（秒）', min: 60, max: 86400 },
-  { key: 'certificateDays', label: '证书提前提醒（天）', min: 1, max: 365 },
-  { key: 'retentionDays', label: '已处理事件保留（天）', min: 1, max: 365 },
-] as const;
+  { key: 'cloudOfflineSec', label: 'settings.alerts.fields.cloudOfflineSec', min: 10, max: 86400 },
+  { key: 'spoolPercent', label: 'settings.alerts.fields.spoolPercent', min: 10, max: 100 },
+  { key: 'diskPercent', label: 'settings.alerts.fields.diskPercent', min: 50, max: 99 },
+  { key: 'debounceSec', label: 'settings.alerts.fields.debounceSec', min: 5, max: 3600 },
+  { key: 'recoverySec', label: 'settings.alerts.fields.recoverySec', min: 5, max: 3600 },
+  { key: 'restartCount', label: 'settings.alerts.fields.restartCount', min: 1, max: 100 },
+  { key: 'restartWindowSec', label: 'settings.alerts.fields.restartWindowSec', min: 60, max: 86400 },
+  { key: 'certificateDays', label: 'settings.alerts.fields.certificateDays', min: 1, max: 365 },
+  { key: 'retentionDays', label: 'settings.alerts.fields.retentionDays', min: 1, max: 365 },
+] as const satisfies ReadonlyArray<{ key: keyof AlertConfig; label: Key; min: number; max: number }>;
 const cloudFields = [
-  { key: 'productIdentification', label: '网关产品标识' },
-  { key: 'versionNo', label: '网关绑定版本' },
-  { key: 'serviceCode', label: '运维服务编码' },
-  { key: 'propertyCode', label: '事件文本属性编码' },
-] as const;
+  { key: 'productIdentification', label: 'settings.alerts.cloudFields.productIdentification' },
+  { key: 'versionNo', label: 'settings.alerts.cloudFields.versionNo' },
+  { key: 'serviceCode', label: 'settings.alerts.cloudFields.serviceCode' },
+  { key: 'propertyCode', label: 'settings.alerts.cloudFields.propertyCode' },
+] as const satisfies ReadonlyArray<{ key: keyof AlertConfig['cloud']; label: Key }>;
 
 function update(key: keyof AlertConfig, value: unknown) {
   if (form.value) form.value = { ...form.value, [key]: value };
@@ -64,7 +66,7 @@ async function refreshConfig() {
     const r = await alertsApi.config();
     if (draft.receive(r, r.revision, ticket)) current.value = r;
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '读取告警配置失败';
+    error.value = e instanceof Error ? e.message : t('settings.alerts.loadFailed');
   } finally {
     loading.value = false;
   }
@@ -91,7 +93,7 @@ async function refreshEvents(older = false) {
         : r;
     }
   } catch (e) {
-    if (!disposed) eventsError.value = e instanceof Error ? e.message : '读取告警记录失败';
+    if (!disposed) eventsError.value = e instanceof Error ? e.message : t('settings.alerts.eventsLoadFailed');
   } finally {
     eventsLoading.value = false;
   }
@@ -105,10 +107,10 @@ async function save() {
     const r = await alertsApi.save({ ...form.value, revision: draft.revision.value! });
     current.value = r;
     draft.committed(r, r.revision);
-    message.success('告警策略已保存，下一轮检测生效');
+    message.success(t('settings.alerts.saved'));
     await refreshEvents();
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存失败';
+    error.value = e instanceof Error ? e.message : t('common.saveFailed');
     if (e instanceof ApiError && e.status === 409) {
       saving.value = false;
       await refreshConfig();
@@ -124,18 +126,26 @@ async function test() {
   testing.value = true;
   try {
     await alertsApi.test();
-    message.success('测试事件已记录，请在记录中查看上报状态');
+    message.success(t('settings.alerts.testRecorded'));
     await refreshEvents();
   } catch (e) {
-    eventsError.value = e instanceof Error ? e.message : '生成测试事件失败';
+    eventsError.value = e instanceof Error ? e.message : t('settings.alerts.testFailed');
   } finally {
     testing.value = false;
   }
 }
 
-const format = (value: string | null) => value ? new Date(value).toLocaleString() : '尚未检测';
-const phase = { triggered: '异常发生', recovered: '恢复正常', test: '测试事件' };
-const delivery = { local: '仅本地记录', pending: '等待上报', published: 'MQTT 已发布' };
+const format = (value: string | null) => formatTime(value, 'datetime', t('settings.alerts.notChecked'));
+const phase = {
+  triggered: 'settings.alerts.phase.triggered',
+  recovered: 'settings.alerts.phase.recovered',
+  test: 'settings.alerts.phase.test',
+} as const satisfies Record<string, Key>;
+const delivery = {
+  local: 'settings.alerts.delivery.local',
+  pending: 'settings.alerts.delivery.pending',
+  published: 'settings.alerts.delivery.published',
+} as const satisfies Record<string, Key>;
 
 onMounted(() => {
   void loadPermissions();
@@ -150,90 +160,90 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="alerts">
-    <NCard title="运维告警策略" :bordered="false">
+    <NCard :title="t('settings.alerts.title')" :bordered="false">
       <template #header-extra>
-        <RefreshButton :loading="loading" :disabled="saving" label="刷新告警设置" @click="refreshConfig" />
+        <RefreshButton :loading="loading" :disabled="saving" :label="t('settings.alerts.refresh')" @click="refreshConfig" />
       </template>
       <NAlert v-if="error" type="error" :bordered="false" class="notice">{{ error }}</NAlert>
-      <NAlert v-if="draft.conflict.value" type="warning" :bordered="false" class="notice">其他管理员已修改策略，你的草稿仍保留。请放弃草稿加载最新配置后重新编辑。</NAlert>
-      <NAlert v-else-if="dirty" type="info" :bordered="false" class="notice">有未保存修改，刷新不会覆盖草稿。</NAlert>
+      <NAlert v-if="draft.conflict.value" type="warning" :bordered="false" class="notice">{{ t('settings.alerts.conflict') }}</NAlert>
+      <NAlert v-else-if="dirty" type="info" :bordered="false" class="notice">{{ t('settings.alerts.dirty') }}</NAlert>
       <NSpin :show="loading && !current">
         <NForm v-if="form && current" label-placement="top" :disabled="saving || !manage">
-          <NFormItem label="后台运维检测">
-            <NSwitch :value="form.enabled" aria-label="后台运维检测" @update:value="update('enabled',$event)" />
+          <NFormItem :label="t('settings.alerts.monitor')">
+            <NSwitch :value="form.enabled" :aria-label="t('settings.alerts.monitor')" @update:value="update('enabled',$event)" />
           </NFormItem>
-          <p class="hint">后台持续检测，无需打开此页。异常和恢复各记录一次；读不到状态不会当作恢复。手动停止实例不会触发反复重启告警。</p>
+          <p class="hint">{{ t('settings.alerts.monitorHint') }}</p>
           <div class="grid">
-            <NFormItem v-for="field in fields" :key="field.key" :label="field.label">
+            <NFormItem v-for="field in fields" :key="field.key" :label="t(field.label)">
               <NInputNumber
                 :value="form[field.key]"
                 :min="field.min"
                 :max="field.max"
-                :aria-label="field.label"
+                :aria-label="t(field.label)"
                 @update:value="update(field.key,$event)"
               />
             </NFormItem>
           </div>
-          <NAlert type="info" :bordered="false" class="notice">事件最多保留 10,000 条；按保留天数和容量清理已完成记录，保留活动告警及待上报记录。容量满时会暂停记录新事件并提示处理。</NAlert>
-          <NFormItem label="联动 ThingLinks Cloud">
+          <NAlert type="info" :bordered="false" class="notice">{{ t('settings.alerts.retentionInfo') }}</NAlert>
+          <NFormItem :label="t('settings.alerts.cloudLink')">
             <NSwitch
               :value="form.cloud.enabled"
-              aria-label="联动 ThingLinks Cloud"
+              :aria-label="t('settings.alerts.cloudLink')"
               @update:value="updateCloud('enabled',$event)"
             />
           </NFormItem>
           <template v-if="form.cloud.enabled">
-            <p class="hint">在网关绑定物模型中准备一个长度至少 1024 字符的文本属性保存运维事件，填写服务和属性编码。保存时读取当前网关模型校验，事件按官方 datas 协议上报；通知对象和规则继续在 Cloud 配置。</p>
+            <p class="hint">{{ t('settings.alerts.cloudHint') }}</p>
             <div class="grid">
-              <NFormItem v-for="field in cloudFields" :key="field.key" :label="field.label" required>
+              <NFormItem v-for="field in cloudFields" :key="field.key" :label="t(field.label)" required>
                 <NInput
                   :value="form.cloud[field.key]"
-                  :aria-label="field.label"
+                  :aria-label="t(field.label)"
                   @update:value="updateCloud(field.key,$event)"
                 />
               </NFormItem>
             </div>
-            <NAlert type="warning" :bordered="false" class="notice">MQTT 已发布不等于云端入库或通知送达；重试可能重复，请在云端按事件 ID 去重。断网时事件留在本地待发；更换网关或映射后，旧目标事件不会自动发给新目标。</NAlert>
+            <NAlert type="warning" :bordered="false" class="notice">{{ t('settings.alerts.cloudWarning') }}</NAlert>
           </template>
-          <p v-if="current.destination" class="hint">已确认网关：{{ current.destination.gatewayId }}</p>
+          <p v-if="current.destination" class="hint">{{ t('settings.alerts.confirmedGateway', { id: current.destination.gatewayId }) }}</p>
           <NSpace justify="end">
-            <NButton :disabled="!dirty||saving" @click="draft.discard()">放弃修改，加载最新</NButton>
+            <NButton :disabled="!dirty||saving" @click="draft.discard()">{{ t('settings.common.discardReload') }}</NButton>
             <NButton
               v-if="manage"
               type="primary"
               :disabled="!dirty||loading||draft.conflict.value"
               :loading="saving"
               @click="save"
-            >保存告警策略</NButton>
+            >{{ t('settings.alerts.save') }}</NButton>
           </NSpace>
         </NForm>
       </NSpin>
     </NCard>
-    <NCard title="运维事件记录" :bordered="false">
+    <NCard :title="t('settings.alerts.events.title')" :bordered="false">
       <template #header-extra>
         <NSpace>
-          <RefreshButton :loading="eventsLoading" label="刷新事件" @click="refreshEvents()" />
-          <NButton v-if="manage" :loading="testing" :disabled="dirty||!current||saving" @click="test">生成测试事件</NButton>
+          <RefreshButton :loading="eventsLoading" :label="t('settings.alerts.events.refresh')" @click="refreshEvents()" />
+          <NButton v-if="manage" :loading="testing" :disabled="dirty||!current||saving" @click="test">{{ t('settings.alerts.events.test') }}</NButton>
         </NSpace>
       </template>
-      <p class="hint">测试仅使用已保存策略生成一条运维事件，不改变设备状态。启用云联动时，该事件也会进入 Cloud 上报队列。</p>
+      <p class="hint">{{ t('settings.alerts.events.testHint') }}</p>
       <NAlert v-if="eventsError" type="error" :bordered="false" class="notice">{{ eventsError }}</NAlert>
       <template v-if="events">
-        <p>活动告警 {{ events.active }} · 待上报 {{ events.pending }} <span class="hint">最近检测 {{ format(events.lastSampleAt) }}</span></p>
-        <NAlert v-if="events.queueFull||events.samplingError" type="warning" :bordered="false" class="notice">{{ events.queueFull?'事件队列已满，请检查云连接与目标映射。':'' }} {{ events.samplingError }}</NAlert>
-        <NEmpty v-if="!events.items.length&&!eventsLoading&&!eventsError" description="尚无运维事件" />
+        <p>{{ t('settings.alerts.events.summary', { active: events.active, pending: events.pending }) }} <span class="hint">{{ t('settings.alerts.events.lastChecked', { time: format(events.lastSampleAt) }) }}</span></p>
+        <NAlert v-if="events.queueFull||events.samplingError" type="warning" :bordered="false" class="notice">{{ events.queueFull?t('settings.alerts.events.queueFull'):'' }} {{ events.samplingError }}</NAlert>
+        <NEmpty v-if="!events.items.length&&!eventsLoading&&!eventsError" :description="t('settings.alerts.events.empty')" />
         <div v-for="event in events.items" :key="event.id" class="event">
           <div class="event-head">
-            <strong>{{ phase[event.phase] }}</strong>
-            <NTag size="small" :type="event.delivery==='pending'?'warning':'default'">{{ delivery[event.delivery] }}</NTag>
+            <strong>{{ t(phase[event.phase]) }}</strong>
+            <NTag size="small" :type="event.delivery==='pending'?'warning':'default'">{{ t(delivery[event.delivery]) }}</NTag>
             <span class="hint">{{ format(event.occurredAt) }}</span>
           </div>
           <p>{{ event.message }}</p>
-          <p class="hint">来源 {{ event.source }} · {{ event.id }}</p>
+          <p class="hint">{{ t('settings.alerts.events.source', { source: event.source, id: event.id }) }}</p>
           <NAlert v-if="event.lastError" type="warning" :bordered="false">{{ event.lastError }}</NAlert>
         </div>
         <NSpace v-if="events.nextCursor" justify="center">
-          <NButton :loading="eventsLoading" @click="refreshEvents(true)">加载更早记录</NButton>
+          <NButton :loading="eventsLoading" @click="refreshEvents(true)">{{ t('settings.alerts.events.loadOlder') }}</NButton>
         </NSpace>
       </template>
     </NCard>
@@ -251,7 +261,7 @@ onBeforeUnmount(() => {
 }
 .hint {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   line-height: 1.7
 }
 .grid {

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { reviewProtocolConnection } from './connection-review.ts';
 import type { Instance } from '../../../../api/types.ts';
+import { setLocale } from '../../../../i18n/index.ts';
 const instance={id:'line',adminRoot:'/edge/red/line/',ports:[]} as unknown as Instance;
 test('inbound TCP and UDP match protocol and container port, never guess an exposed host address',()=>{
   const target={...instance,ports:[{containerPort:15001,hostPort:30001,protocol:'tcp' as const,hostIp:'127.0.0.1',purpose:''}]};
@@ -28,4 +29,13 @@ test('outbound guidance flags loopback, masks query values and preserves protoco
   assert.match(http.warnings.join(''),/实例自身/);assert.ok(!JSON.stringify(http).includes('private'));
   assert.match(reviewProtocolConnection('builtin:opcua',{}).details.join(''),/NodeId/);
   assert.match(reviewProtocolConnection('builtin:s7',{}).details.join(''),/DB1,REAL0/);
+});
+test('English guidance follows the selected locale',()=>{
+  setLocale('en-US');
+  try {
+    const target={...instance,ports:[{containerPort:15001,hostPort:30001,protocol:'tcp' as const,hostIp:'127.0.0.1',purpose:''}]};
+    const tcp=reviewProtocolConnection('builtin:tcp',{mode:'server',port:15001},target);
+    assert.equal(tcp.title,'Where the device sends data');assert.match(tcp.warnings.join(''),/Edge host itself/);
+    assert.match(reviewProtocolConnection('builtin:http-poll',{url:'http://x/data?token=private'}).details[0]!,/query parameters omitted/);
+  } finally { setLocale('zh-CN'); }
 });

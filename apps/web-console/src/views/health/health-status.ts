@@ -1,24 +1,25 @@
 import type { InstanceHealth } from '../../api/types.ts';
+import { t, type Key } from '../../i18n/index.ts';
 
-const unavailable = new Map([
-  ['exited', '实例已停止'],
-  ['created', '实例未启动'],
-  ['paused', '实例已暂停'],
-  ['restarting', '实例重启中'],
-  ['missing', '实例不可用'],
-  ['dead', '实例不可用'],
-  ['removing', '实例移除中'],
+const unavailable = new Map<string, Key>([
+  ['exited', 'health.uptime.stopped'],
+  ['created', 'health.uptime.notStarted'],
+  ['paused', 'health.uptime.paused'],
+  ['restarting', 'health.uptime.restarting'],
+  ['missing', 'health.uptime.unavailable'],
+  ['dead', 'health.uptime.unavailable'],
+  ['removing', 'health.uptime.removing'],
 ]);
 
 export function instanceUptimeLabel(instance: Pick<InstanceHealth, 'container'>, now = Date.now()): string {
-  if (!instance.container.running) return unavailable.get(instance.container.state) ?? '实例未运行';
+  if (!instance.container.running) return t(unavailable.get(instance.container.state) ?? 'health.uptime.notRunning');
   const startedAt = instance.container.startedAt;
-  if (!startedAt) return '运行时间待确认';
+  if (!startedAt) return t('health.uptime.unknown');
   const ms = now - new Date(startedAt).getTime();
-  if (!Number.isFinite(ms) || ms < 0) return '运行时间待确认';
+  if (!Number.isFinite(ms) || ms < 0) return t('health.uptime.unknown');
   const min = Math.floor(ms / 60_000);
-  if (min < 60) return `连续运行 ${min} 分钟`;
+  if (min < 60) return t('health.uptime.minutes', { min });
   const hours = Math.floor(min / 60);
-  if (hours < 24) return `连续运行 ${hours} 小时 ${min % 60} 分`;
-  return `连续运行 ${Math.floor(hours / 24)} 天 ${hours % 24} 小时`;
+  if (hours < 24) return t('health.uptime.hours', { hours, min: min % 60 });
+  return t('health.uptime.days', { days: Math.floor(hours / 24), hours: hours % 24 });
 }

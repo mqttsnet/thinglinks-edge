@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { ref, reactive, onMounted, onBeforeUnmount } from 'vue';
+import { computed, ref, reactive, onMounted, onBeforeUnmount } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
-import { NCard, NForm, NFormItem, NInput, NSelect, NDatePicker, NButton, NSpace, NAlert, NSpin, NEmpty, NTag, useMessage } from 'naive-ui';
+import { NCard, NInput, NSelect, NDatePicker, NButton, NSpace, NAlert, NSpin, NEmpty, NTag, useMessage } from 'naive-ui';
 import RefreshButton from '../../components/RefreshButton.vue';
 import { auditApi, type AuditFilter, type AuditPage } from '../../api/audit-api';
 import { ApiError } from '../../api/client';
 import { createRefreshTask } from '../../api/refresh-task';
-import { actionLabel, moduleLabel, modules, resultLabel, sourceLabel, sources, states, timeLabel } from './audit-format';
+import { actionLabel, moduleLabel, moduleOptions, resultLabel, sourceLabel, sourceOptions, stateOptions, timeLabel } from './audit-format';
+import { t } from '../../i18n/index.ts';
 import AuditDetailDrawer from './AuditDetailDrawer.vue';
 const route = useRoute();
 const router = useRouter(), message = useMessage(), task = createRefreshTask();
+const modules = computed(moduleOptions), states = computed(stateOptions), sources = computed(sourceOptions);
 const filters = reactive({ actor: '', instanceId: '', action: '', module: null as string | null, state: null as string | null, source: null as string | null });
 const range = ref<[number, number] | null>(null), result = ref<AuditPage | null>(null);
 const loading = ref(false), exporting = ref(false), error = ref(''), selected = ref<string | null>(null);
@@ -30,10 +32,13 @@ async function load(filter = activeFilter.value, next = cursor.value, history = 
       if (!current()) return;
       if (e instanceof ApiError && (e.status === 401 || e.status === 403)) { result.value = null; selected.value = null; }
       if (e instanceof ApiError && e.status === 401) { await router.replace({ name: 'login', query: { redirect: '/audit' } }); return; }
-      error.value = (e instanceof Error ? e.message : '读取审计日志失败') + (result.value ? '；当前保留上次查询结果，本次筛选尚未生效。' : '');
+      const reason = e instanceof Error ? e.message : t('audit.list.loadFailed');
+      error.value = result.value ? t('audit.list.loadFailedKept', { message: reason }) : reason;
     } finally { if (current()) loading.value = false; }
   });
 }
+const advancedCount = computed(() => [filters.instanceId, filters.source, filters.action].filter(Boolean).length);
+const showMore = ref(false);
 function search() { void load(filterValue(), undefined, []); }
 function reset() { Object.assign(filters, { actor: '', instanceId: '', action: '', module: null, state: null, source: null }); range.value = null; void load({}, undefined, []); }
 function nextPage() { if (result.value?.nextCursor) void load(activeFilter.value, result.value.nextCursor, [...previous.value, cursor.value]); }
@@ -45,8 +50,8 @@ async function download() {
     const csv = await auditApi.export(activeFilter.value); if (disposed) return;
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const anchor = document.createElement('a'); anchor.href = url; anchor.download = 'edge-audit.csv'; anchor.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000); message.success('审计日志已导出，导出操作也会留痕');
-  } catch (e) { if (!disposed) message.error(e instanceof Error ? e.message : '导出失败'); }
+    setTimeout(() => URL.revokeObjectURL(url), 1000); message.success(t('audit.list.exported'));
+  } catch (e) { if (!disposed) message.error(e instanceof Error ? e.message : t('audit.list.exportFailed')); }
   finally { if (!disposed) exporting.value = false; }
 }
 onMounted(() => {
@@ -57,46 +62,49 @@ onBeforeUnmount(() => { disposed = true; task.dispose(); });
 </script>
 <template>
   <div class="page">
-    <div class="bar"><div><h2>审计日志</h2><p>追溯谁在何时修改了什么，以及操作是否完成</p></div>
-      <NSpace><RefreshButton :loading="loading" label="刷新审计日志" @click="load()" /><NButton :loading="exporting" :disabled="!result||loading" @click="download">导出当前筛选</NButton></NSpace>
+    <div class="bar"><h2>{{ t('audit.title') }}</h2>
+      <NSpace><RefreshButton :loading="loading" :label="t('audit.list.refresh')" @click="load()" /><NButton :loading="exporting" :disabled="!result||loading" @click="download">{{ t('audit.list.export') }}</NButton></NSpace>
     </div>
-    <NCard :bordered="false">
-      <NForm label-placement="top" :disabled="loading" @submit.prevent="search">
-        <div class="filters">
-          <NFormItem label="时间范围"><NDatePicker v-model:value="range" type="datetimerange" clearable /></NFormItem>
-          <NFormItem label="操作人"><NInput v-model:value="filters.actor" placeholder="完整用户名" clearable @keyup.enter="search" /></NFormItem>
-          <NFormItem label="模块"><NSelect v-model:value="filters.module" :options="modules" placeholder="全部模块" clearable /></NFormItem>
-          <NFormItem label="实例 ID"><NInput v-model:value="filters.instanceId" placeholder="完整实例 ID" clearable @keyup.enter="search" /></NFormItem>
-          <NFormItem label="结果"><NSelect v-model:value="filters.state" :options="states" placeholder="全部结果" clearable /></NFormItem>
-          <NFormItem label="来源"><NSelect v-model:value="filters.source" :options="sources" placeholder="全部来源" clearable /></NFormItem>
-          <NFormItem label="操作编码"><NInput v-model:value="filters.action" placeholder="可选，完整操作编码" clearable @keyup.enter="search" /></NFormItem>
-        </div>
-        <NSpace justify="end"><NButton :disabled="loading" @click="reset">重置</NButton><NButton type="primary" :loading="loading" @click="search">查询</NButton></NSpace>
-      </NForm>
-    </NCard>
+    <!-- 常用的四项放一行；实例 ID、来源、操作编码收进“更多筛选”，有值时自动展开，避免条件被藏起来 -->
+    <form class="filter-bar" :aria-busy="loading" @submit.prevent="search">
+      <NDatePicker v-model:value="range" type="datetimerange" clearable class="f-range" :disabled="loading" :start-placeholder="t('audit.filter.startTime')" :end-placeholder="t('audit.filter.endTime')" />
+      <NInput v-model:value="filters.actor" :placeholder="t('audit.filter.actorPlaceholder')" clearable :disabled="loading" :input-props="{ 'aria-label': t('audit.filter.actor') }" @keyup.enter="search" />
+      <NSelect v-model:value="filters.module" :options="modules" :placeholder="t('audit.filter.allModules')" clearable :disabled="loading" :aria-label="t('audit.filter.module')" />
+      <NSelect v-model:value="filters.state" :options="states" :placeholder="t('audit.filter.allResults')" clearable :disabled="loading" :aria-label="t('audit.filter.result')" />
+      <div class="f-actions">
+        <NButton quaternary :disabled="loading" @click="showMore = !showMore">{{ showMore ? t('audit.filter.collapse') : t('audit.filter.more') }}<span v-if="advancedCount && !showMore" class="f-count">{{ advancedCount }}</span></NButton>
+        <NButton :disabled="loading" @click="reset">{{ t('common.reset') }}</NButton>
+        <NButton type="primary" attr-type="submit" :loading="loading">{{ t('audit.filter.query') }}</NButton>
+      </div>
+      <template v-if="showMore">
+        <NInput v-model:value="filters.instanceId" :placeholder="t('audit.filter.instanceIdPlaceholder')" clearable :disabled="loading" :input-props="{ 'aria-label': t('audit.filter.instanceId') }" @keyup.enter="search" />
+        <NSelect v-model:value="filters.source" :options="sources" :placeholder="t('audit.filter.allSources')" clearable :disabled="loading" :aria-label="t('audit.filter.source')" />
+        <NInput v-model:value="filters.action" :placeholder="t('audit.filter.actionPlaceholder')" clearable :disabled="loading" :input-props="{ 'aria-label': t('audit.filter.action') }" @keyup.enter="search" />
+      </template>
+    </form>
     <NAlert v-if="error" type="error" :bordered="false">{{ error }}</NAlert>
-    <NCard :bordered="false" title="操作记录">
-      <template #header-extra><span class="hint">{{ updatedAt ? `更新于 ${timeLabel(updatedAt)}` : '正在读取' }}</span></template>
-      <p class="hint">每页 50 条；导出使用已查询的筛选条件，最多 2000 条。历史记录可能缺少来源或字段差异。日志只读，保留策略在系统设置中管理。</p>
+    <NCard :bordered="false" :title="t('audit.list.records')">
+      <template #header-extra><span class="hint">{{ updatedAt ? t('audit.list.updatedAt', { time: timeLabel(updatedAt) }) : t('audit.list.reading') }}</span></template>
+      <p class="hint">{{ t('audit.list.hint') }}</p>
       <NSpin :show="loading">
-        <NEmpty v-if="result&&!result.items.length&&!error" description="当前筛选条件下没有审计记录" />
+        <NEmpty v-if="result&&!result.items.length&&!error" :description="t('audit.list.empty')" />
         <div v-if="result?.items.length" class="table-scroll">
-          <table><thead><tr><th>时间</th><th>操作人 / 来源</th><th>模块 / 操作</th><th>目标</th><th>结果</th><th>详情</th></tr></thead>
+          <table><thead><tr><th>{{ t('audit.columns.time') }}</th><th>{{ t('audit.columns.actorSource') }}</th><th>{{ t('audit.columns.moduleAction') }}</th><th>{{ t('audit.columns.target') }}</th><th>{{ t('audit.columns.result') }}</th><th>{{ t('common.details') }}</th></tr></thead>
             <tbody><tr v-for="item in result.items" :key="item.id">
               <td>{{ timeLabel(item.at) }}</td><td>{{ item.actor }}<small>{{ sourceLabel(item.source) }}</small></td>
               <td>{{ moduleLabel(item.module) }}<small>{{ actionLabel(item.action) }}</small></td>
               <td>{{ item.instanceId || item.target || '—' }}</td>
               <td><NTag size="small" :type="item.state==='ok'?'success':item.state==='fail'?'error':item.state==='unknown'?'warning':'default'">{{ resultLabel(item.state) }}</NTag></td>
-              <td><NButton size="small" secondary type="primary" :aria-label="`查看${item.actor}的${actionLabel(item.action)}详情`" @click="selected=item.id">查看详情</NButton></td>
+              <td><NButton size="small" text type="primary" :aria-label="t('audit.list.viewDetailsAria', { actor: item.actor, action: actionLabel(item.action) })" @click="selected=item.id">{{ t('audit.list.viewDetails') }}</NButton></td>
             </tr></tbody>
           </table>
         </div>
       </NSpin>
-      <NSpace v-if="result" class="pagination" justify="end" align="center"><span class="hint">第 {{ previous.length+1 }} 页</span><NButton :disabled="loading||!previous.length" @click="previousPage">上一页</NButton><NButton :disabled="loading||!result.nextCursor" @click="nextPage">下一页</NButton></NSpace>
+      <NSpace v-if="result" class="pagination" justify="end" align="center"><span class="hint">{{ t('audit.list.page', { page: previous.length+1 }) }}</span><NButton :disabled="loading||!previous.length" @click="previousPage">{{ t('audit.list.previousPage') }}</NButton><NButton :disabled="loading||!result.nextCursor" @click="nextPage">{{ t('audit.list.nextPage') }}</NButton></NSpace>
     </NCard>
     <AuditDetailDrawer :id="selected" @close="selected=null" />
   </div>
 </template>
 <style scoped>
-.page{display:flex;flex-direction:column;gap:16px}.bar{display:flex;justify-content:space-between;gap:16px;align-items:center;flex-wrap:wrap}h2{margin:0;color:var(--primary);font-size:23px}.bar p,.hint,small{color:var(--muted);font-size:12px}.bar p{margin:6px 0 0}.filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 16px}.filters > :first-child{grid-column:span 2}.table-scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:13px;min-width:800px}th,td{text-align:left;padding:12px;border-bottom:1px solid var(--border);max-width:260px;overflow-wrap:anywhere}small{display:block;margin-top:4px}.pagination{margin-top:16px}@media(max-width:800px){.filters{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:500px){.filters{grid-template-columns:1fr}.filters > :first-child{grid-column:auto}}
+.page{display:flex;flex-direction:column;gap:16px}.bar{display:flex;justify-content:space-between;gap:16px;align-items:center;flex-wrap:wrap}h2{margin:0;font-size:var(--fs-xl)}.bar p,.hint,small{color:var(--muted);font-size:var(--fs-xs)}.bar p{margin:6px 0 0}.filter-bar{display:grid;grid-template-columns:minmax(300px,1.6fr) repeat(3,minmax(140px,1fr)) auto;gap:12px;align-items:center}.f-actions{display:flex;gap:8px;justify-content:flex-end}.f-count{margin-left:6px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--l-primary);color:var(--primary);font-size:var(--fs-xs);line-height:18px}.table-scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:var(--fs-sm);min-width:800px}th,td{text-align:left;padding:12px;border-bottom:1px solid var(--border);max-width:260px;overflow-wrap:anywhere}small{display:block;margin-top:4px}.pagination{margin-top:16px}@media(max-width:1240px){.filter-bar{grid-template-columns:repeat(2,minmax(0,1fr))}.f-range{grid-column:1/-1}.f-actions{grid-column:1/-1}}@media(max-width:500px){.filter-bar{grid-template-columns:1fr}}
 </style>

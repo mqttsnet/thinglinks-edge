@@ -1,45 +1,53 @@
-export const modules = [
-  ['instances', '实例'], ['editor', 'Node-RED 编辑器'], ['flows', '流程与模板'], ['nodes', '节点管理'],
-  ['cloud', '云连接'], ['commands', 'Cloud 命令'], ['security', '登录安全'], ['users', '用户与权限'],
-  ['settings', '系统设置'], ['backup', '备份恢复'], ['diagnostics', '诊断'], ['other', '其他'],
-].map(([value, label]) => ({ value: value!, label: label! }));
-export const states = [ ['running', '执行中'], ['accepted', '已受理'], ['ok', '成功'], ['fail', '失败'], ['unknown', '结果未知'] ].map(([value, label]) => ({ value: value!, label: label! }));
-export const sources = [ ['console', '控制台'], ['editor', 'Node-RED 编辑器'], ['cloud', 'Cloud'], ['system', '系统任务'], ['legacy', '历史记录'] ].map(([value, label]) => ({ value: value!, label: label! }));
-const lookup = (options: typeof modules, value: string) => options.find(item => item.value === value)?.label ?? value;
-export const moduleLabel = (value: string) => lookup(modules, value);
-export const resultLabel = (value: string) => lookup(states, value);
-export const sourceLabel = (value: string) => lookup(sources, value);
-export const timeLabel = (value: string | null) => value ? new Date(value).toLocaleString() : '—';
-const actions: Record<string, string> = {
-  'flow-preview': '预检流程（未部署）',
-  'create-user': '创建用户', 'set-role': '修改用户角色', 'grant-instance': '授予实例权限', 'revoke-instance': '撤销实例权限',
-  'disable-user': '停用用户', 'enable-user': '启用用户', 'reset-user-password': '重置用户口令',
-  'totp-enable': '开启两步验证', 'totp-disable': '关闭两步验证',
-  login: '登录', logout: '登出', 'login-2fa': '两步验证登录', 'change-password': '修改口令', settings: '修改安全策略',
-  'data-policy-save': '修改数据策略', 'audit-policy-save': '修改审计保留策略', 'audit-export': '导出审计日志',
-  'audit-retention': '按策略清理过期记录', 'start-instance': '启动实例', 'stop-instance': '停止实例',
-  'create-instance': '创建实例', 'remove-instance': '删除实例', 'cloud-config': '修改云连接', 'template-apply': '部署流程模板',
-  'editor.post.flows': '编辑器部署流程', 'editor.post.inject': '编辑器触发节点', 'editor.post.nodes': '编辑器安装节点',
-  'editor.delete.nodes': '编辑器删除节点', 'editor.post.flow': '编辑器新增流程', 'editor.put.flow': '编辑器修改流程',
-  'command-received': '接收 Cloud 命令', 'command-result': '记录 Cloud 命令结果',
+import { formatTime, t, type Key } from '../../i18n/index.ts';
+// 取值是后端的编码，不翻译；标签存键名，用到时再按当前语言取，切换语言后跟着变
+const MODULES: Record<string, Key> = {
+  instances: 'audit.modules.instances', editor: 'audit.modules.editor', flows: 'audit.modules.flows', nodes: 'audit.modules.nodes',
+  cloud: 'audit.modules.cloud', commands: 'audit.modules.commands', security: 'audit.modules.security', users: 'audit.modules.users',
+  settings: 'audit.modules.settings', backup: 'audit.modules.backup', diagnostics: 'audit.modules.diagnostics', other: 'audit.modules.other',
 };
+const STATES: Record<string, Key> = { running: 'audit.states.running', accepted: 'audit.states.accepted', ok: 'audit.states.ok', fail: 'audit.states.fail', unknown: 'audit.states.unknown' };
+const SOURCES: Record<string, Key> = { console: 'audit.sources.console', editor: 'audit.sources.editor', cloud: 'audit.sources.cloud', system: 'audit.sources.system', legacy: 'audit.sources.legacy' };
+const options = (table: Record<string, Key>) => Object.entries(table).map(([value, key]) => ({ value, label: t(key) }));
+/** 下拉选项：在模板或 computed 里调用，标签随语言切换 */
+export const moduleOptions = () => options(MODULES);
+export const stateOptions = () => options(STATES);
+export const sourceOptions = () => options(SOURCES);
+const lookup = (table: Record<string, Key>, value: string) => Object.hasOwn(table, value) ? t(table[value]!) : value;
+export const moduleLabel = (value: string) => lookup(MODULES, value);
+export const resultLabel = (value: string) => lookup(STATES, value);
+export const sourceLabel = (value: string) => lookup(SOURCES, value);
+export const timeLabel = (value: string | null) => formatTime(value);
+const actions: Record<string, Key> = {
+  'flow-preview': 'audit.actions.flowPreview',
+  'create-user': 'audit.actions.createUser', 'set-role': 'audit.actions.setRole', 'grant-instance': 'audit.actions.grantInstance', 'revoke-instance': 'audit.actions.revokeInstance',
+  'disable-user': 'audit.actions.disableUser', 'enable-user': 'audit.actions.enableUser', 'reset-user-password': 'audit.actions.resetUserPassword',
+  'totp-enable': 'audit.actions.totpEnable', 'totp-disable': 'audit.actions.totpDisable',
+  login: 'audit.actions.login', logout: 'audit.actions.logout', 'login-2fa': 'audit.actions.login2fa', 'change-password': 'audit.actions.changePassword', settings: 'audit.actions.securitySettings',
+  'data-policy-save': 'audit.actions.dataPolicySave', 'audit-policy-save': 'audit.actions.auditPolicySave', 'audit-export': 'audit.actions.auditExport',
+  'audit-retention': 'audit.actions.auditRetention', 'start-instance': 'audit.actions.startInstance', 'stop-instance': 'audit.actions.stopInstance',
+  'create-instance': 'audit.actions.createInstance', 'remove-instance': 'audit.actions.removeInstance', 'cloud-config': 'audit.actions.cloudConfig', 'template-apply': 'audit.actions.templateApply',
+  'editor.post.flows': 'audit.actions.editorDeployFlows', 'editor.post.inject': 'audit.actions.editorInject', 'editor.post.nodes': 'audit.actions.editorInstallNodes',
+  'editor.delete.nodes': 'audit.actions.editorRemoveNodes', 'editor.post.flow': 'audit.actions.editorAddFlow', 'editor.put.flow': 'audit.actions.editorUpdateFlow',
+  'command-received': 'audit.actions.commandReceived', 'command-result': 'audit.actions.commandResult',
+};
+const routeActions: Array<[RegExp, Key]> = [
+  [/^POST \/api\/users$/, 'audit.actions.createUser'], [/\/users\/:username\/role$/, 'audit.actions.setRole'],
+  [/\/start$/, 'audit.actions.startInstance'], [/\/stop$/, 'audit.actions.stopInstance'], [/\/flows$/, 'audit.actions.deployFlows'], [/\/settings$/, 'audit.actions.securitySettings'],
+  [/\/system\/data-policy$/, 'audit.actions.dataPolicySave'], [/\/system\/alerts\/config$/, 'audit.actions.alertPolicySave'],
+  [/\/audit\/policy$/, 'audit.actions.auditPolicySave'], [/\/audit\/export$/, 'audit.actions.auditExport'],
+  [/\/cloud$/, 'audit.actions.cloudConfig'], [/\/backup$/, 'audit.actions.downloadBackup'], [/\/logout$/, 'audit.actions.logout'],
+];
 export function actionLabel(value: string): string {
-  if (actions[value]) return actions[value];
-  const routeActions: Array<[RegExp, string]> = [
-    [/^POST \/api\/users$/, '创建用户'], [/\/users\/:username\/role$/, '修改用户角色'],
-    [/\/start$/, '启动实例'], [/\/stop$/, '停止实例'], [/\/flows$/, '部署流程'], [/\/settings$/, '修改安全策略'],
-    [/\/system\/data-policy$/, '修改数据策略'], [/\/system\/alerts\/config$/, '修改告警策略'],
-    [/\/audit\/policy$/, '修改审计保留策略'], [/\/audit\/export$/, '导出审计日志'],
-    [/\/cloud$/, '修改云连接'], [/\/backup$/, '下载备份'], [/\/logout$/, '登出'],
-  ];
-  return routeActions.find(([pattern]) => pattern.test(value))?.[1] ?? value;
+  if (Object.hasOwn(actions, value)) return t(actions[value]!);
+  const key = routeActions.find(([pattern]) => pattern.test(value))?.[1];
+  return key ? t(key) : value;
 }
-const fieldLabels: Record<string, string> = { sessionIdleMin: '会话空闲上限', loginMaxFailures: '登录失败锁定次数', loginLockMin: '锁定时长', require2fa: '强制两步验证', historyMaxRows: '历史记录上限', historyMinGapSec: '恒定值记录间隔', spoolMaxBytes: '缓存容量', spoolFullPolicy: '缓存写满策略', replayRatePerSec: '补传速率', retentionDays: '保留天数', maxRows: '记录上限', enabled: '是否开启' };
+const fieldLabels: Record<string, Key> = { sessionIdleMin: 'audit.fields.sessionIdleMin', loginMaxFailures: 'audit.fields.loginMaxFailures', loginLockMin: 'audit.fields.loginLockMin', require2fa: 'audit.fields.require2fa', historyMaxRows: 'audit.fields.historyMaxRows', historyMinGapSec: 'audit.fields.historyMinGapSec', spoolMaxBytes: 'audit.fields.spoolMaxBytes', spoolFullPolicy: 'audit.fields.spoolFullPolicy', replayRatePerSec: 'audit.fields.replayRatePerSec', retentionDays: 'audit.fields.retentionDays', maxRows: 'audit.fields.maxRows', enabled: 'audit.fields.enabled' };
 export function changesFrom(detail: string): Array<{ field: string; before: string; after: string }> {
   let parsed: unknown; try { parsed = JSON.parse(detail); } catch { return []; }
   if (!parsed || typeof parsed !== 'object' || !('before' in parsed) || !('after' in parsed)) return [];
   const changes: Array<{ field: string; before: string; after: string }> = [];
-  const display = (value: unknown) => value === undefined ? '未设置' : typeof value === 'boolean' ? value ? '开启' : '关闭' : typeof value === 'string' ? value : JSON.stringify(value);
+  const display = (value: unknown) => value === undefined ? t('audit.values.unset') : typeof value === 'boolean' ? t(value ? 'audit.values.on' : 'audit.values.off') : typeof value === 'string' ? value : JSON.stringify(value);
   const walk = (before: unknown, after: unknown, path: string, depth: number) => {
     if (JSON.stringify(before) === JSON.stringify(after) || changes.length >= 100) return;
     if (depth < 4 && before && after && typeof before === 'object' && typeof after === 'object' && !Array.isArray(before) && !Array.isArray(after)) {
@@ -48,7 +56,7 @@ export function changesFrom(detail: string): Array<{ field: string; before: stri
         walk(Object.hasOwn(before, key) ? (before as Record<string, unknown>)[key] : undefined,
           Object.hasOwn(after, key) ? (after as Record<string, unknown>)[key] : undefined, path ? `${path}.${key}` : key, depth + 1);
       }
-    } else changes.push({ field: fieldLabels[path] ?? path, before: display(before), after: display(after) });
+    } else changes.push({ field: Object.hasOwn(fieldLabels, path) ? t(fieldLabels[path]!) : path, before: display(before), after: display(after) });
   };
   walk(parsed.before, parsed.after, '', 0); return changes;
 }

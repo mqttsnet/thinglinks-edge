@@ -1,9 +1,11 @@
 import type { FlowTemplate, InstanceInventory, TemplateParameter } from '../../api/types.ts';
+import type { Key } from '../../i18n/index.ts';
 export type OnboardingStep = 1 | 2 | 3 | 4;
-export const ONBOARDING_STEPS = [
-  { number: 1, label: '连接设备' }, { number: 2, label: '点表与试读' },
-  { number: 3, label: '云端映射' }, { number: 4, label: '预览部署' },
-] as const;
+/** `label` is a message key; translate it where it is rendered so it follows the display language. */
+export const ONBOARDING_STEPS: ReadonlyArray<{ readonly number: OnboardingStep; readonly label: Key }> = [
+  { number: 1, label: 'templates.deploy.steps.connect' }, { number: 2, label: 'templates.deploy.steps.points' },
+  { number: 3, label: 'templates.deploy.steps.mapping' }, { number: 4, label: 'templates.deploy.steps.deploy' },
+];
 const protocols = new Set(['builtin:modbus-tcp', 'builtin:modbus-points', 'builtin:tcp', 'builtin:udp', 'builtin:http-poll', 'builtin:http-receive', 'builtin:s7', 'builtin:opcua', 'builtin:opcua-controlled']);
 export function onboardingEnabled(source: string | undefined, editable: boolean): boolean { return editable && Boolean(source && protocols.has(source)); }
 export function onboardingGroups(step: OnboardingStep): string[] {

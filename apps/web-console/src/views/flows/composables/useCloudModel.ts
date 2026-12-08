@@ -5,6 +5,7 @@ import { can } from '../../../api/permissions';
 import type { CloudModelQueryResult, FlowTemplate } from '../../../api/types';
 import { mappingIssues, modelFieldOptions, modelQueryIdentity } from '../cloud-model';
 import { createPreviewGate } from '../template-model';
+import { t } from '../../../i18n/index.ts';
 
 export function useCloudModel(parameters: Ref<Record<string, unknown>>, target: Ref<FlowTemplate | null>, visible: Ref<boolean>) {
   const result = ref<CloudModelQueryResult | null>(null);
@@ -36,12 +37,12 @@ export function useCloudModel(parameters: Ref<Record<string, unknown>>, target: 
       const response = await api.queryCloudModel({ productIdentification, versionNo });
       if (!gate.current(ticket)) return;
       if (response.model.productIdentification && response.model.productIdentification !== productIdentification) {
-        throw new Error('云端返回的产品与当前填写的产品不一致，请核对后重新读取。');
+        throw new Error(t('templates.cloud.productMismatch'));
       }
-      if (response.versionNo && response.versionNo !== versionNo) throw new Error('云端返回的版本与填写版本不一致，请核对设备绑定版本。');
+      if (response.versionNo && response.versionNo !== versionNo) throw new Error(t('templates.cloud.versionMismatch'));
       result.value = response; stale.value = false;
     } catch (e) {
-      if (gate.current(ticket)) error.value = e instanceof ApiError || e instanceof Error ? e.message : '暂时无法读取云端物模型';
+      if (gate.current(ticket)) error.value = e instanceof ApiError || e instanceof Error ? e.message : t('templates.cloud.loadFailed');
     } finally { if (gate.current(ticket)) loading.value = false; }
   }
   const optionsFor = (key: string, table?: string, row?: Record<string, unknown>) =>

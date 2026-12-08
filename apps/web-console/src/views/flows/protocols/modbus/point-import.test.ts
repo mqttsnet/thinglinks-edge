@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyModbusPointImport, previewModbusPointImport } from './point-import.ts';
+import { setLocale } from '../../../../i18n/index.ts';
 
 const values = { address: 100, quantity: 6, registerType: 'HoldingRegister', host: '192.0.2.10', points: [{ property: 'old' }] };
 const header = 'source,property,dataType,scale,offset\n';
@@ -141,4 +142,15 @@ test('relative imports retain the configured larger range and respect schema lim
   assert.equal(result.unusedRegisters, 598);
   assert.match(previewModbusPointImport(`${header}0,a,uint16be,1,0\n1,b,uint16be,1,0`, 'absolute', values, { max: 1 }).issues.join(), /1/);
   assert.match(previewModbusPointImport(`${header}0,a,uint16be,1,0\n600,b,uint16be,1,0`, 'absolute', values).issues.join(), /600/);
+});
+
+test('English validation messages keep register hints and row numbers', () => {
+  setLocale('en-US');
+  try {
+    assert.match(previewModbusPointImport(`${header}30001,p,uint16be,1,0`, 'manual', values).issues.join(), /^Line 2: .*FC3/);
+    assert.match(previewModbusPointImport(`${header}0,p,,1,0`, 'relative', values).issues.join(), /Data type is empty/);
+    assert.throws(() => applyModbusPointImport(values, previewModbusPointImport(header, 'relative', values)), /point table/);
+  } finally {
+    setLocale('zh-CN');
+  }
 });

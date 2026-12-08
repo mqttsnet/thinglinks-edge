@@ -1,6 +1,7 @@
 import { onBeforeUnmount, onMounted, type Ref } from 'vue';
 import { onBeforeRouteLeave } from 'vue-router';
 import { useDialog } from 'naive-ui';
+import { t } from '../../../i18n/index.ts';
 
 export function useUnsavedGuard(dirty: Readonly<Ref<boolean>>) {
   const dialog = useDialog();
@@ -16,10 +17,10 @@ export function useUnsavedGuard(dirty: Readonly<Ref<boolean>>) {
   onBeforeRouteLeave(() => {
     if (!dirty.value) return true;
     return new Promise<boolean>(resolve => dialog.warning({
-      title: '有未保存的设置',
-      content: '离开后本页未保存的修改会丢失。',
-      positiveText: '放弃修改并离开',
-      negativeText: '继续编辑',
+      title: t('settings.common.unsavedTitle'),
+      content: t('settings.common.unsavedContent'),
+      positiveText: t('settings.common.discardLeave'),
+      negativeText: t('settings.common.keepEditing'),
       onPositiveClick: () => resolve(true),
       onNegativeClick: () => resolve(false),
       onClose: () => resolve(false),

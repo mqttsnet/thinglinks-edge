@@ -12,6 +12,7 @@ import { sourceBuiltinId } from '../template-model';
 import ModbusPointEditor from '../protocols/modbus/ModbusPointEditor.vue';
 import SparsePointImport from '../protocols/modbus/SparsePointImport.vue';
 import ParameterFields from './ParameterFields.vue';
+import { formatTime, t } from '../../../i18n/index.ts';
 
 const emit = defineEmits<{ updated: [] }>();
 const message = useMessage();
@@ -27,15 +28,15 @@ const cloudModel = useCloudModel(values, template, visible);
 const gate = createPreviewGate(), loadGate = createPreviewGate();
 const busy = computed(() => loading.value || checking.value || applying.value);
 const fields = computed(() => (template.value?.parameters ?? []).map(field => field.key === 'nodeId'
-  ? { ...field, disabledReason: '设备标识固定；更换设备请新增采集。' }
-  : field.key === 'downlinkEnabled' ? { ...field, disabledReason: '本入口只维护采集；启用设备控制需另行配置和验证。' } : field));
+  ? { ...field, disabledReason: t('templates.acquisition.nodeIdLocked') }
+  : field.key === 'downlinkEnabled' ? { ...field, disabledReason: t('templates.acquisition.controlLocked') } : field));
 const allowed = computed(() => canOperate(instance.value) && Boolean(detail.value && !detail.value.conflict)
   && (action.value === 'rollback' ? detail.value!.canRollback : detail.value!.canUpdate));
 const eligible = computed(() => allowed.value && !busy.value && canApplyAcquisition(preview.value, selected.value, action.value));
 function invalidate() { gate.invalidate(); preview.value = null; checking.value = false; }
 watch([values, action, selected], invalidate, { deep: true, flush: 'sync' });
 watch(visible, show => { if (!show) { invalidate(); loadGate.invalidate(); } });
-const text = (e: unknown) => e instanceof Error ? e.message : '操作失败，请刷新后重试';
+const text = (e: unknown) => e instanceof Error ? e.message : t('templates.acquisition.failed');
 async function select(id: string) {
   selected.value = id; detail.value = null; error.value = ''; values.value = {}; cloudModel.reset();
   const ticket = loadGate.begin(); loading.value = true;
@@ -86,26 +87,26 @@ defineExpose({ open });
 
 <template>
   <NModal :show="visible" @update:show="show => { if (!busy) visible = show; }" preset="card"
-    :title="`采集配置 · ${nodeId}`" class="acquisition-dialog" :closable="!busy" :mask-closable="!busy" :close-on-esc="!busy">
-    <NSpace justify="space-between" align="center"><span class="muted">所属实例：{{ instance }}</span>
-      <NButton size="small" :disabled="busy" @click="refresh">重新读取</NButton></NSpace>
+    :title="t('templates.acquisition.title', { device: nodeId })" class="acquisition-dialog" :closable="!busy" :mask-closable="!busy" :close-on-esc="!busy">
+    <NSpace justify="space-between" align="center"><span class="muted">{{ t('templates.acquisition.instance', { instance }) }}</span>
+      <NButton size="small" :disabled="busy" @click="refresh">{{ t('templates.acquisition.reload') }}</NButton></NSpace>
     <NAlert v-if="error" type="error" :bordered="false" class="notice">{{ error }}</NAlert>
     <NSpin :show="loading">
-      <NEmpty v-if="!loading && !error && !items.length" description="该设备还没有可安全更新的采集档案" class="notice" />
+      <NEmpty v-if="!loading && !error && !items.length" :description="t('templates.acquisition.empty')" class="notice" />
       <NAlert v-if="!loading && !items.length" type="info" :bordered="false" class="notice">
-        新版模板部署会自动登记采集档案。旧流程或手工流程不能根据设备名称猜测覆盖范围，请先在编辑器维护；导入的跨实例档案不能直接复用。
+        {{ t('templates.acquisition.emptyHint') }}
       </NAlert>
-      <NFormItem v-if="items.length" label="选择要维护的采集流程" class="notice">
+      <NFormItem v-if="items.length" :label="t('templates.acquisition.select')" class="notice">
         <NSelect :value="selected || null" :options="items.map(item => ({ label: `${item.name} · ${item.id.slice(0, 8)}`, value: item.id }))"
-          :disabled="busy" @update:value="select" aria-label="选择采集流程" />
+          :disabled="busy" @update:value="select" :aria-label="t('templates.acquisition.selectAria')" />
       </NFormItem>
       <template v-if="detail">
-        <p class="muted">模板版本 {{ detail.templateRevision }} · 最近配置 {{ new Date(detail.updatedAt).toLocaleString() }}</p>
+        <p class="muted">{{ t('templates.acquisition.meta', { revision: detail.templateRevision, time: formatTime(detail.updatedAt) }) }}</p>
         <NAlert v-if="detail.conflict" type="warning" :bordered="false" class="notice">{{ detail.conflict }}</NAlert>
-        <NAlert v-else-if="!detail.canUpdate" type="warning" :bordered="false" class="notice">来源模板版本已变化或不可用，本次不能隐式升级模板。可在条件满足时恢复上一版。</NAlert>
-        <NFormItem label="维护操作"><NSelect v-model:value="action" :disabled="busy" aria-label="采集维护操作" :options="[
-          { label: '修改当前采集参数', value: 'update', disabled: !detail.canUpdate },
-          { label: '恢复上一版采集配置', value: 'rollback', disabled: !detail.canRollback },
+        <NAlert v-else-if="!detail.canUpdate" type="warning" :bordered="false" class="notice">{{ t('templates.acquisition.cannotUpgrade') }}</NAlert>
+        <NFormItem :label="t('templates.acquisition.action')"><NSelect v-model:value="action" :disabled="busy" :aria-label="t('templates.acquisition.actionAria')" :options="[
+          { label: t('templates.acquisition.update'), value: 'update', disabled: !detail.canUpdate },
+          { label: t('templates.acquisition.rollback'), value: 'rollback', disabled: !detail.canRollback },
         ]" /></NFormItem>
         <TemplateParameters v-if="action === 'update' && template" :fields="fields" v-model:values="values" :disabled="busy || !allowed" :options-for="cloudModel.optionsFor">
           <template #cloud-assist><CloudModelAssist :result="cloudModel.result.value" :loading="cloudModel.loading.value" :error="cloudModel.error.value"
@@ -115,16 +116,16 @@ defineExpose({ open });
           <template #point-fields><ModbusPointEditor v-if="sparseModbus && pointSchema" :field="pointSchema" v-model:values="values" :disabled="busy || !allowed" :options-for="cloudModel.optionsFor" />
             <ParameterFields v-else :fields="fields.filter(field => field.key === 'points')" v-model:values="values" :disabled="busy || !allowed" :options-for="cloudModel.optionsFor" /></template>
         </TemplateParameters>
-        <NAlert type="info" :bordered="false" class="notice">只维护选中的采集流程，目标采集会短暂重连。原始采集值和历史记录保留；配置写入成功后仍需观察新数据是否正常。</NAlert>
-        <NButton :loading="checking" :disabled="busy || !allowed || cloudModel.loading.value || (action === 'update' && cloudModel.issues.value.length > 0)" @click="check">预览本次变更</NButton>
+        <NAlert type="info" :bordered="false" class="notice">{{ t('templates.acquisition.scopeNote') }}</NAlert>
+        <NButton :loading="checking" :disabled="busy || !allowed || cloudModel.loading.value || (action === 'update' && cloudModel.issues.value.length > 0)" @click="check">{{ t('templates.acquisition.preview') }}</NButton>
         <section v-if="preview" class="notice">
           <NAlert :type="preview.deployable ? 'info' : 'error'" :bordered="false">{{ preview.note }}</NAlert>
-          <p>目标节点 {{ preview.replacedNodeCount }} → {{ preview.nodeCount }} · 其他节点保留 {{ preview.retainedNodeCount }}</p>
-          <p v-if="!preview.changedFields.length" class="muted">参数没有变化。</p>
+          <p>{{ t('templates.acquisition.nodes', { from: preview.replacedNodeCount, to: preview.nodeCount, retained: preview.retainedNodeCount }) }}</p>
+          <p v-if="!preview.changedFields.length" class="muted">{{ t('templates.acquisition.unchanged') }}</p>
           <details v-for="change in preview.changedFields" :key="change.field" class="change" open>
-            <summary>{{ change.label }}</summary><div class="comparison"><div>修改前<pre>{{ change.before }}</pre></div><div>修改后<pre>{{ change.after }}</pre></div></div>
+            <summary>{{ change.label }}</summary><div class="comparison"><div>{{ t('templates.acquisition.before') }}<pre>{{ change.before }}</pre></div><div>{{ t('templates.acquisition.after') }}<pre>{{ change.after }}</pre></div></div>
           </details>
-          <NButton type="primary" :loading="applying" :disabled="!eligible" @click="apply">{{ action === 'rollback' ? '确认恢复这一采集' : '确认更新这一采集' }}</NButton>
+          <NButton type="primary" :loading="applying" :disabled="!eligible" @click="apply">{{ t(action === 'rollback' ? 'templates.acquisition.confirmRollback' : 'templates.acquisition.confirmUpdate') }}</NButton>
         </section>
       </template>
     </NSpin>
@@ -138,6 +139,6 @@ defineExpose({ open });
 .change { margin: 12px 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
 .change summary { cursor: pointer; font-weight: 600; }
 .comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; font-size: 12px; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; font-size: var(--fs-xs); }
 @media(max-width:600px) { .comparison { grid-template-columns: 1fr; } }
 </style>

@@ -1,3 +1,6 @@
+import { t } from '../../../../i18n/index.ts';
+
+// Header aliases match user-supplied CSV / Excel files; the Chinese names are parsing input, not UI text.
 const aliases: Record<string, string[]> = {
   source: ['source', '地址', '源字段', '变量地址', 'nodeid', '寄存器地址', '寄存器相对偏移', '相对偏移'],
   property: ['property', '属性编码', '物模型属性编码'],
@@ -16,4 +19,6 @@ export function pointImportColumns(cells: string[] | undefined): Map<string, num
   }
   return required.every(key => indices.has(key)) ? indices : null;
 }
-export const POINT_IMPORT_HEADER_HELP = '表头需要地址（source）、属性编码（property）、数据类型（dataType）、倍率（scale）、偏移（offset），可增加服务编码（serviceCode）列；按表头识别，顺序不限。';
+export function pointImportHeaderHelp(): string {
+  return t('protocols.check.headerHelp');
+}

@@ -5,6 +5,7 @@ import type { TemplateParameter } from '../../../api/types';
 import type { ModelFieldOption } from '../cloud-model';
 import { autocompleteChoices } from '../cloud-model';
 import { parameterDisabled } from '../parameter-availability';
+import { t } from '../../../i18n/index.ts';
 const props = defineProps<{ field: TemplateParameter; value: unknown; disabled?: boolean; label?: string; suggestions?: ModelFieldOption[] }>();
 const locked = computed(() => parameterDisabled(props.field, props.value, props.disabled ?? false));
 const options = computed(() => {
@@ -26,7 +27,7 @@ const emit = defineEmits<{ 'update:value': [value: unknown] }>();
     :aria-label="label ?? field.label" @update:value="emit('update:value', $event)" />
   <NAutoComplete v-else-if="suggestions?.length" :value="typeof value === 'string' ? value : ''"
     :options="options" :render-label="renderLabel" :get-show="() => true" :disabled="locked" :input-props="{ 'aria-label': label ?? field.label }"
-    placeholder="选择云端编码，或手动填写" clearable @update:value="emit('update:value', $event)" />
+    :placeholder="t('templates.params.autocompletePlaceholder')" clearable @update:value="emit('update:value', $event)" />
   <NInput v-else :value="typeof value === 'string' ? value : ''" :disabled="locked"
     :input-props="{ 'aria-label': label ?? field.label }" @update:value="emit('update:value', $event)" />
 </template>

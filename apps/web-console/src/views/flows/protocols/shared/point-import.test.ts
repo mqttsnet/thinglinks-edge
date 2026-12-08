@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { previewPointImport, applyPointImport } from './point-import.ts';
 import type { TemplateParameter } from '../../../../api/types.ts';
+import { setLocale, t } from '../../../../i18n/index.ts';
 const schema: TemplateParameter = { key: 'points', label: '点表', type: 'table', min: 1, max: 64, columns: [
   {key:'source',label:'源字段',type:'text',required:true,max:256},
   {key:'property',label:'属性编码',type:'text',required:true,max:64},
@@ -81,4 +82,19 @@ test('CSV quoting overhead fits 300 valid maximum-width sources while field widt
   const preview = previewPointImport('source,property,dataType,scale,offset\n' + rows.join('\n'), { ...schema, max: 300 }, {});
   assert.deepEqual(preview.issues, []); assert.equal(preview.rows.length, 300);
   assert.equal(preview.rows[299]?.point.source, source);
+});
+
+test('example header rows in every locale stay parseable, and English issues keep line numbers', () => {
+  try {
+    for (const locale of ['zh-CN', 'en-US'] as const) {
+      setLocale(locale);
+      const preview = previewPointImport(`${t('protocols.common.exampleHeader')}\na\ttemperature\tnumber\t1\t0\t`, schema, {});
+      assert.deepEqual(preview.issues, [], locale); assert.equal(preview.rows.length, 1);
+    }
+    setLocale('en-US');
+    assert.match(previewPointImport('source,property,dataType,scale,offset\na,p,number,1,0\nb,p,number,1,0', schema, {}).issues.join(), /^Line 3: .*duplicated/);
+    assert.match(previewPointImport('0,p,number,1,0', schema, {}).issues.join(), /header row/);
+  } finally {
+    setLocale('zh-CN');
+  }
 });

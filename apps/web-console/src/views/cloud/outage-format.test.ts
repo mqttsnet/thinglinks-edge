@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { humanDuration, summarizeOutage, summarizeReplay } from './outage-format.ts';
 import type { OutageRecord } from '../../api/types.ts';
+import { setLocale } from '../../i18n/index.ts';
 
 const rec = (over: Partial<OutageRecord> = {}): OutageRecord => ({
   id: 1, startedAt: '2026-08-28T00:00:00Z', restoredAt: '2026-08-28T01:00:00Z',
@@ -74,4 +75,16 @@ test('没有积压时不说预计，也不报错', () => {
   assert.equal(summarizeReplay({ pending: 0, ratePerSec: null, etaSec: null, running: false,
                                  reason: '没有待补传数据' }), '没有待补传数据');
   assert.equal(summarizeReplay(null), '补传状态不可用');
+});
+
+test('切换到英文时整句随语言变化，数字与单位不丢', () => {
+  setLocale('en-US');
+  try {
+    assert.equal(humanDuration(125), '2 min 5 s');
+    assert.match(summarizeOutage(rec({ dropped: 12 })).text, /^Dropped: 12 · Offline for 1 h$/);
+    assert.equal(summarizeReplay({ pending: 600, ratePerSec: 50, etaSec: 12, running: true, reason: '' }),
+      'Pending resend: 600 · 50/s · About 12 s left');
+  } finally {
+    setLocale('zh-CN');
+  }
 });

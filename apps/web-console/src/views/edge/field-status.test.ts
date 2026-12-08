@@ -54,3 +54,11 @@ test('unknown observation is displayed as awaiting confirmation instead of a sta
   assert.equal(fieldDeviceStatus({ online: false, presenceState: 'online' }).online, true);
   assert.equal(fieldDeviceStatus({ online: true, presenceState: 'offline' }).online, false);
 });
+test('status labels follow the display language', async () => {
+  const { setLocale } = await import('../../i18n/index.ts');
+  setLocale('en-US');
+  try {
+    assert.equal(fieldDeviceStatus({ online: true }, { state: 'exited', running: false }).label, 'Instance stopped');
+    assert.equal(fieldDeviceStatus({ online: true }).label, 'Online');
+  } finally { setLocale('zh-CN'); }
+});

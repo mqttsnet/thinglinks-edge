@@ -1,13 +1,17 @@
 import { reactive, shallowRef } from 'vue';
 import type { api } from '../../api/client';
 import type { PlatformNodeMigration } from '../../api/types';
+import { t } from '../../i18n/index.ts';
 
 export type NodeSection = 'platform' | 'catalog' | 'store' | 'inventory' | 'sources';
 export type NodePageApi = Pick<typeof api,
   'nodeCatalog' | 'nodeStore' | 'nodeInventory' | 'instances' | 'nodeSources' | 'platformNodeMigration'>;
 
-/** Each request owns its data and status; unrelated endpoints never hold up its first render. */
-export function createResource<T>(initial: T, fetch: () => Promise<T>, fallback: string) {
+/**
+ * Each request owns its data and status; unrelated endpoints never hold up its first render.
+ * `fallback` may be a function so the message is translated when the failure happens.
+ */
+export function createResource<T>(initial: T, fetch: () => Promise<T>, fallback: string | (() => string)) {
   const data = shallowRef(initial);
   const state = reactive({ loading: false, loaded: false, error: '', updatedAt: null as number | null });
   let generation = 0;
@@ -29,7 +33,10 @@ export function createResource<T>(initial: T, fetch: () => Promise<T>, fallback:
         state.updatedAt = Date.now();
         return true;
       } catch (error) {
-        if (current()) state.error = `${fallback}${error instanceof Error ? `：${error.message}` : ''}`;
+        if (current()) {
+          const what = typeof fallback === 'function' ? fallback() : fallback;
+          state.error = error instanceof Error ? t('nodes.data.failedWithReason', { what, reason: error.message }) : what;
+        }
         return false;
       } finally {
         if (current()) state.loading = false;
@@ -43,19 +50,19 @@ export function createResource<T>(initial: T, fetch: () => Promise<T>, fallback:
 
 export function createNodePageData(api: NodePageApi) {
   const catalog = createResource<Awaited<ReturnType<NodePageApi['nodeCatalog']>>>(
-    { entries: [] }, () => api.nodeCatalog(), '加载批准清单失败');
+    { entries: [] }, () => api.nodeCatalog(), () => t('nodes.data.catalogFailed'));
   const store = createResource<Awaited<ReturnType<NodePageApi['nodeStore']>>>(
-    { packages: [], root: '' }, () => api.nodeStore(), '加载离线包库失败');
+    { packages: [], root: '' }, () => api.nodeStore(), () => t('nodes.data.storeFailed'));
   const inventory = createResource<Awaited<ReturnType<NodePageApi['nodeInventory']>>>(
-    { instances: [] }, () => api.nodeInventory(), '加载已装台账失败');
+    { instances: [] }, () => api.nodeInventory(), () => t('nodes.data.inventoryFailed'));
   const instances = createResource<Awaited<ReturnType<NodePageApi['instances']>>>(
-    { instances: [] }, () => api.instances(), '加载实例清单失败');
+    { instances: [] }, () => api.instances(), () => t('nodes.data.instancesFailed'));
   const sources = createResource<Awaited<ReturnType<NodePageApi['nodeSources']>>>(
-    { sources: [] }, () => api.nodeSources(), '加载节点源失败');
+    { sources: [] }, () => api.nodeSources(), () => t('nodes.data.sourcesFailed'));
   type MigrationData = { statuses: Record<string, PlatformNodeMigration>; errors: Record<string, string> };
   const migrations = createResource<MigrationData>({ statuses: {}, errors: {} }, async () => {
     // loadSection starts instances first, so this shares that request instead of querying twice.
-    if (!await instances.refresh()) throw new Error('实例清单读取失败，迁移状态未更新');
+    if (!await instances.refresh()) throw new Error(t('nodes.data.instancesUnavailable'));
     const current = instances.data.value.instances;
     const results = await Promise.allSettled(current.map((item) => api.platformNodeMigration(item.id)));
     const next: MigrationData = { statuses: {}, errors: {} };
@@ -65,11 +72,11 @@ export function createNodePageData(api: NodePageApi) {
       else {
         const previous = migrations.data.value.statuses[id];
         if (previous) next.statuses[id] = previous;
-        next.errors[id] = result.reason instanceof Error ? result.reason.message : '迁移状态读取失败';
+        next.errors[id] = result.reason instanceof Error ? result.reason.message : t('nodes.data.migrationReadFailed');
       }
     });
     return next;
-  }, '加载迁移状态失败');
+  }, () => t('nodes.data.migrationsFailed'));
   const dependencies = {
     catalog: [catalog], store: [store], sources: [sources],
     inventory: [instances, inventory], platform: [instances, catalog, store, inventory, migrations],
@@ -100,23 +107,23 @@ export function createNodePageData(api: NodePageApi) {
     const resources = dependencies[section];
     const errors = resources.map((r) => r.state.error).filter(Boolean);
     if (section === 'platform' && Object.keys(migrations.data.value.errors).length) {
-      errors.push('部分实例迁移状态读取失败，详见对应实例');
+      errors.push(t('nodes.data.someMigrationsFailed'));
     }
     const loaded = resources.every((r) => r.state.loaded);
     const loading = resources.some((r) => r.state.loading);
     return {
-      loading, loaded, error: errors.join('；'),
+      loading, loaded, error: errors.join(t('nodes.separator')),
       ready: loaded && !loading && errors.length === 0,
       updatedAt: resources.length === 1 ? resources[0]!.state.updatedAt : lastSuccess[section],
     };
   }
   function inventoryEvidence(instanceId: string) {
-    if (inventory.state.loading) return { available: false, reason: '正在读取实例台账' };
+    if (inventory.state.loading) return { available: false, reason: t('nodes.data.inventoryReading') };
     if (inventory.state.error) return { available: false, reason: inventory.state.error };
-    if (!inventory.state.loaded) return { available: false, reason: '实例台账尚待读取确认' };
+    if (!inventory.state.loaded) return { available: false, reason: t('nodes.data.inventoryPending') };
     const item = inventory.data.value.instances.find((entry) => entry.instanceId === instanceId);
-    if (!item) return { available: false, reason: '本次台账未返回该实例，安装与健康状态未知' };
-    if (!item.ok) return { available: false, reason: `实例台账读取失败：${item.reason || '原因未提供'}，安装与健康状态未知` };
+    if (!item) return { available: false, reason: t('nodes.data.inventoryMissing') };
+    if (!item.ok) return { available: false, reason: t('nodes.data.inventoryItemFailed', { reason: item.reason || t('nodes.data.noReason') }) };
     return { available: true, reason: '' };
   }
   function migrationReady(instanceId: string) {
