@@ -4,12 +4,14 @@ import type { FlowNode } from '../../flows/types.ts';
 import { host as validateHost } from '../../flows/templates/builtin/common.ts';
 import { modbusRoundProgram } from '../../flows/templates/modbus-acquisition.ts';
 import { MAX_MODBUS_REGISTERS, modbusReadDurationMs } from '../../flows/templates/modbus-read-plan.ts';
+import { modbusFraming, modbusTcpType, type ModbusFraming } from '../../flows/templates/modbus-framing.ts';
 
 export interface ModbusDiagnosticFlowInput {
   taskId: string;
   readerId: string;
   host: string;
   port: number;
+  framing?: ModbusFraming;
   unitId: number;
   registerType: 'HoldingRegister' | 'InputRegister';
   address: number;
@@ -131,6 +133,7 @@ export function buildModbusDiagnosticFlow(input: ModbusDiagnosticFlowInput): {
   integer(config.address, 0, 65535, '起始地址'); integer(config.quantity, 1, MAX_MODBUS_REGISTERS, '读取总量');
   integer(config.clientTimeout, 100, 60000, '读取超时'); integer(config.reconnectTimeout, 100, 60000, '重连间隔');
   integer(config.expiresAt, 1, 8_640_000_000_000_000, '截止时间');
+  const tcpType = modbusTcpType(modbusFraming(config.framing), [config.unitId]);
   if (config.address + config.quantity > 65536 || !['HoldingRegister', 'InputRegister'].includes(config.registerType)) {
     throw new Error('试读只允许有效范围内的 FC3/FC4 寄存器读取');
   }
@@ -163,7 +166,7 @@ export function buildModbusDiagnosticFlow(input: ModbusDiagnosticFlowInput): {
     ],
     configs: [{ id: client, z: id, type: 'modbus-client', name: '临时试读专用连接', clienttype: 'tcp',
       bufferCommands: false, stateLogEnabled: false, queueLogEnabled: false, failureLogEnabled: false,
-      tcpHost: config.host, tcpPort: config.port, tcpType: 'DEFAULT', unit_id: config.unitId,
+      tcpHost: config.host, tcpPort: config.port, tcpType, unit_id: config.unitId,
       commandDelay: 1, clientTimeout: config.clientTimeout, reconnectOnTimeout: true,
       reconnectTimeout: config.reconnectTimeout, parallelUnitIdsAllowed: false,
     }],

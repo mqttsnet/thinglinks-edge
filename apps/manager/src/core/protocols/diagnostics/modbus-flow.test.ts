@@ -179,3 +179,14 @@ test('fingerprint tolerates assigned tab id/order/runtime users but rejects chan
   assigned.configs![0]!._users = ['unrelated-production-reader'];
   assert.throws(() => modbusDiagnosticFingerprint(assigned), /其他流程/);
 });
+
+test('RTU over TCP trial switches only the private client framing and refuses stations RTU cannot answer', () => {
+  const tcp = buildModbusDiagnosticFlow(config());
+  assert.equal(tcp.flow.configs?.[0]?.tcpType, 'DEFAULT');
+  assert.doesNotMatch(JSON.stringify(tcp.flow), /framing/);
+  const rtu = buildModbusDiagnosticFlow({ ...config(), framing: 'rtu-over-tcp' });
+  assert.equal(rtu.flow.configs?.[0]?.tcpType, 'TELNET');
+  assert.notEqual(rtu.fingerprint, tcp.fingerprint);
+  for (const unitId of [0, 248]) assert.throws(() => buildModbusDiagnosticFlow({ ...config(), unitId, framing: 'rtu-over-tcp' }));
+  assert.throws(() => buildModbusDiagnosticFlow({ ...config(), framing: 'ascii' as 'tcp' }));
+});

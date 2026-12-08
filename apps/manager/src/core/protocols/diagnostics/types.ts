@@ -1,5 +1,8 @@
+import type { ModbusFraming } from '../../flows/templates/modbus-framing.ts';
 export interface ModbusDiagnosticConnection {
   host: string;
+  /** Absent means Modbus-TCP; tasks stored before framing existed keep their shape. */
+  framing?: ModbusFraming;
   port: number;
   unitId: number;
   registerType: 'HoldingRegister' | 'InputRegister';
@@ -32,7 +35,7 @@ export interface OpcuaDiagnosticConnection {
 }
 export interface ModbusPointsDiagnosticConnection {
   host: string; port: number; unitId: number; interval: number; clientTimeout: number; reconnectTimeout: number;
-  serviceCode?: string; groupKey?: string; points: Record<string, unknown>[];
+  framing?: ModbusFraming; serviceCode?: string; groupKey?: string; points: Record<string, unknown>[];
 }
 /**
  * 单点结论：address 地址无效或不存在；access 设备拒绝访问；type 设备上的数据类型与点表不符；device 其他设备侧错误。

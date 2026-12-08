@@ -83,3 +83,12 @@ test('reported block failures must name a planned block, in group order, at most
   }
   assert.throws(() => validatePointsResult(c, [], [failure]), 'the healthy group must still report its blocks');
 });
+test('point-table trial over RTU framing checks point stations and builds an RTU client', () => {
+  const c = validatePointsConnection({ ...connection, framing: 'rtu-over-tcp' });
+  assert.equal(c.framing, 'rtu-over-tcp');
+  const built = buildPointsDiagnosticFlow({ taskId: 'a', readerId: 'b', expiresAt: 60000, connection: c });
+  assert.equal(built.flow.configs?.[0]?.tcpType, 'TELNET');
+  assert.equal('framing' in validatePointsConnection({ ...connection, framing: 'tcp' }), false);
+  assert.throws(() => validatePointsConnection({ ...connection, framing: 'rtu-over-tcp', unitId: 0 }), /1–247/);
+  assert.throws(() => validatePointsConnection({ ...connection, framing: 'rtu-over-tcp', points: [{ source: '0', dataType: 'uint16be', unitId: 250 }] }), /1–247/);
+});

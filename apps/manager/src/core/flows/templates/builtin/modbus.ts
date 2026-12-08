@@ -2,6 +2,7 @@ import { TemplateError } from '../../types.ts';
 import type { TemplateRecipe } from '../types.ts';
 import { MAX_MODBUS_REGISTERS, modbusReadDurationMs } from '../modbus-read-plan.ts';
 import { modbusAcquisitionScript, MODBUS_ACQUISITION_INITIALIZE, MODBUS_ACQUISITION_FINALIZE } from '../modbus-acquisition.ts';
+import { modbusFraming, modbusFramingField, modbusTcpType } from '../modbus-framing.ts';
 import {
   identityFields,
   hostField,
@@ -25,7 +26,7 @@ export const modbusRecipe: TemplateRecipe = {
   description: '读取保持/输入寄存器，支持多点位、有符号数、浮点数与常见字节序。',
   category: 'industrial',
   protocols: ['modbus-tcp'],
-  revision: '1.3.0',
+  revision: '1.4.0',
   previewParameters: { host: '192.0.2.1' },
   controlSupported: false,
   requirements: requirements('modbus-tcp'),
@@ -41,6 +42,7 @@ export const modbusRecipe: TemplateRecipe = {
       ...portField(502),
       description: '远端设备的 Modbus-TCP 服务端口，通常为 502；主动采集不需要为实例配置入站端口映射。',
     },
+    modbusFramingField,
     {
       key: 'unitId', label: '单元标识 Unit ID', type: 'number', default: 1, min: 0, max: 255,
       description: '通过串口网关采集时通常使用从站地址 1–247；直连 TCP 设备按手册填写，可能使用 0 或 255。此模板只执行 FC3/FC4 读取，不发送广播写入。',
@@ -108,6 +110,7 @@ export const modbusRecipe: TemplateRecipe = {
     '范围中的空隙也会被读取。分批不是 PLC 同一时刻的原子快照；变化快速、要求多寄存器一致性的设备需使用其锁存或快照机制。',
     '有效寄存器采样维持在线；明确连接失败或持续重连窗口后上报离线。寄存器异常、点位配置错误和数据质量错误不直接等同于设备断线。',
     '点位偏移相对于本次读取的起始地址；16 位占 1 个寄存器，32 位占 2 个。设备手册中的 40001 常对应地址 0，须按设备说明确认。',
+    'RTU over TCP 用于只做透传的串口服务器：站号须为 1–247，读取始终串行。',
   ],
   build(p) {
     const remote = host(p.host),
@@ -115,7 +118,9 @@ export const modbusRecipe: TemplateRecipe = {
       address = integer(p.address, '起始地址'),
       quantity = integer(p.quantity, '寄存器数量'),
       clientTimeout = integer(p.clientTimeout, '读取超时'),
-      reconnectTimeout = integer(p.reconnectTimeout, '重连间隔');
+      reconnectTimeout = integer(p.reconnectTimeout, '重连间隔'),
+      unitId = integer(p.unitId, '站号'),
+      tcpType = modbusTcpType(modbusFraming(p.framing), [unitId]);
     if (address + quantity > 65536) {
       throw new TemplateError(
         `寄存器读取范围 ${address}–${address + quantity - 1} 超出 0–65535；请减少读取数量或调整起始地址`,
@@ -156,8 +161,8 @@ export const modbusRecipe: TemplateRecipe = {
           failureLogEnabled: true,
           tcpHost: remote,
           tcpPort: port,
-          tcpType: 'DEFAULT',
-          unit_id: integer(p.unitId, '站号'),
+          tcpType,
+          unit_id: unitId,
           commandDelay: 10,
           clientTimeout,
           reconnectOnTimeout: true,
@@ -167,7 +172,7 @@ export const modbusRecipe: TemplateRecipe = {
         { ...injectNode('modbus-poll', Number(p.interval), [['modbus-cycle']]),
           props: [{ p: '_tleModbusPoll', v: 'true', vt: 'bool' }] },
         { ...functionNode('modbus-cycle', '分批读取与整轮确认', modbusAcquisitionScript({
-          address, quantity, unitId: integer(p.unitId, '站号'), fc: p.registerType === 'InputRegister' ? 4 : 3, clientTimeout,
+          address, quantity, unitId, fc: p.registerType === 'InputRegister' ? 4 : 3, clientTimeout,
         }), [['input'], ['decode']]), initialize: MODBUS_ACQUISITION_INITIALIZE, finalize: MODBUS_ACQUISITION_FINALIZE },
         {
           id: 'input',

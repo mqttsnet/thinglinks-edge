@@ -1,4 +1,5 @@
 import { host } from '../../flows/templates/builtin/common.ts';
+import { modbusFraming, modbusTcpType } from '../../flows/templates/modbus-framing.ts';
 import { buildModbusPointPlan, type ModbusPointPlan } from '../../flows/templates/modbus-point-plan.ts';
 import { modbusPointReadDurationMs, modbusPointRoundProgram } from '../../flows/templates/modbus-point-acquisition.ts';
 import { decodeModbusPointGroup } from '../../flows/templates/modbus-point-transform.ts';
@@ -14,7 +15,7 @@ function int(value: unknown, min: number, max: number, fallback: number): number
 }
 export function validatePointsConnection(input: unknown): ModbusPointsDiagnosticConnection {
   try {
-    const keys = ['host', 'port', 'unitId', 'interval', 'clientTimeout', 'reconnectTimeout', 'serviceCode', 'points', 'groupKey'];
+    const keys = ['host', 'port', 'framing', 'unitId', 'interval', 'clientTimeout', 'reconnectTimeout', 'serviceCode', 'points', 'groupKey'];
     if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !keys.includes(key))) throw new Error('试读连接参数无效');
     const body = input as Record<string, unknown>;
     if (!Array.isArray(body.points) || body.points.length < 1 || body.points.length > 300) throw new Error('点表须包含 1–300 个点位');
@@ -31,7 +32,10 @@ export function validatePointsConnection(input: unknown): ModbusPointsDiagnostic
       if (typeof body.groupKey !== 'string' || body.groupKey.length > 100) throw new Error('试读分组无效');
       connection.groupKey = body.groupKey;
     }
+    const framing = modbusFraming(body.framing);
+    if (framing !== 'tcp') connection.framing = framing;
     const plan = diagnosticPointsPlan(connection);
+    modbusTcpType(framing, [connection.unitId, ...plan.groups.map(group => group.unitId)]);
     if (connection.groupKey !== undefined && !plan.groups.some(group => group.id === connection.groupKey)) throw new Error('试读分组不存在');
     return connection;
   } catch (error) { throw new DiagnosticError('INVALID_CONNECTION', error instanceof Error ? error.message : '点表试读参数无效'); }
@@ -114,7 +118,7 @@ export function validatePointsResult(connection: ModbusPointsDiagnosticConnectio
 export function buildPointsDiagnosticFlow(input: { taskId: string; readerId: string; expiresAt: number; connection: ModbusPointsDiagnosticConnection }) {
   pointsTaskDurationMs(input.connection);
   const c = input.connection, plan = diagnosticPointsPlan(c), groups = selected(plan, c.groupKey);
-  const built = buildModbusDiagnosticFlow({ taskId: input.taskId, readerId: input.readerId, expiresAt: input.expiresAt, host: c.host, port: c.port, unitId: c.unitId, registerType: 'HoldingRegister', address: 0, quantity: 1, clientTimeout: c.clientTimeout, reconnectTimeout: c.reconnectTimeout });
+  const built = buildModbusDiagnosticFlow({ taskId: input.taskId, readerId: input.readerId, expiresAt: input.expiresAt, host: c.host, port: c.port, ...(c.framing ? { framing: c.framing } : {}), unitId: c.unitId, registerType: 'HoldingRegister', address: 0, quantity: 1, clientTimeout: c.clientTimeout, reconnectTimeout: c.reconnectTimeout });
   const advance = `const startGroup=()=>{
  const result=advanceModbusPointRound(null,{kind:'start',nonce:state.leaseToken,groupIndex:pointGroups[state.groupPosition].index,deadline:state.leaseDeadline},now);
  state.round=result.state;return result;

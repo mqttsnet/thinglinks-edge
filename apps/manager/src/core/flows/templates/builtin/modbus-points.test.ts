@@ -7,9 +7,9 @@ const point = (source: number, overrides: Record<string, unknown> = {}) => ({ so
 
 test('sparse point collection is an independent built-in and preserves the original continuous recipe', () => {
   const template = getBuiltinTemplate('builtin:modbus-points');
-  assert.ok(template); assert.equal(template.revision, '1.0.0');
+  assert.ok(template); assert.equal(template.revision, '1.1.0');
   assert.equal(template.flows.find(node => node.type === 'tab')?.disabled, true);
-  assert.equal(getBuiltinTemplate('builtin:modbus-tcp')?.revision, '1.3.0');
+  assert.equal(getBuiltinTemplate('builtin:modbus-tcp')?.revision, '1.4.0');
   const rendered = renderBuiltinTemplate('builtin:modbus-points', input)!;
   assert.ok(rendered); assert.equal(rendered.parameterValues?.unitId, 1);
   assert.equal(rendered.parameterValues?.interval, 5);
@@ -43,4 +43,15 @@ test('300 points support sparse addresses while address holes and 32-bit widths 
   assert.equal((rendered.parameterValues?.points as unknown[]).length, 300);
   assert.match(rendered.notes?.join(' ') ?? '', /分组.*失败/);
   assert.match(rendered.notes?.join(' ') ?? '', /旧值/);
+});
+
+test('point collection over a transparent serial server uses RTU framing and checks every station it will poll', () => {
+  assert.equal(getBuiltinTemplate('builtin:modbus-points')?.revision, '1.1.0');
+  const client = (values: Record<string, unknown>) => renderBuiltinTemplate('builtin:modbus-points', { ...input, ...values })!
+    .flows.find(node => node.type === 'modbus-client')!;
+  assert.equal(client({}).tcpType, 'DEFAULT');
+  assert.equal(client({ framing: 'rtu-over-tcp', points: [point(0), point(10, { unitId: 247 })] }).tcpType, 'TELNET');
+  assert.throws(() => client({ framing: 'rtu-over-tcp', unitId: 0 }), /1–247/);
+  assert.throws(() => client({ framing: 'rtu-over-tcp', points: [point(0), point(10, { unitId: 0 })] }), /1–247/);
+  assert.doesNotThrow(() => client({ points: [point(0), point(10, { unitId: 0 })] }));
 });
