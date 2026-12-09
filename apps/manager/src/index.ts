@@ -1,3 +1,4 @@
+import { stopOnSignals } from './shutdown.ts';
 import { diagnosticRemovalLifecycle } from './core/protocols/diagnostics/removal.ts';
 import { ProtocolDiagnosticService } from './core/protocols/diagnostics/service.ts';
 import { ProtocolDiagnosticStore } from './core/protocols/diagnostics/store.ts';
@@ -436,8 +437,9 @@ function requireStartupPhase<T>(value: T | undefined, phase: string): T {
   return value;
 }
 
-export async function main(overrides: InternalManagerOverrides = {}): Promise<void> {
-  await startManagerRuntime<ProductionManagerStartupContext, ReturnType<typeof buildServer>>({
+/** 返回正在监听的服务；直接运行时用它在收到停止信号后走关闭流程 */
+export async function main(overrides: InternalManagerOverrides = {}): Promise<{ close(): Promise<unknown> }> {
+  return await startManagerRuntime<ProductionManagerStartupContext, ReturnType<typeof buildServer>>({
     initializeData: async () => {
       const config = loadConfig();
       await assertNoRestoreTransaction(config.dataRoot);
@@ -987,7 +989,7 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/^.*\//,
   const [sub, ...rest] = process.argv.slice(2);
   const task = sub === 'restore' ? runRestore(rest)
     : sub === 'preflight' ? runPreflightCli(rest)
-      : main();
+      : main().then((server) => { stopOnSignals(server); });
   task.catch((e) => {
     console.error('[fatal]', (e as Error).message);
     process.exit(1);
