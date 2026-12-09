@@ -24,8 +24,11 @@ export function sampleBatches(protocol: 's7' | 'opcua', values: Record<string, u
   return batches;
 }
 /** 由 Manager 按模板自身读取流程试读的模板（读取状态机或请求链），不单独拼连接参数 */
-const TRIAL_TEMPLATES = ['builtin:mc', 'builtin:fins', 'builtin:bacnet', 'builtin:dlt645', 'builtin:iec104', 'builtin:coap', 'builtin:snmp', 'builtin:http-poll'];
+/** 设备主动发送的模板：试读临时接收第一条数据，不向设备发请求 */
+const LISTEN_TEMPLATES = ['builtin:mqtt', 'builtin:tcp', 'builtin:udp'];
+const TRIAL_TEMPLATES = ['builtin:mc', 'builtin:fins', 'builtin:bacnet', 'builtin:dlt645', 'builtin:iec104', 'builtin:coap', 'builtin:snmp', 'builtin:http-poll', ...LISTEN_TEMPLATES];
 export function templateTrialSupported(templateId: string): boolean { return TRIAL_TEMPLATES.includes(templateId); }
+export function templateTrialListens(templateId: string): boolean { return LISTEN_TEMPLATES.includes(templateId); }
 /** 原生模板试读发送部署时的全部模板参数；整张点表一次读完，结果按点位序号对回各行 */
 export function templateSampleRequest(templateId: string, values: Record<string, unknown>): Record<string, unknown> {
   return { templateId, parameters: values };

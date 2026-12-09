@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { protocolSampleRequest, sampleBatches, sampleBatchSize, sampleValues, sameSampleRequest, templateSampleRequest, templateTrialSupported } from './sample-model.ts';
+import { protocolSampleRequest, sampleBatches, sampleBatchSize, sampleValues, sameSampleRequest, templateSampleRequest, templateTrialListens, templateTrialSupported } from './sample-model.ts';
 test('sampling excludes Cloud identity and covers every S7 point across budgeted batches', () => {
   const values = { host: 'plc', port: 102, nodeId: 'private-cloud-id', serviceCode: 'boiler', points: Array.from({ length: 12 }, (_, i) => ({ source: `DB1,INT${i * 2}`, dataType: 'number', property: `p${i}` })) };
   const request = protocolSampleRequest('s7', values);
@@ -105,8 +105,12 @@ test('sample previews drop the same binary floating-point tails as the deployed 
 });
 
 test('native templates trial-read their whole parameter set; rows map back by point index', () => {
-  assert.deepEqual(['builtin:mc', 'builtin:fins', 'builtin:bacnet', 'builtin:dlt645', 'builtin:iec104', 'builtin:coap', 'builtin:snmp', 'builtin:http-poll'].map(templateTrialSupported), Array(8).fill(true));
-  assert.deepEqual(['builtin:tcp', 'builtin:udp', 'builtin:mqtt', 'builtin:http-receive'].map(templateTrialSupported), [false, false, false, false], 'devices that push have nothing to read once');
+  const polled = ['builtin:mc', 'builtin:fins', 'builtin:bacnet', 'builtin:dlt645', 'builtin:iec104', 'builtin:coap', 'builtin:snmp', 'builtin:http-poll'];
+  assert.deepEqual(polled.map(templateTrialSupported), Array(8).fill(true));
+  assert.deepEqual(polled.map(templateTrialListens), Array(8).fill(false));
+  // Devices that push: the trial receives their first message instead of reading.
+  assert.deepEqual(['builtin:mqtt', 'builtin:tcp', 'builtin:udp'].map(id => [templateTrialSupported(id), templateTrialListens(id)]), Array(3).fill([true, true]));
+  assert.equal(templateTrialSupported('builtin:http-receive'), false, 'a pushed HTTP request needs an answer the trial cannot give');
   const values = { nodeId: 'sub-01', host: '192.0.2.80', points: [{ source: '1001', property: 'uaKv', dataType: 'number', scale: 1, offset: 0 },
     { source: '1001', property: 'uaV', dataType: 'number', scale: 1000, offset: 0 }, { source: '1', property: 'breaker', dataType: 'boolean', scale: 1, offset: 0 }] };
   assert.deepEqual(templateSampleRequest('builtin:iec104', values), { templateId: 'builtin:iec104', parameters: values });

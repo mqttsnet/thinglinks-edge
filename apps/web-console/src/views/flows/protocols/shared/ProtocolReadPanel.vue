@@ -5,7 +5,7 @@ import { api } from '../../../../api/client';
 import type { FieldTagRecord, ProtocolReadTask, SampleProtocol } from '../../../../api/types';
 import { createProtocolReadSession, type ProtocolReadState } from './sample-session';
 import { createSamplePlan, type SamplePlanState } from './sample-plan';
-import { protocolSampleRequest, sampleBatches, samplePoints, sampleValues, templateSampleRequest } from './sample-model';
+import { protocolSampleRequest, sampleBatches, samplePoints, sampleValues, templateSampleRequest, templateTrialListens } from './sample-model';
 import { createReadAll, type ReadAllProgress } from './read-all';
 import { checkPoint, decodeRegisters, registerWords, type Confidence, type PointHint } from './plausibility';
 import { t, type Key } from '../../../../i18n/index.ts';
@@ -38,6 +38,8 @@ const plan = computed(() => planState.value.plan), planning = computed(() => pla
 const lastRequest = ref<string | null>(null);
 // 不含分组、包含全部点位：采集参数一变，已读结果就标为过期
 const templateRequest = () => templateSampleRequest(props.templateId ?? '', props.values);
+/** 设备主动发送的模板：试读等设备发来第一条数据，而不是读一次 */
+const listens = computed(() => props.protocol === 'template' && templateTrialListens(props.templateId ?? ''));
 const request = computed(() => JSON.stringify(props.protocol === 'template' ? templateRequest() : protocolSampleRequest(props.protocol, props.values)));
 const batchInfo = computed(() => props.protocol === 'modbus-points' ? null
   : props.protocol === 'template' ? { points: Array.isArray(props.values.points) ? props.values.points.length : 0, batches: 1 }
@@ -116,7 +118,8 @@ function cancel() { readAll.stop(); void session.cancel(); }
   <section class="read-panel" :aria-label="t('protocols.readPanel.label')">
     <div class="heading"><h4>{{ t('protocols.readPanel.title') }}</h4><NTag size="small" :bordered="false">{{ t('protocols.readPanel.readOnly') }}</NTag></div>
     <p class="hint">{{ t('protocols.readPanel.intro') }}</p>
-    <p v-if="protocol === 'template'" class="hint">{{ t('protocols.readPanel.templateIntro', { points: batchInfo?.points ?? 0 }) }}</p>
+    <p v-if="listens" class="hint">{{ t('protocols.readPanel.templateListenIntro', { points: batchInfo?.points ?? 0 }) }}</p>
+    <p v-else-if="protocol === 'template'" class="hint">{{ t('protocols.readPanel.templateIntro', { points: batchInfo?.points ?? 0 }) }}</p>
     <p v-else-if="batchInfo" class="hint">{{ t('protocols.readPanel.allPoints', batchInfo) }}</p>
     <p v-else class="hint">{{ t('protocols.readPanel.planIntro') }}</p>
     <p v-if="!instanceId" class="hint">{{ t('protocols.readPanel.selectInstance') }}</p><p v-else-if="!canRead" class="hint">{{ t('protocols.readPanel.needPermission') }}</p><p v-else-if="!ready" class="hint">{{ t('protocols.readPanel.needComponents') }}</p>
@@ -132,7 +135,7 @@ function cancel() { readAll.stop(); void session.cancel(); }
         <NButton type="primary" secondary :disabled="!canStart || !groupKey" @click="readGroup">{{ t('protocols.readPanel.readSelectedGroup') }}</NButton>
         <NButton :disabled="!canStart" @click="readEverything">{{ t('protocols.readPanel.readAllGroups') }}</NButton>
       </template>
-      <NButton v-else type="primary" secondary :disabled="!canStart" :loading="progress.running && !task" @click="readEverything">{{ t('protocols.readPanel.readAll') }}</NButton>
+      <NButton v-else type="primary" secondary :disabled="!canStart" :loading="progress.running && !task" @click="readEverything">{{ t(listens ? 'protocols.readPanel.listenOnce' : 'protocols.readPanel.readAll') }}</NButton>
       <NButton :disabled="disabled || state.pending || !instanceId" @click="session.refresh">{{ t('protocols.read.refreshStatus') }}</NButton>
       <NButton v-if="progress.running || pendingCleanup" :disabled="disabled || state.pending" :loading="state.pending" @click="cancel">{{ task?.cleanup === 'failed' ? t('protocols.read.retryCleanup') : progress.running ? t('protocols.readPanel.stop') : t('protocols.read.cancelRead') }}</NButton>
     </div>
@@ -141,7 +144,7 @@ function cancel() { readAll.stop(); void session.cancel(); }
     <NAlert v-if="progress.error" type="warning" :bordered="false" class="notice">{{ progress.error }}</NAlert>
     <NAlert v-if="progress.stopped" type="info" :bordered="false" class="notice">{{ t('protocols.readPanel.stopped') }}</NAlert>
     <NAlert v-if="task" :type="task.state === 'succeeded' ? 'success' : 'warning'" :bordered="false" class="notice" :title="t(labels[task.state])">
-      {{ task.protocol }} · {{ task.error?.message || (task.result ? `${task.result.durationMs} ms` : t('protocols.readPanel.waitingResult')) }}
+      {{ task.protocol }} · {{ task.error?.message || (task.result ? `${task.result.durationMs} ms` : t(listens ? 'protocols.readPanel.waitingDevice' : 'protocols.readPanel.waitingResult')) }}
       <p>{{ task.cleanup === 'done' ? t('protocols.read.cleanedUp') : t('protocols.readPanel.cleanupPending') }}</p></NAlert>
     <NAlert v-if="stale" type="warning" :bordered="false" class="notice">{{ t('protocols.readPanel.stale') }}</NAlert>
     <template v-if="rows.length">
