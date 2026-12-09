@@ -863,6 +863,8 @@ export interface ReplayProgress {
   etaSec: number | null;
   running: boolean;
   reason: string;
+  /** 稳定原因码，界面据此翻译；旧版 Manager 没有这个字段 */
+  reasonCode?: string;
 }
 
 /**

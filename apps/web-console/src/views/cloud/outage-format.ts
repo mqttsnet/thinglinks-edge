@@ -6,7 +6,7 @@
  * 只是显示的内容是错的 —— 正是该被单测钉住的那类逻辑。
  */
 import type { OutageRecord, ReplayProgress } from '../../api/types.ts';
-import { t } from '../../i18n/index.ts';
+import { t, type Key } from '../../i18n/index.ts';
 
 /** 秒转人读时长。**不省略单位**：现场看「3」不知道是 3 秒还是 3 分钟 */
 export function humanDuration(sec: number | null): string {
@@ -54,15 +54,34 @@ export function summarizeOutage(o: OutageRecord): OutageView {
   };
 }
 
+const REPLAY_REASONS: Record<string, Key> = {
+  'nothing-pending': 'cloud.replay.reasons.nothing-pending',
+  'link-down': 'cloud.replay.reasons.link-down',
+  'no-samples': 'cloud.replay.reasons.no-samples',
+  'zero-rate': 'cloud.replay.reasons.zero-rate',
+};
+
+/**
+ * 没有 eta 的原因，按服务端原因码翻译成当前语言。
+ *
+ * 存储错误的具体内容、不认识的原因码、旧版 Manager（不带原因码）都照原样转述 ——
+ * 宁可显示原文，也不把具体原因换成笼统的说法。
+ */
+export function replayReason(r: Pick<ReplayProgress, 'reason' | 'reasonCode'>): string {
+  const code = r.reasonCode;
+  if (code && Object.hasOwn(REPLAY_REASONS, code)) return t(REPLAY_REASONS[code]!);
+  return r.reason;
+}
+
 /**
  * 补传进度的一句话。
  *
- * 没有 eta 时**照原样说出原因**，不要替换成「计算中」之类的模糊措辞 ——
+ * 没有 eta 时**说出具体原因**，不要替换成「计算中」之类的模糊措辞 ——
  * 「链路未恢复」和「还没有补传样本」对现场是完全不同的两件事。
  */
 export function summarizeReplay(r: ReplayProgress | null): string {
   if (!r) return t('cloud.replay.unavailable');
   if (r.pending === 0) return t('cloud.replay.nothingPending');
-  if (r.etaSec === null) return t('cloud.replay.pendingReason', { pending: r.pending, reason: r.reason });
+  if (r.etaSec === null) return t('cloud.replay.pendingReason', { pending: r.pending, reason: replayReason(r) });
   return t('cloud.replay.pendingEta', { pending: r.pending, rate: String(r.ratePerSec), eta: humanDuration(r.etaSec) });
 }

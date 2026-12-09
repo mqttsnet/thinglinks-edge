@@ -64,11 +64,12 @@ test('缓存读数共享五秒、按时刷新；云与缓存只投影公开字�
     full: false, policy: 'stop-accepting', writeHealth: 'unknown', replayed: 0, droppedOldest: 0,
     droppedNewest: 0, rejected: 0, lastFlushError: 'secret-fs-path', lastAppendError: '', lastReplayError: '', segments: 0 }; } } as DashboardDependencies['spool'];
   const service = new DashboardService({ db, now: () => now, cloud, spool,
-    drainer: { progress: pending => ({ pending, running: false, ratePerSec: null, etaSec: null, reason: '没有待补传数据' }) },
+    drainer: { progress: pending => ({ pending, running: false, ratePerSec: null, etaSec: null, reason: '没有待补传数据', reasonCode: 'nothing-pending' }) },
     listInstances: async () => { inventoryReads++; return []; }, readHost: async () => { hostReads++; return host; } });
   const first = await service.get('all', access); const second = await service.get('all', access);
   assert.equal(first.cloud.data?.published, 0); assert.equal(first.spool.data?.pending, 0);
   assert.equal(first.spool.data?.replay?.etaSec, null); assert.equal(first.spool.data?.writeHealth, 'unknown');
+  assert.equal(first.spool.data?.replay?.reasonCode, 'nothing-pending');
   assert.equal(first.host.updatedAt, second.host.updatedAt); assert.ok(!JSON.stringify(first).includes('secret-'));
   assert.deepEqual([inventoryReads, hostReads, spoolReads], [1, 1, 1]);
   now += 5001;

@@ -56,7 +56,7 @@ export class DashboardService {
       return { pending: m.pending, bytes: m.bytes, maxBytes: m.maxBytes, usagePercent: m.usagePercent,
         full: m.full, policy: m.policy, writeHealth: m.writeHealth, replayed: m.replayed,
         droppedOldest: m.droppedOldest, droppedNewest: m.droppedNewest, rejected: m.rejected,
-        replay: p ? { running: p.running, ratePerSec: p.ratePerSec, etaSec: p.etaSec, reason: p.reason } : null };
+        replay: p ? { running: p.running, ratePerSec: p.ratePerSec, etaSec: p.etaSec, reason: p.reason, reasonCode: p.reasonCode } : null };
     }, { ...options, error: '缓存状态暂时无法读取，请稍后刷新' });
   }
 

@@ -50,7 +50,7 @@ export interface DashboardSpool {
   droppedOldest: number;
   droppedNewest: number;
   rejected: number;
-  replay: { running: boolean; ratePerSec: number | null; etaSec: number | null; reason: string } | null;
+  replay: { running: boolean; ratePerSec: number | null; etaSec: number | null; reason: string; reasonCode?: string } | null;
 }
 export interface DashboardAlerts {
   enabled: boolean;
