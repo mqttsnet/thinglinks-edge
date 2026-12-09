@@ -117,7 +117,7 @@ function cancel() { readAll.stop(); void session.cancel(); }
 <template>
   <section class="read-panel" :aria-label="t('protocols.readPanel.label')">
     <div class="heading"><h4>{{ t('protocols.readPanel.title') }}</h4><NTag size="small" :bordered="false">{{ t('protocols.readPanel.readOnly') }}</NTag></div>
-    <p class="hint">{{ t('protocols.readPanel.intro') }}</p>
+    <p v-if="!listens" class="hint">{{ t('protocols.readPanel.intro') }}</p>
     <p v-if="listens" class="hint">{{ t('protocols.readPanel.templateListenIntro', { points: batchInfo?.points ?? 0 }) }}</p>
     <p v-else-if="protocol === 'template'" class="hint">{{ t('protocols.readPanel.templateIntro', { points: batchInfo?.points ?? 0 }) }}</p>
     <p v-else-if="batchInfo" class="hint">{{ t('protocols.readPanel.allPoints', batchInfo) }}</p>

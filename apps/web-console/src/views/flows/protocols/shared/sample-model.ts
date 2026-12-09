@@ -29,9 +29,19 @@ const LISTEN_TEMPLATES = ['builtin:mqtt', 'builtin:tcp', 'builtin:udp'];
 const TRIAL_TEMPLATES = ['builtin:mc', 'builtin:fins', 'builtin:bacnet', 'builtin:dlt645', 'builtin:iec104', 'builtin:coap', 'builtin:snmp', 'builtin:http-poll', ...LISTEN_TEMPLATES];
 export function templateTrialSupported(templateId: string): boolean { return TRIAL_TEMPLATES.includes(templateId); }
 export function templateTrialListens(templateId: string): boolean { return LISTEN_TEMPLATES.includes(templateId); }
-/** 原生模板试读发送部署时的全部模板参数；整张点表一次读完，结果按点位序号对回各行 */
+/** 第三步（云端映射）的字段：试读不上云，不发送；之后填写或修改它们也不会让试读结果过期 */
+const CLOUD_MAPPING = new Set(['nodeId', 'serviceCode', 'productIdentification', 'versionNo', 'downlinkEnabled', 'commands']);
+/** 模板试读发送读取用到的模板参数（不含云端映射）；整张点表一次读完，结果按点位序号对回各行 */
 export function templateSampleRequest(templateId: string, values: Record<string, unknown>): Record<string, unknown> {
-  return { templateId, parameters: values };
+  const parameters: Record<string, unknown> = Object.fromEntries(Object.entries(values).filter(([key]) => !CLOUD_MAPPING.has(key)));
+  if (Array.isArray(values.points)) {
+    parameters.points = values.points.map((point: unknown) => {
+      if (!point || typeof point !== 'object' || Array.isArray(point)) return point;
+      const { property: _property, serviceCode: _serviceCode, ...reading } = point as Record<string, unknown>;
+      return reading;
+    });
+  }
+  return { templateId, parameters };
 }
 /** batch 省略时包含全部点位：用于判断结果是否过期，不直接发给 Manager（S7/OPC UA 单次最多 50 点） */
 export function protocolSampleRequest(protocol: SampleProtocol, values: Record<string, unknown>, groupKey?: string, batch?: { source: unknown; dataType: unknown }[]): Record<string, unknown> {

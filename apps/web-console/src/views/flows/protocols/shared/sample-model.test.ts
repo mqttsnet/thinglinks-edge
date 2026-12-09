@@ -113,7 +113,11 @@ test('native templates trial-read their whole parameter set; rows map back by po
   assert.equal(templateTrialSupported('builtin:http-receive'), false, 'a pushed HTTP request needs an answer the trial cannot give');
   const values = { nodeId: 'sub-01', host: '192.0.2.80', points: [{ source: '1001', property: 'uaKv', dataType: 'number', scale: 1, offset: 0 },
     { source: '1001', property: 'uaV', dataType: 'number', scale: 1000, offset: 0 }, { source: '1', property: 'breaker', dataType: 'boolean', scale: 1, offset: 0 }] };
-  assert.deepEqual(templateSampleRequest('builtin:iec104', values), { templateId: 'builtin:iec104', parameters: values });
+  // The cloud mapping (step 3) stays out: filling it in later does not make the trial result stale.
+  assert.deepEqual(templateSampleRequest('builtin:iec104', { ...values, serviceCode: 'power', productIdentification: 'p', versionNo: 'v1', downlinkEnabled: false, commands: [] }),
+    { templateId: 'builtin:iec104', parameters: { host: '192.0.2.80', points: [{ source: '1001', dataType: 'number', scale: 1, offset: 0 },
+      { source: '1001', dataType: 'number', scale: 1000, offset: 0 }, { source: '1', dataType: 'boolean', scale: 1, offset: 0 }] } });
+  assert.deepEqual(templateSampleRequest('builtin:iec104', values), templateSampleRequest('builtin:iec104', { ...values, nodeId: 'other', points: values.points.map(point => ({ ...point, property: 'renamed', serviceCode: 'x' })) }));
   const rows = sampleValues([
     { source: '1001', dataType: 'number', pointIndex: 0, raw: 10.52, quality: 'good' },
     { source: '1001', dataType: 'number', pointIndex: 1, raw: 10.52, quality: 'good' },
