@@ -20,6 +20,12 @@ interface Options {
   ticketTtlMs?: number; leaseDurationMs?: number;
   maxDevicesPerInstance?: number; maxObserversPerInstance?: number; maxRunsPerInstance?: number;
 }
+/**
+ * Older runs kept per collector besides its current one. A node keeps one nonce for its whole runtime
+ * and never challenges again after a restart or a rejected run, so only a few recent nonces can still
+ * arrive as delayed requests. 1024 collectors x (1 + 3) runs equals the 4096-run instance budget.
+ */
+const RUN_FENCES = 3;
 const conflict = () => new PresenceObserverError('OBSERVER_RUN_CONFLICT', '采集运行代次已被替换，请检查是否重复部署；旧运行不会重新抢占');
 function identity(scope: ObserverScope): [string, string, string] {
   assertObserverId(scope.instanceId); assertObserverId(scope.nodeId); assertObserverId(scope.observerId);
@@ -72,11 +78,25 @@ export class PresenceObservers {
   }
   private capacity(scope: ObserverScope, instanceOnly = false): PresenceObserverError {
     this.db.prepare('UPDATE presence_observer_device SET blocked_unknown=1 WHERE instance_id=? AND node_id=?').run(scope.instanceId, scope.nodeId);
+    // A running instance set this guard: a stop snapshot taken before it must not clear it.
+    this.recordActivity(scope.instanceId);
     return new PresenceObserverError('OBSERVER_CAPACITY', `${instanceOnly ? '本实例的' : ''}采集观察来源达到上限，未知来源将阻止自动离线；请核对观察者配置`, 409);
   }
   private activation(row: ObserverRow): ObserverActivation {
     return { observerId: row.observer_id, runNonce: row.current_run!, generation: row.revision,
       nextSequence: next(row.last_sequence), leaseExpiresAt: row.lease_expires_at };
+  }
+
+  /** Before a new run registers: keep every current run and the newest fences of each collector in the instance. */
+  private pruneRuns(scope: ObserverScope): void {
+    this.db.prepare(`DELETE FROM presence_observer_run WHERE rowid IN (
+      SELECT id FROM (
+        SELECT r.rowid id, row_number() OVER (PARTITION BY r.node_id, r.observer_id ORDER BY r.rowid DESC)
+          + (r.node_id=? AND r.observer_id=?) age
+        FROM presence_observer_run r JOIN presence_observer o
+          ON o.instance_id=r.instance_id AND o.node_id=r.node_id AND o.observer_id=r.observer_id
+        WHERE r.instance_id=? AND o.current_run IS NOT r.run_nonce
+      ) WHERE age>?)`).run(scope.nodeId, scope.observerId, scope.instanceId, RUN_FENCES);
   }
 
   challenge(scope: ObserverScope, runNonce: string): ObserverChallenge {
@@ -111,6 +131,7 @@ export class PresenceObservers {
         }
         return { ticket: run.ticket, expectedRevision: run.expected_revision, expiresAt: run.ticket_expires_at };
       }
+      this.pruneRuns(scope);
       if (this.count('presence_observer_run', scope.instanceId) >= this.limits.maxRunsPerInstance) return this.capacity(scope, true);
       if (this.count('presence_observer_run') >= this.limits.maxRuns) return this.capacity(scope);
       const ticket = randomBytes(24).toString('base64url'), expiresAt = this.now() + this.limits.ticketTtlMs;
@@ -258,11 +279,17 @@ export class PresenceObservers {
       return [...touched].map(nodeId => ({ instanceId, nodeId, state: this.aggregate(instanceId, nodeId) }));
     })();
   }
+  /**
+   * The caller confirmed the instance stopped with no observer activity since its snapshot. No source
+   * runs any more, so an unknown-source guard is cleared; a restart re-registers every source and a
+   * source that still exceeds capacity sets the guard again.
+   */
   stopInstance(instanceId: string): ObserverAggregate[] {
     assertObserverId(instanceId);
     return this.db.transaction(() => {
       const rows = this.db.prepare("SELECT * FROM presence_observer WHERE instance_id=? AND lifecycle='active'").all(instanceId) as ObserverRow[];
       for (const row of rows) this.fence({ instanceId, nodeId: row.node_id, observerId: row.observer_id }, 'stopped');
+      this.db.prepare('UPDATE presence_observer_device SET blocked_unknown=0 WHERE instance_id=? AND blocked_unknown=1').run(instanceId);
       return this.listAggregates(instanceId);
     })();
   }

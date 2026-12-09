@@ -1,4 +1,4 @@
-/** Deployed collectors retain nonce/revision fences until their instance is removed; capacity never drops a fence. Only deploy retirement compacts collectors no longer deployed. */
+/** Each collector keeps its current run and its three newest older runs as replay fences; capacity pressure never drops a fence. Deploy retirement compacts collectors no longer deployed. */
 export const PRESENCE_OBSERVERS_SCHEMA = `
 CREATE TABLE presence_observer_device (
   instance_id TEXT NOT NULL REFERENCES instance(id) ON DELETE CASCADE,
