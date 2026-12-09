@@ -54,6 +54,11 @@ export function reviewProtocolConnection(id: string, values: Record<string,unkno
       details.push(t('protocols.review.mcRead',{timeout:String(values.timeoutMs??2000)}));
       warnings.push(t('protocols.review.mcPlcSetting'));
     }
+    if(id==='builtin:enip') {
+      const micro=values.controller==='micro800';
+      details.push(t(micro?'protocols.review.enipReadMicro':'protocols.review.enipRead',{slot:String(values.slot??0),timeout:String(values.timeoutMs??2000)}));
+      warnings.push(t('protocols.review.enipExternalAccess'));
+    }
     if(id==='builtin:fins') {
       details.push(t('protocols.review.finsRead',{localPort:String(values.localPort??9600),timeout:String(values.timeoutMs??2000)}));
       warnings.push(t('protocols.review.finsReply',{localPort:String(values.localPort??9600)}));

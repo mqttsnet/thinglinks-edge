@@ -71,6 +71,16 @@ test('MC and FINS reviews show the configured port, read-only commands and the P
   assert.match(reviewProtocolConnection('builtin:snmp', { host: 'h', version: '2c' }).details.join(' '), /只跳过对应点位/);
 });
 
+test('EtherNet/IP review shows the routed slot or the direct Micro800 path, read-only requests and external access', () => {
+  const review = reviewProtocolConnection('builtin:enip', { host: '192.0.2.110', port: 44818, slot: 2, timeoutMs: 1500 });
+  assert.match(review.details.join(' '), /192\.0\.2\.110:44818/);
+  assert.match(review.details.join(' '), /0x4C.*槽号 2.*1500 毫秒/);
+  assert.match(review.warnings.join(' '), /外部访问/);
+  const micro = reviewProtocolConnection('builtin:enip', { host: 'plc', port: 44818, controller: 'micro800', slot: 3 }).details.join(' ');
+  assert.match(micro, /Micro800.*2000 毫秒/);
+  assert.doesNotMatch(micro, /槽号 3/);
+});
+
 test('DL/T 645 review shows the serial server port, meter address, read-only command and serial settings', () => {
   const review = reviewProtocolConnection('builtin:dlt645', { host: '192.0.2.70', port: 4001, meterAddress: '201912000123', timeoutMs: 1500 });
   assert.match(review.details.join(' '), /192\.0\.2\.70:4001/);

@@ -105,9 +105,9 @@ test('sample previews drop the same binary floating-point tails as the deployed 
 });
 
 test('native templates trial-read their whole parameter set; rows map back by point index', () => {
-  const polled = ['builtin:mc', 'builtin:fins', 'builtin:bacnet', 'builtin:dlt645', 'builtin:iec104', 'builtin:coap', 'builtin:snmp', 'builtin:http-poll'];
-  assert.deepEqual(polled.map(templateTrialSupported), Array(8).fill(true));
-  assert.deepEqual(polled.map(templateTrialListens), Array(8).fill(false));
+  const polled = ['builtin:mc', 'builtin:fins', 'builtin:enip', 'builtin:bacnet', 'builtin:dlt645', 'builtin:iec104', 'builtin:coap', 'builtin:snmp', 'builtin:http-poll'];
+  assert.deepEqual(polled.map(templateTrialSupported), Array(9).fill(true));
+  assert.deepEqual(polled.map(templateTrialListens), Array(9).fill(false));
   // Devices that push: the trial receives their first message instead of reading.
   assert.deepEqual(['builtin:mqtt', 'builtin:tcp', 'builtin:udp'].map(id => [templateTrialSupported(id), templateTrialListens(id)]), Array(3).fill([true, true]));
   assert.equal(templateTrialSupported('builtin:http-receive'), false, 'a pushed HTTP request needs an answer the trial cannot give');
