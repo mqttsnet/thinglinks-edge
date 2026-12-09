@@ -5,6 +5,7 @@ import type { FlowTemplate, TemplateParameter } from '../../api/types.ts';
 test('only editable protocol templates enter onboarding; snapshots retain their original path', () => {
   assert.equal(onboardingEnabled('builtin:modbus-points', true), true);
   assert.equal(onboardingEnabled('builtin:s7', true), true);
+  assert.equal(onboardingEnabled('builtin:hj212', true), true);
   assert.equal(onboardingEnabled('custom', true), false);
   assert.equal(onboardingEnabled('builtin:modbus-tcp', false), false);
 });

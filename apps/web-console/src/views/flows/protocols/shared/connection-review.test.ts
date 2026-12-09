@@ -116,3 +116,14 @@ test('BACnet/IP review shows the device port, read-only services, batch size and
   assert.match(review.warnings.join(' '), /UDP 47810.*47808/);
   assert.match(reviewProtocolConnection('builtin:bacnet', { host: '192.0.2.60', port: 47808 }).details.join(' '), /最多 16 个属性.*3000 毫秒.*UDP 47808/);
 });
+
+test('HJ 212 is an inbound TCP path that answers uploads and names the MN filter',()=>{
+  const target={...instance,ports:[{containerPort:9012,hostPort:39012,protocol:'tcp' as const,hostIp:'0.0.0.0',purpose:''}]};
+  const review=reviewProtocolConnection('builtin:hj212',{port:9012,mn:'010000A8900016F000169DC0'},target);
+  assert.match(review.details.join(' '),/39012.*9012/);
+  assert.match(review.details.join(' '),/CRC.*9014/);
+  assert.match(review.warnings.join(' '),/只接收 MN=010000A8900016F000169DC0/);
+  const open=reviewProtocolConnection('builtin:hj212',{port:9012},instance);
+  assert.match(open.warnings.join(' '),/未找到/);assert.match(open.warnings.join(' '),/未填写 MN/);
+  assert.ok(!open.details.some(x=>/换行或固定字节数/.test(x)));
+});

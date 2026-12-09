@@ -14,6 +14,7 @@ const templates: SameShape<typeof zh> = {
     network: 'Network devices',
     building: 'Building automation',
     power: 'Power protocols',
+    environment: 'Environmental monitoring',
     custom: 'Custom',
   },
   library: {

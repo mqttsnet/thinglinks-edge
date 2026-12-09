@@ -17,7 +17,7 @@ function endpoint(value:unknown): {display:string;host:string} {
 export function reviewProtocolConnection(id: string, values: Record<string,unknown>, instance?: Instance): ConnectionReview {
   const result:ConnectionReview={title:t('protocols.review.title'),details:[],warnings:[]};
   const {details,warnings}=result;
-  if(id==='builtin:udp'||id==='builtin:tcp'&&values.mode==='server') {
+  if(id==='builtin:udp'||id==='builtin:hj212'||id==='builtin:tcp'&&values.mode==='server') {
     const protocol=id==='builtin:udp'?'udp':'tcp';result.title=t('protocols.review.inboundTitle');
     details.push(t('protocols.review.inboundPath',{protocol:protocol.toUpperCase(),port:String(values.port ?? t('protocols.review.notSet'))}));
     if(!instance)warnings.push(t('protocols.review.selectInstance'));
@@ -30,8 +30,13 @@ export function reviewProtocolConnection(id: string, values: Record<string,unkno
         else if(['0.0.0.0','::',''].includes(normalizedHost(p.hostIp)))details.push(t('protocols.review.wildcardAddress'));
       }
     }
-    details.push(protocol==='tcp'?t('protocols.review.tcpFraming'):t('protocols.review.udpFraming'));
-    warnings.push(t('protocols.review.oneDevice'));
+    if(id==='builtin:hj212') {
+      details.push(t('protocols.review.hj212Framing'));
+      warnings.push(t(text(values.mn)?'protocols.review.hj212Mn':'protocols.review.hj212NoMn',{mn:text(values.mn)}));
+    } else {
+      details.push(protocol==='tcp'?t('protocols.review.tcpFraming'):t('protocols.review.udpFraming'));
+      warnings.push(t('protocols.review.oneDevice'));
+    }
   } else if(id==='builtin:http-receive') {
     result.title=t('protocols.review.httpTitle');
     const path=text(values.path);

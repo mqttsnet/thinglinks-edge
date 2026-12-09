@@ -698,7 +698,7 @@ export interface DiagProbeResponse {
 
 // ── 流程模板（T4.6）──────────────────────────────────────────
 
-export type TemplateCategory = 'industrial' | 'network' | 'building' | 'power' | 'custom';
+export type TemplateCategory = 'industrial' | 'network' | 'building' | 'power' | 'environment' | 'custom';
 export type TemplateDeployMode = 'append' | 'replace';
 export interface ModbusReadConnection {
   host: string;

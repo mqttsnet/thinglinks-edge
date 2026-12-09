@@ -4,6 +4,7 @@ import { t, type Key } from '../../i18n/index.ts';
 const categoryKeys: Record<TemplateCategory, Key> = {
   industrial: 'templates.category.industrial', network: 'templates.category.network',
   building: 'templates.category.building', power: 'templates.category.power',
+  environment: 'templates.category.environment',
   custom: 'templates.category.custom',
 };
 const categoryValues = Object.keys(categoryKeys) as TemplateCategory[];

@@ -54,7 +54,7 @@ watch(modalSession, () => { step.value = 1; });
 const modbus = computed(() => Boolean(target.value && sourceBuiltinId(target.value) === 'builtin:modbus-tcp'));
 const otherProtocol = computed(() => {
   const id = target.value && sourceBuiltinId(target.value);
-  return id && ['builtin:tcp','builtin:udp','builtin:http-poll','builtin:http-receive','builtin:mqtt','builtin:opcua','builtin:opcua-controlled','builtin:s7','builtin:mc','builtin:fins','builtin:enip','builtin:snmp','builtin:bacnet','builtin:dlt645','builtin:iec104','builtin:coap'].includes(id) ? id : '';
+  return id && ['builtin:tcp','builtin:udp','builtin:http-poll','builtin:http-receive','builtin:mqtt','builtin:opcua','builtin:opcua-controlled','builtin:s7','builtin:mc','builtin:fins','builtin:enip','builtin:snmp','builtin:bacnet','builtin:dlt645','builtin:iec104','builtin:coap','builtin:hj212'].includes(id) ? id : '';
 });
 const pointSchema = computed(() => formFields.value.find(field => field.key === 'points' && field.type === 'table'));
 const selectedInstance = computed(() => props.instances.find(item => item.id === instanceId.value));

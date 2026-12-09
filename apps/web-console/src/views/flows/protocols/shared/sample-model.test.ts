@@ -109,7 +109,7 @@ test('native templates trial-read their whole parameter set; rows map back by po
   assert.deepEqual(polled.map(templateTrialSupported), Array(9).fill(true));
   assert.deepEqual(polled.map(templateTrialListens), Array(9).fill(false));
   // Devices that push: the trial receives their first message instead of reading.
-  assert.deepEqual(['builtin:mqtt', 'builtin:tcp', 'builtin:udp'].map(id => [templateTrialSupported(id), templateTrialListens(id)]), Array(3).fill([true, true]));
+  assert.deepEqual(['builtin:mqtt', 'builtin:tcp', 'builtin:udp', 'builtin:hj212'].map(id => [templateTrialSupported(id), templateTrialListens(id)]), Array(4).fill([true, true]));
   assert.equal(templateTrialSupported('builtin:http-receive'), false, 'a pushed HTTP request needs an answer the trial cannot give');
   const values = { nodeId: 'sub-01', host: '192.0.2.80', points: [{ source: '1001', property: 'uaKv', dataType: 'number', scale: 1, offset: 0 },
     { source: '1001', property: 'uaV', dataType: 'number', scale: 1000, offset: 0 }, { source: '1', property: 'breaker', dataType: 'boolean', scale: 1, offset: 0 }] };

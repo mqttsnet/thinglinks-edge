@@ -12,6 +12,7 @@ const templates = {
     network: '网络设备',
     building: '楼宇自动化',
     power: '电力规约',
+    environment: '环保监测',
     custom: '自定义',
   },
   library: {
