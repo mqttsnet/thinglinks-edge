@@ -106,6 +106,7 @@ export const DIAGNOSTIC_FAILURES = {
   INTERRUPTED: '试读因 Manager 重启或关闭而中止，不会自动重放读取。',
   UDP_PORT_IN_USE: '实例中已有流程使用同一个本地 UDP 端口；试读不能与之共用，请为模板换一个本地端口后再试读。',
   DEVICE_CONNECTED: '实例中已有流程通过 TCP 连接同一设备端口；为避免挤占现场连接，试读不再另建连接，请在现场数据页查看该设备读数。',
+  LISTEN_PORT_IN_USE: '实例中已有流程在同一端口接收数据，试读不能同时监听这个端口；如果是这台设备已部署的流程，请在现场数据页查看读数，否则请为模板换一个端口。',
 } as const;
 export type DiagnosticFailureCode = keyof typeof DIAGNOSTIC_FAILURES;
 export const diagnosticFailure = (code: DiagnosticFailureCode): DiagnosticFailure => ({ code, message: DIAGNOSTIC_FAILURES[code] });

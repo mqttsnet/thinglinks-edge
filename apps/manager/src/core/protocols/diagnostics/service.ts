@@ -186,7 +186,7 @@ export class ProtocolDiagnosticService {
     const row = this.record(instanceId, id);
     // S7 的 rejected、Modbus 点表的 failures：设备对部分点位给出了明确错误，其余点位照常回报
     const resultKeys = row.protocol === 'modbus-tcp' ? ['registers'] : row.protocol === 'modbus-points' ? ['blocks', 'failures']
-      : row.protocol === 's7' ? ['points', 'rejected'] : row.protocol === 'template' ? ['values', 'failures'] : ['points'];
+      : row.protocol === 's7' ? ['points', 'rejected'] : row.protocol === 'template' ? ['values', 'failures', 'frameBytes'] : ['points'];
     // 原生模板的状态机错误文案（超时的请求、设备关闭连接等）随失败一起回报，便于定位
     const detailKeys = row.protocol === 'template' ? ['errorDetail'] : [];
     if (Object.keys(body).some(k => !['readerId', 'leaseToken', 'durationMs', ...resultKeys, 'errorCode', ...detailKeys].includes(k))

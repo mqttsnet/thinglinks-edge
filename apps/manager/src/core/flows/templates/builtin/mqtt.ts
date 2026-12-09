@@ -16,6 +16,8 @@ import {
   pointsOf,
   silenceTimeoutField,
   functionNode,
+  listenTrialMs,
+  listenSeconds,
 } from './common.ts';
 
 const MAX_TOPIC_LENGTH = 256;
@@ -119,6 +121,14 @@ export const mqttRecipe: TemplateRecipe = {
     '每个模板对应一台逻辑设备。用通配符订阅多台设备的主题时，它们的数据会混为同一设备；多设备接入请为每台设备分别部署，或先增加身份解析。',
     '只订阅不发布；不发送遗嘱、上线或下线消息。',
   ],
+  // The copy connects with a generated client id: reusing the configured one would push the deployed
+  // connection (or the device) off the broker. Credentials stay in the deployed flow, so the trial has none.
+  trial: {
+    mode: 'listen', entry: 'input', nodes: ['broker', 'input', 'fresh'], overrides: { broker: { clientid: '' } },
+    silent: p => `已连上 Broker，但 ${listenSeconds(p)} 秒内主题 ${String(p.topic)} 没有收到${p.acceptRetained === true ? '' : '实时'}消息；请确认设备正在发布，主题与设备一致`,
+    unlinked: p => ({ code: 'CONNECT_FAILED', detail: `${listenSeconds(p)} 秒内未连上 Broker ${String(p.host)}:${String(p.port)}；请检查地址、端口和网络。试读不带用户名密码、不用 TLS，并使用自动生成的客户端 ID，Broker 要求认证或按客户端 ID 授权时无法试读` }),
+    budgetMs: listenTrialMs,
+  },
   build(p) {
     const broker = host(p.host),
       port = integer(p.port, '端口'),

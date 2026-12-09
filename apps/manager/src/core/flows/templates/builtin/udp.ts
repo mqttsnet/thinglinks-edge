@@ -12,6 +12,8 @@ import {
   notes,
   integer,
   pipeline,
+  listenTrialMs,
+  listenSeconds,
 } from './common.ts';
 
 export const udpRecipe: TemplateRecipe = {
@@ -42,6 +44,11 @@ export const udpRecipe: TemplateRecipe = {
     '需为实例配置 UDP 端口映射；模板绑定一台逻辑设备。UDP 本身不保证送达或顺序，也不会自动补发。',
     '来源 IP 和端口只用于网络来源信息，不会自动校验或解析设备身份；不要让多台设备共用此模板的上报入口，需多设备接入时先增加身份解析与校验。',
   ],
+  trial: {
+    mode: 'listen', entry: 'input', nodes: ['input'],
+    silent: p => `${listenSeconds(p)} 秒内实例 UDP ${String(p.port)} 端口没有收到数据；请确认设备发送的目标地址和端口，以及实例已映射该 UDP 端口`,
+    budgetMs: listenTrialMs,
+  },
   build(p) {
     const port = integer(p.port, '端口');
     return pipeline(

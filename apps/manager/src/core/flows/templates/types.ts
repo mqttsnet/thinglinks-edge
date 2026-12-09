@@ -82,4 +82,25 @@ export interface TemplateChainTrial {
   budgetMs(parameters: Record<string, unknown>): number;
 }
 
-export type TemplateTrial = TemplateClientTrial | TemplateChainTrial;
+/**
+ * A device that sends on its own (MQTT publish, TCP or UDP push). The trial copies the receiving nodes,
+ * waits for the first message they would hand to the decode node and decodes every point from it
+ * separately, so one bad point does not hide the others.
+ */
+export interface TemplateListenTrial {
+  mode: 'listen';
+  /** Receiving node. Its status shows whether a link is up: a green dot, or a TCP server's connect event. */
+  entry: string;
+  /** Nodes to copy when the rendered flow has them, entry included; their wires to `decode` go to the controller. */
+  nodes: string[];
+  /** Property values the copies use instead of the template's, by node id (a blank MQTT client id). */
+  overrides?: Record<string, Record<string, unknown>>;
+  /** Shown when the link was up (or there is none) but nothing arrived within the window. */
+  silent(parameters: Record<string, unknown>): string;
+  /** For transports with a link: the failure when it never came up within the window. */
+  unlinked?(parameters: Record<string, unknown>): { code: 'CONNECT_FAILED' | 'READ_TIMEOUT'; detail: string };
+  /** The listen window; the read ends at the first message. */
+  budgetMs(parameters: Record<string, unknown>): number;
+}
+
+export type TemplateTrial = TemplateClientTrial | TemplateChainTrial | TemplateListenTrial;

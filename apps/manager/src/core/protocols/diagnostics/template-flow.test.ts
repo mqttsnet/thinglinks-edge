@@ -24,7 +24,7 @@ const build = (templateId: string) => buildTemplateDiagnosticFlow({ taskId: 'tas
 test('only templates with a read state machine accept a trial read, with their own parameter validation', () => {
   for (const templateId of Object.keys(samples)) assert.equal(validateTemplateConnection({ templateId, parameters: samples[templateId] }).templateId, templateId);
   const rejected = (input: unknown, pattern: RegExp) => assert.throws(() => validateTemplateConnection(input), (error: unknown) => error instanceof DiagnosticError && pattern.test(error.message));
-  rejected({ templateId: 'builtin:tcp', parameters: { ...identity, host: '192.0.2.1', points: [point('a', 'a')] } }, /暂不支持部署前试读/);
+  rejected({ templateId: 'builtin:http-receive', parameters: { ...identity, path: '/push', points: [point('a', 'a')] } }, /暂不支持部署前试读/);
   rejected({ templateId: 'builtin:coap', parameters: samples['builtin:coap'], token: 'x' }, /只接受模板标识与模板参数/);
   rejected({ templateId: 'builtin:coap', parameters: [] }, /模板参数格式无效/);
   rejected({ templateId: 'builtin:coap', parameters: { ...samples['builtin:coap'], host: 'coap.example' } }, /IPv4/);
@@ -273,4 +273,179 @@ test('a trial needs the components its own nodes come from, not the platform nod
     [{ module: 'node-red-node-snmp', version: '2.1.0', types: ['snmp'] }]);
   assert.deepEqual(templateTrialRequirements(validateTemplateConnection({ templateId: 'builtin:http-poll', parameters: chains['builtin:http-poll'] })), []);
   assert.deepEqual(templateTrialRequirements(coap()), []);
+});
+
+const pushes: Record<string, Record<string, unknown>> = {
+  'builtin:mqtt': { ...identity, host: '192.0.2.110', topic: 'plant/meter01/telemetry', clientId: 'meter-gw', format: 'json',
+    points: [point('data.voltage', 'voltage', 'number', 0.1), point('data.state', 'running', 'boolean'), point('data.missing', 'gone'),
+      point('model', 'model', 'string'), point('data.text', 'text')] },
+  'builtin:tcp': { ...identity, mode: 'server', port: 15001, framing: 'fixed', frameLength: 8, format: 'binary',
+    points: [point('0', 'a', 'uint16be'), point('0', 'b', 'int16le'), point('2', 'c', 'float32be'), point('4', 'd', 'uint32le')] },
+  'builtin:udp': { ...identity, port: 15002, format: 'binary', points: [point('0', 'a', 'uint16be'), point('2', 'b', 'float32swap'), point('8', 'c', 'uint32be')] },
+};
+const pushConnection = (templateId: string, parameters = pushes[templateId]) => validateTemplateConnection({ templateId, parameters });
+const buildPush = (templateId: string, parameters = pushes[templateId]) => buildTemplateDiagnosticFlow({ taskId: 'task1', readerId: 'reader1', expiresAt: 400000,
+  connection: pushConnection(templateId, parameters) });
+function listenController(templateId: string, parameters = pushes[templateId], before: Record<string, unknown>[] = []) {
+  const built = buildPush(templateId, parameters);
+  const fn = (built.flow.nodes as FlowNode[]).find(node => node.id === 'tld-task1-control')!;
+  let now = 1000;
+  const sandbox = vm.createContext({ Date: { now: () => now }, Buffer, env: { get: (key: string) => key === 'TLE_MANAGER_URL' ? 'http://manager:9100' : 'fixture-ingest' }, msg: {} });
+  vm.runInContext(String(fn.initialize), sandbox);
+  const run = (msg: Record<string, unknown>) => { sandbox.msg = msg; return vm.runInContext(`(function(){${String(fn.func)}})()`, sandbox) as (Record<string, unknown> | null)[] | null; };
+  const request = run({ _tleDiagnosticTick: true })![0]!;
+  // While the claim is pending: link statuses count, and the first data message is kept for the start.
+  for (const msg of before) assert.equal(run(msg), null);
+  const started = run({ ...request, statusCode: 200, payload: { leaseToken: 'a'.repeat(43), deadline: 400000 } });
+  const body = (out: (Record<string, unknown> | null)[] | null) => plain(out![2]!.payload) as Record<string, unknown>;
+  return { built, started, run, body, advance: (ms: number) => { now += ms; } };
+}
+const linkUp = { status: { source: { id: 'reader1', type: 'mqtt in' }, fill: 'green', shape: 'dot', text: 'node-red:common.status.connected' } };
+
+test('MQTT, TCP and UDP trials copy only their receiving nodes and listen for a window', () => {
+  // One minute, or the silence limit plus 5 s, at most five minutes; no doubling, the window is the wait.
+  assert.equal(templateReadDurationMs(pushConnection('builtin:mqtt')), 60000 + 5000);
+  assert.equal(templateReadDurationMs(pushConnection('builtin:udp', { ...pushes['builtin:udp'], silenceTimeout: 120 })), 125000 + 5000);
+  assert.equal(templateReadDurationMs(pushConnection('builtin:udp', { ...pushes['builtin:udp'], silenceTimeout: 3600 })), 300000 + 5000);
+
+  const mqtt = buildPush('builtin:mqtt');
+  const nodes = mqtt.flow.nodes as FlowNode[], configs = mqtt.flow.configs as FlowNode[];
+  assert.deepEqual(plain(configs.map(node => [node.id, node.type, node.z, node.clientid, node.broker])), [['tld-task1-broker', 'mqtt-broker', 'tld-task1', '', '192.0.2.110']],
+    'own broker connection with a generated client id: the configured one would push the deployed connection off');
+  const input = nodes.find(node => node.id === 'reader1')!;
+  assert.deepEqual([input.type, input.broker, input.topic, input.wires], ['mqtt in', 'tld-task1-broker', 'plant/meter01/telemetry', [['tld-task1-fresh']]]);
+  assert.deepEqual(nodes.find(node => node.id === 'tld-task1-fresh')!.wires, [['tld-task1-control']], 'retained messages are still dropped');
+  assert.deepEqual(nodes.find(node => node.type === 'status')!.scope, ['reader1']);
+  assert.deepEqual(nodes.find(node => node.id === 'tld-task1-control')!.wires, [['tld-task1-claim'], [], ['tld-task1-result']], 'nothing is sent to the device');
+  assert.deepEqual(nodes.find(node => node.type === 'catch')!.scope, ['reader1', 'tld-task1-fresh', 'tld-task1-claim', 'tld-task1-result']);
+  assert.ok(!nodes.some(node => ['function'].includes(node.type) && /解析与物模型映射/.test(String(node.name))) && !nodes.some(node => ['tl-device', 'tl-uplink', 'tl-presence'].includes(node.type)));
+  assert.deepEqual([...mqtt.nodeIds].sort(), [...nodes, ...configs].map(node => node.id).sort());
+  assert.equal(modbusDiagnosticFingerprint(plain(mqtt.flow) as typeof mqtt.flow), mqtt.fingerprint);
+  const retained = buildPush('builtin:mqtt', { ...pushes['builtin:mqtt'], acceptRetained: true }).flow.nodes as FlowNode[];
+  assert.deepEqual(retained.find(node => node.id === 'reader1')!.wires, [['tld-task1-control']]);
+
+  const tcp = buildPush('builtin:tcp').flow.nodes as FlowNode[];
+  assert.deepEqual([tcp.find(node => node.id === 'reader1')!.type, tcp.find(node => node.id === 'reader1')!.wires], ['tcp in', [['tld-task1-frames']]]);
+  assert.deepEqual(tcp.find(node => node.id === 'tld-task1-frames')!.wires, [['tld-task1-control']]);
+  assert.ok(tcp.some(node => node.type === 'status'));
+  const udp = buildPush('builtin:udp');
+  assert.deepEqual((udp.flow.nodes as FlowNode[]).find(node => node.id === 'reader1')!.wires, [['tld-task1-control']]);
+  assert.ok(!(udp.flow.nodes as FlowNode[]).some(node => node.type === 'status'), 'UDP has no link to watch');
+  assert.deepEqual(udp.flow.configs, []);
+  for (const templateId of Object.keys(pushes)) assert.deepEqual(templateTrialRequirements(pushConnection(templateId)), [], templateId);
+});
+
+test('an MQTT trial decodes each JSON point on its own and tells a dead broker from a quiet device', () => {
+  // The broker connection comes up before the lease.
+  const c = listenController('builtin:mqtt', pushes['builtin:mqtt'], [linkUp]);
+  assert.equal(c.started, null, 'nothing to send');
+  const message = { data: { voltage: '231.5', state: 'on', text: 'abc', extra: 1 }, model: { name: 'm' } };
+  const body = c.body(c.run({ topic: 'plant/meter01/telemetry', payload: Buffer.from(JSON.stringify(message)) }));
+  assert.deepEqual(body.values, { 0: '231.5', 1: 'on', 3: {}, 4: 'abc' });
+  const result = templateDiagnosticResult(pushConnection('builtin:mqtt'), { ...body, durationMs: 800 });
+  assert.deepEqual(plain(result.points.map(p => [p.source, p.quality, p.raw ?? null, p.error?.code ?? null, p.error?.detail ?? null])), [
+    ['data.voltage', 'good', '231.5', null, null],
+    ['data.state', 'bad', 'on', 'type', '值 "on" 不是布尔值（只接受 true、false、0、1）'],
+    ['data.missing', 'bad', null, 'address', '收到的数据中没有这个字段'],
+    ['model', 'bad', null, 'type', '返回值不是数值、布尔或文本'],
+    ['data.text', 'bad', 'abc', 'type', '值 "abc" 不能按数值解析']]);
+
+  const dead = listenController('builtin:mqtt');
+  dead.advance(59999);
+  assert.equal(dead.run({ _tleDiagnosticTick: true }), null);
+  dead.advance(1);
+  const unlinked = dead.body(dead.run({ _tleDiagnosticTick: true }));
+  assert.equal(unlinked.errorCode, 'CONNECT_FAILED');
+  assert.match(String(unlinked.errorDetail), /^60 秒内未连上 Broker 192\.0\.2\.110:1883；.*Broker 要求认证或按客户端 ID 授权时无法试读$/);
+  const quiet = listenController('builtin:mqtt');
+  quiet.run(linkUp);
+  quiet.advance(60000);
+  const silent = quiet.body(quiet.run({ _tleDiagnosticTick: true }));
+  assert.deepEqual([silent.errorCode, silent.errorDetail], ['READ_TIMEOUT', '已连上 Broker，但 60 秒内主题 plant/meter01/telemetry 没有收到实时消息；请确认设备正在发布，主题与设备一致']);
+
+  const text = listenController('builtin:mqtt');
+  const garbled = text.body(text.run({ payload: Buffer.from('hello\u0001world') }));
+  assert.deepEqual([garbled.errorCode, garbled.errorDetail, garbled.values], ['INVALID_RESPONSE', '收到的数据不是 JSON：hello world', undefined]);
+  const list = listenController('builtin:mqtt');
+  assert.equal(list.body(list.run({ payload: Buffer.from('[1,2]') })).errorCode, 'INVALID_RESPONSE');
+
+  // An accepted retained message is replayed at subscribe, usually before the claim completes: it is the device's data all the same.
+  const retained = listenController('builtin:mqtt', pushes['builtin:mqtt'], [
+    { topic: 'plant/meter01/telemetry', retain: true, payload: Buffer.from('{"model":"MX-1","data":{"voltage":230}}') },
+    { payload: Buffer.from('{"model":"later"}') },
+    { _tleDiagnostic: { taskId: 'other', readerId: 'x', kind: 'claim', attempt: 1 }, payload: Buffer.from('{"model":"not data"}') },
+    { error: { message: 'boom', source: { id: 'reader1' } }, payload: Buffer.from('{"model":"not data"}') }]);
+  assert.deepEqual(retained.body(retained.started).values, { 0: 230, 3: 'MX-1' }, 'the first early message, decoded as the read starts');
+});
+
+test('TCP and UDP trials decode binary points by offset and name a short frame', () => {
+  const c = listenController('builtin:tcp');
+  c.run({ status: { source: { id: 'reader1' }, text: '1 connection', event: 'connect', ip: '192.0.2.9' } });
+  const frame = Buffer.alloc(8);
+  frame.writeUInt16BE(0x1234, 0);
+  frame.writeFloatBE(21.3, 2);
+  frame.writeUInt32LE(4000000000, 4);
+  frame.writeFloatBE(21.3, 2);
+  const body = c.body(c.run({ payload: frame, _session: { type: 'tcp', id: 's1' } }));
+  assert.deepEqual(body, { ...body, values: { 0: 0x1234, 1: 0x3412, 2: 21.3, 3: frame.readUInt32LE(4) }, frameBytes: 8 });
+  assert.deepEqual(templateDiagnosticResult(pushConnection('builtin:tcp'), { ...body, durationMs: 3 }).summary, { good: 4, bad: 0, unread: 0 });
+
+  const nobody = listenController('builtin:tcp');
+  nobody.advance(60000);
+  const none = nobody.body(nobody.run({ _tleDiagnosticTick: true }));
+  assert.deepEqual([none.errorCode, none.errorDetail], ['READ_TIMEOUT', '60 秒内没有设备连接实例 TCP 15001 端口；请确认设备的目标地址和端口，以及实例已映射该 TCP 端口']);
+  const partial = listenController('builtin:tcp');
+  partial.run({ status: { source: { id: 'reader1' }, text: '1', event: 'connect' } });
+  partial.advance(60000);
+  assert.match(String(partial.body(partial.run({ _tleDiagnosticTick: true })).errorDetail), /^设备已连接实例 TCP 15001 端口，但 60 秒内没有收到完整的一帧/);
+  const oversized = listenController('builtin:tcp');
+  const framing = oversized.body(oversized.run({ error: { message: 'TCP 分帧失败：TCP 单帧超过 64 KiB', source: { id: 'tld-task1-frames' } } }));
+  assert.deepEqual([framing.errorCode, framing.errorDetail], ['INVALID_RESPONSE', 'TCP 分帧失败：TCP 单帧超过 64 KiB']);
+  const client = listenController('builtin:tcp', { ...pushes['builtin:tcp'], mode: 'client', host: '192.0.2.120' });
+  client.advance(60000);
+  assert.deepEqual([client.body(client.run({ _tleDiagnosticTick: true })).errorCode], ['CONNECT_FAILED']);
+
+  const udp = listenController('builtin:udp');
+  const short = Buffer.from([0, 7, 0x66, 0x66, 0x41, 0xaa]);
+  const decoded = udp.body(udp.run({ payload: short, fromip: '192.0.2.9:4000' }));
+  // float32swap: word-swapped 0x41AA6666, reported as the shortest decimal for that float32.
+  assert.deepEqual([decoded.values, decoded.frameBytes], [{ 0: 7, 1: 21.3 }, 6]);
+  const result = templateDiagnosticResult(pushConnection('builtin:udp'), { ...decoded, durationMs: 2 });
+  assert.deepEqual(plain(result.points[2]!.error), { code: 'address', detail: '收到的报文只有 6 字节，读不到偏移 8 起的 4 字节' });
+  const silent = listenController('builtin:udp');
+  silent.run(linkUp);
+  silent.advance(60000);
+  assert.deepEqual([silent.body(silent.run({ _tleDiagnosticTick: true })).errorDetail], ['60 秒内实例 UDP 15002 端口没有收到数据；请确认设备发送的目标地址和端口，以及实例已映射该 UDP 端口']);
+});
+
+test('a listening trial refuses a port a deployed flow already listens on, and keys results by row', () => {
+  const conflict = (built: ReturnType<typeof buildPush>, existing: FlowNode[], code: string) =>
+    assert.throws(() => built.preflight(existing), (error: unknown) => error instanceof DiagnosticError && error.code === code && error.status === 409);
+  const udp = buildPush('builtin:udp');
+  conflict(udp, [{ id: 'a', type: 'udp in', z: 'f', port: '15002' }], 'LISTEN_PORT_IN_USE');
+  udp.preflight([{ id: 'a', type: 'udp in', z: 'f', port: '15003' }]);
+  const tcp = buildPush('builtin:tcp');
+  conflict(tcp, [{ id: 'a', type: 'tcp in', z: 'f', server: 'server', port: '15001' }], 'LISTEN_PORT_IN_USE');
+  conflict(tcp, [{ id: 'a', type: 'tcp out', z: 'f', beserver: 'server', port: 15001 }], 'LISTEN_PORT_IN_USE');
+  tcp.preflight([{ id: 'a', type: 'tcp in', z: 'f', server: 'client', host: '192.0.2.1', port: '15001' }, { id: 'b', type: 'tcp in', z: 'f', server: 'server', port: '15009' }]);
+  const client = buildPush('builtin:tcp', { ...pushes['builtin:tcp'], mode: 'client', host: '192.0.2.120' });
+  conflict(client, [{ id: 'a', type: 'tcp in', z: 'f', server: 'client', host: '192.0.2.120', port: '15001' }], 'DEVICE_CONNECTED');
+  buildPush('builtin:mqtt').preflight([{ id: 'a', type: 'mqtt in', z: 'f', topic: 'plant/meter01/telemetry', broker: 'b' }]);
+
+  const invalid = (connection: ReturnType<typeof pushConnection>, body: Record<string, unknown>) =>
+    assert.throws(() => templateDiagnosticResult(connection, { durationMs: 1, ...body }), (error: unknown) => error instanceof DiagnosticError && error.code === 'INVALID_CALLBACK');
+  invalid(pushConnection('builtin:mqtt'), { values: { 'data.voltage': 1 } });
+  invalid(pushConnection('builtin:mqtt'), { values: { 5: 1 } });
+  invalid(pushConnection('builtin:mqtt'), { values: { 0: 1 }, frameBytes: 4 });
+  invalid(pushConnection('builtin:udp'), { values: { 0: 1 }, frameBytes: -1 });
+  invalid(validateTemplateConnection({ templateId: 'builtin:http-poll', parameters: chains['builtin:http-poll'] }), { values: {}, frameBytes: 1 });
+});
+
+test('a polled JSON value that the decode node would reject is a type error on its own row', () => {
+  const connection = validateTemplateConnection({ templateId: 'builtin:http-poll', parameters: chains['builtin:http-poll'] });
+  const result = templateDiagnosticResult(connection, { values: { 'data.temperature': 'n/a', ok: 'yes' }, durationMs: 5 });
+  assert.deepEqual(plain(result.points.map(p => [p.quality, p.error?.detail ?? null])), [
+    ['bad', '值 "n/a" 不能按数值解析'], ['bad', '响应 JSON 中没有这个字段'], ['bad', '响应 JSON 中没有这个字段'], ['bad', '值 "yes" 不是布尔值（只接受 true、false、0、1）']]);
+  const numbers = templateDiagnosticResult(connection, { values: { 'data.temperature': ' 21.5 ', ok: 0 }, durationMs: 5 });
+  assert.deepEqual(numbers.points.map(p => p.quality), ['good', 'bad', 'bad', 'good']);
 });

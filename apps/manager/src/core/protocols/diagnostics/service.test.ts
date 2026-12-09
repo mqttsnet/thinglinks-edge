@@ -488,3 +488,38 @@ test('an SNMP template trial needs the installed SNMP component and nothing from
     assert.deepEqual(done.result?.points, [{ source: '1.3.6.1.2.1.1.3.0', dataType: 'number', pointIndex: 0, raw: 4711, quality: 'good' }]);
   } finally { await f.service.close(); f.db.close(); }
 });
+
+const mqttTemplate = { templateId: 'builtin:mqtt', parameters: { nodeId: 'meter-01', serviceCode: 'telemetry', host: '192.0.2.110', topic: 'plant/meter01/telemetry',
+  points: [{ source: 'v', property: 'voltage', dataType: 'number', scale: 0.1, offset: 0 }, { source: 'a', property: 'current', dataType: 'number', scale: 1, offset: 0 }] } };
+const udpTemplate = { templateId: 'builtin:udp', parameters: { nodeId: 'gw-01', serviceCode: 'telemetry', port: 15002, format: 'binary',
+  points: [{ source: '0', property: 'a', dataType: 'uint16be', scale: 1, offset: 0 }, { source: '2', property: 'b', dataType: 'uint16be', scale: 1, offset: 0 }] } };
+test('a push template trial deploys its own broker connection, keys values by row and never shares a listening port', async () => {
+  const f = fixture();
+  try {
+    const task = await f.service.startProtocol('a', 'template', mqttTemplate, 'actor');
+    await until(() => f.service.get('a', task.id).state === 'connecting');
+    const deployed = [...f.flows.values()][0]!;
+    assert.deepEqual(deployed.configs?.map(node => [node.type, node.clientid]), [['mqtt-broker', '']]);
+    const readerId = f.store.get(task.id)!.readerId, lease = f.service.claim('a', task.id, { readerId });
+    f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 900, values: { 0: 231.5 }, failures: [] });
+    await until(() => f.service.get('a', task.id).cleanup === 'done');
+    const done = f.service.get('a', task.id);
+    if (done.protocol !== 'template') assert.fail('protocol mismatch');
+    assert.deepEqual(done.result?.points.map(p => [p.source, p.quality, p.raw ?? p.error?.detail]), [['v', 'good', 231.5], ['a', 'bad', '收到的数据中没有这个字段']]);
+    assert.equal(f.deleted, 1, 'the tab and its broker config are removed together');
+
+    const udp = await f.service.startProtocol('a', 'template', udpTemplate, 'actor');
+    await until(() => f.service.get('a', udp.id).state === 'connecting');
+    const reader = f.store.get(udp.id)!.readerId, udpLease = f.service.claim('a', udp.id, { readerId: reader });
+    f.service.complete('a', udp.id, { readerId: reader, leaseToken: udpLease.leaseToken, durationMs: 4, values: { 0: 7 }, failures: [], frameBytes: 2 });
+    await until(() => f.service.get('a', udp.id).cleanup === 'done');
+    const short = f.service.get('a', udp.id);
+    if (short.protocol !== 'template') assert.fail('protocol mismatch');
+    assert.deepEqual(short.result?.points[1]?.error, { code: 'address', detail: '收到的报文只有 2 字节，读不到偏移 2 起的 2 字节' });
+
+    f.flows.set('deployed', { id: 'deployed', label: 'UDP', nodes: [{ id: 'u', type: 'udp in', z: 'deployed', port: '15002' }], configs: [] });
+    const blocked = await f.service.startProtocol('a', 'template', udpTemplate, 'actor');
+    await until(() => f.service.get('a', blocked.id).cleanup === 'done');
+    assert.deepEqual([f.service.get('a', blocked.id).error?.code, f.added], ['LISTEN_PORT_IN_USE', 2]);
+  } finally { await f.service.close(); f.db.close(); }
+});

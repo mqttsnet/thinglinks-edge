@@ -4,6 +4,8 @@ export function diagnosticControllerProgram(options: {
   prelude: string; onStatus: string; start: string; read: string; tick?: string;
   /** 读取中收到读取端/连接端的错误时先执行；能落到具体点位的错误在这里报告，否则按整次读取失败处理 */
   onError?: string;
+  /** 读取开始前收到的普通消息（不是租约回报、错误、状态或心跳）先交给这里，可留待读取开始时使用 */
+  early?: string;
 }): string {
   return `const config=${JSON.stringify(options.config)},readDurationMs=${options.readDurationMs};
 ${options.prelude}
@@ -51,7 +53,7 @@ if(state.phase==='reading'){
  ${options.read}
  return null;
 }
-if(msg._tleDiagnosticTick!==true&&!msg.status)return null;
+if(msg._tleDiagnosticTick!==true&&!msg.status){${options.early ? `if(!marker&&!msg.error&&(state.phase==='waiting'||state.phase==='claiming')){${options.early}}` : ''}return null;}
 if(state.phase==='reporting'){
  if(state.resultAttempts>=5||now>=state.leaseDeadline){state.phase='done';return null;}
  if(now-state.resultAt<2500)return null;
