@@ -1,5 +1,5 @@
 /** Only native transport observations belong here; decoding and Manager delivery errors are excluded by wiring. */
-export type ObservedProtocol = 's7' | 'modbus' | 'http-poll' | 'tcp-client' | 'tcp-server' | 'push' | 'opcua' | 'opcua-secure' | 'snmp' | 'plc-poll' | 'bacnet' | 'dlt645' | 'iec104' | 'coap';
+export type ObservedProtocol = 's7' | 'modbus' | 'http-poll' | 'tcp-client' | 'tcp-server' | 'push' | 'opcua' | 'opcua-secure' | 'snmp' | 'plc-poll' | 'bacnet' | 'dlt645' | 'iec104' | 'coap' | 'enip';
 
 const PREFIX = `const status=msg.status;
 const text=typeof status==='string'?status:status&&typeof status.text==='string'?status.text:'';
@@ -63,6 +63,9 @@ if(/^DLT645_(?:TIMEOUT|RESPONSE|CONNECT_FAILED): /.test(detail))return {unavaila
   // IEC 104 controlling-station state machine (iec104-client.ts): any station answer proves reachability.
   iec104: `if(/^IEC104_ERROR: /.test(detail))return {reachable:true};
 if(/^IEC104_(?:TIMEOUT|RESPONSE|CONNECT_FAILED): /.test(detail))return {unavailable:'candidate',consecutive:true};`,
+  // EtherNet/IP read state machine (enip-poll.ts): a controller rejecting individual tags is on the network.
+  enip: `if(/^ENIP_ERROR: /.test(detail))return {reachable:true};
+if(/^ENIP_(?:TIMEOUT|RESPONSE|CONNECT_FAILED): /.test(detail))return {unavailable:'candidate',consecutive:true};`,
   // CoAP request state machine (coap-client.ts): response codes and resets prove the device is there.
   coap: `if(/^COAP_ERROR: /.test(detail))return {reachable:true};
 if(/^COAP_(?:TIMEOUT|RESPONSE|SEND_FAILED): /.test(detail))return {unavailable:'candidate',consecutive:true};`,

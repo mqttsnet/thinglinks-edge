@@ -13,6 +13,7 @@ const samples: Record<string, Record<string, unknown>> = {
   'builtin:mc': { ...identity, host: '192.0.2.40', points: [point('D100', 'pressure', 'number', 0.1), point('M10', 'running', 'boolean')] },
   'builtin:fins': { ...identity, host: '192.0.2.50', points: [point('D100', 'temp')] },
   'builtin:bacnet': { ...identity, host: '192.0.2.60', points: [point('AI:1', 'supplyTemp')] },
+  'builtin:enip': { ...identity, host: '192.0.2.110', slot: 1, points: [point('Tank.Level', 'level'), point('Status.3', 'running', 'boolean')] },
   'builtin:dlt645': { ...identity, host: 'serial-gw', port: 8899, meterAddress: '201912000123', points: [point('00010000', 'energy')] },
   'builtin:iec104': { ...identity, host: '192.0.2.80', points: [point('1001', 'voltage'), point('1002', 'breaker', 'boolean')] },
   'builtin:coap': { ...identity, host: '192.0.2.70', points: [point('/env#temperature', 'temp'), point('/env#humidity', 'humidity'), point('/status', 'status', 'string')] },
@@ -164,6 +165,9 @@ test('a trial never shares a local UDP port or a device TCP connection with depl
   tcp.preflight([{ id: 'a', type: 'tcp request', z: 'f', server: 'serial-gw', port: '502' }]);
   conflict(tcp, [{ id: 'a', type: 'tcp request', z: 'f', server: 'Serial-GW ', port: '8899' }], 'DEVICE_CONNECTED');
   conflict(tcp, [{ id: 'a', type: 'tcp in', z: 'f', server: 'client', host: 'serial-gw', port: 8899 }], 'DEVICE_CONNECTED');
+  const logix = build('builtin:enip');
+  logix.preflight([{ id: 'a', type: 'tcp request', z: 'f', server: '192.0.2.110', port: '502' }]);
+  conflict(logix, [{ id: 'a', type: 'tcp request', z: 'f', server: '192.0.2.110', port: '44818' }], 'DEVICE_CONNECTED');
 });
 
 const chains: Record<string, Record<string, unknown>> = {
