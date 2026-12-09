@@ -48,6 +48,8 @@ const missing = (error: unknown) => (error as {
 })?.status === 404 || (error as {
   statusCode?: number;
 })?.statusCode === 404;
+/** Control characters in device-side text become spaces. */
+const printable = (text: string) => Array.from(text, char => { const code = char.charCodeAt(0); return code < 0x20 || code === 0x7f ? ' ' : char; }).join('');
 const failure = (code: DiagnosticFailureCode) => new DiagnosticError(code, diagnosticFailure(code).message, 409);
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -115,6 +117,7 @@ export class ProtocolDiagnosticService {
           const reservedBytes = diagnosticFlowReadReservation(built.flow);
           const existing = await this.options.admin.listFlows(instanceId, reservedBytes);
           assertDiagnosticGraphCapacity(existing, reservedBytes);
+          built.preflight?.(existing);
         } catch (error) {
           if (error instanceof DiagnosticError) throw error;
           throw failure(error instanceof ManagedFlowResponseTooLargeError ? 'FLOW_GRAPH_TOO_LARGE' : 'FLOW_GRAPH_UNREADABLE');
@@ -182,8 +185,12 @@ export class ProtocolDiagnosticService {
     const body = object(input);
     const row = this.record(instanceId, id);
     // S7 的 rejected、Modbus 点表的 failures：设备对部分点位给出了明确错误，其余点位照常回报
-    const resultKeys = row.protocol === 'modbus-tcp' ? ['registers'] : row.protocol === 'modbus-points' ? ['blocks', 'failures'] : row.protocol === 's7' ? ['points', 'rejected'] : ['points'];
-    if (Object.keys(body).some(k => !['readerId', 'leaseToken', 'durationMs', ...resultKeys, 'errorCode'].includes(k)))
+    const resultKeys = row.protocol === 'modbus-tcp' ? ['registers'] : row.protocol === 'modbus-points' ? ['blocks', 'failures']
+      : row.protocol === 's7' ? ['points', 'rejected'] : row.protocol === 'template' ? ['values', 'failures'] : ['points'];
+    // 原生模板的状态机错误文案（超时的请求、设备关闭连接等）随失败一起回报，便于定位
+    const detailKeys = row.protocol === 'template' ? ['errorDetail'] : [];
+    if (Object.keys(body).some(k => !['readerId', 'leaseToken', 'durationMs', ...resultKeys, 'errorCode', ...detailKeys].includes(k))
+      || (body.errorDetail !== undefined && (body.errorCode === undefined || typeof body.errorDetail !== 'string' || body.errorDetail.length > 300)))
       throw new DiagnosticError('INVALID_CALLBACK', '试读回报格式无效。');
     if (body.readerId !== row.readerId || typeof body.leaseToken !== 'string' || body.leaseToken.length > 128 || !row.leaseHash || !timingSafeEqual(Buffer.from(hash(body.leaseToken), 'hex'), Buffer.from(row.leaseHash, 'hex')))
       throw new DiagnosticError('LEASE_MISMATCH', '试读租约不匹配。', 403);
@@ -196,7 +203,9 @@ export class ProtocolDiagnosticService {
     if (body.errorCode !== undefined) {
       if (resultKeys.some(key => body[key] !== undefined) || !['CONNECT_FAILED', 'READ_TIMEOUT', 'READ_FAILED', 'INVALID_RESPONSE'].includes(String(body.errorCode)))
         throw new DiagnosticError('INVALID_CALLBACK', '试读错误类型无效。');
-      this.store.update(id, { outcome: 'failed', outcomeError: diagnosticFailure(body.errorCode as DiagnosticFailureCode) });
+      const failure = diagnosticFailure(body.errorCode as DiagnosticFailureCode);
+      const detail = typeof body.errorDetail === 'string' ? printable(body.errorDetail).trim() : '';
+      this.store.update(id, { outcome: 'failed', outcomeError: detail ? { ...failure, message: `${failure.message}设备侧信息：${detail}` } : failure });
     }
     else {
       this.store.update(id, { outcome: 'succeeded', result: diagnosticResult(row.protocol, row.connection, body) });

@@ -30,7 +30,7 @@ export function registerProtocolDiagnostics(api: FastifyInstance, ctx: HttpConte
       return diagnosticFailed(reply, error);
     }
   });
-  for (const protocol of ['s7', 'opcua', 'modbus-points'] as const) {
+  for (const protocol of ['s7', 'opcua', 'modbus-points', 'template'] as const) {
     api.post(`${base}/${protocol}`, { bodyLimit: 131072 }, async (request, reply) => {
       reply.header('cache-control', 'no-store');
       const { id } = request.params as { id: string };

@@ -107,8 +107,18 @@ export interface TransformConfig {
   skipMissing?: true;
 }
 
+const CONFIG_PREFIX = 'const config = ';
 export function transformScript(config: TransformConfig): string {
-  return `const config = ${JSON.stringify(config)};\n${FLOAT32_DECIMAL}\n${BODY}`;
+  return `${CONFIG_PREFIX}${JSON.stringify(config)};\n${FLOAT32_DECIMAL}\n${BODY}`;
+}
+
+/** The mapping a rendered decode node applies, read back from the script transformScript wrote. */
+export function transformConfigOf(script: unknown): TransformConfig | undefined {
+  if (typeof script !== 'string' || !script.startsWith(CONFIG_PREFIX)) return undefined;
+  const line = script.slice(CONFIG_PREFIX.length, script.indexOf('\n'));
+  if (!line.endsWith(';')) return undefined;
+  const config = JSON.parse(line.slice(0, -1)) as TransformConfig;
+  return config && Array.isArray(config.points) ? config : undefined;
 }
 
 /** OPC UA emits one scalar per variable; select its own mapping, never reuse another variable's value. */

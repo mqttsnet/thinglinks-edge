@@ -33,6 +33,8 @@ export interface OpcuaDiagnosticConnection {
   applicationUri: string; certificateFile: string; privateKeyFile: string;
   trustedCertificates: string; revocationList: string; points: SampleDiagnosticPoint[];
 }
+/** A native template's own parameters; the Manager renders the template and runs its read state machine once. */
+export interface TemplateDiagnosticConnection { templateId: string; parameters: Record<string, unknown> }
 export interface ModbusPointsDiagnosticConnection {
   host: string; port: number; unitId: number; interval: number; clientTimeout: number; reconnectTimeout: number;
   framing?: ModbusFraming; serviceCode?: string; groupKey?: string; points: Record<string, unknown>[];
@@ -72,7 +74,8 @@ export interface ProtocolDiagnosticTask<C = ModbusDiagnosticConnection, R = Diag
 export type SampleDiagnosticTask = ProtocolDiagnosticTask<S7DiagnosticConnection, SampleDiagnosticResult, 's7'>
   | ProtocolDiagnosticTask<OpcuaDiagnosticConnection, SampleDiagnosticResult, 'opcua'>;
 export type ModbusPointsDiagnosticTask = ProtocolDiagnosticTask<ModbusPointsDiagnosticConnection, ModbusPointsDiagnosticResult, 'modbus-points'>;
-export type AnyProtocolDiagnosticTask = ProtocolDiagnosticTask | SampleDiagnosticTask | ModbusPointsDiagnosticTask;
+export type TemplateDiagnosticTask = ProtocolDiagnosticTask<TemplateDiagnosticConnection, SampleDiagnosticResult, 'template'>;
+export type AnyProtocolDiagnosticTask = ProtocolDiagnosticTask | SampleDiagnosticTask | ModbusPointsDiagnosticTask | TemplateDiagnosticTask;
 export type DiagnosticProtocol = AnyProtocolDiagnosticTask['protocol'];
 export type DiagnosticConnection = AnyProtocolDiagnosticTask['connection'];
 export type AnyDiagnosticResult = NonNullable<AnyProtocolDiagnosticTask['result']>;
@@ -101,6 +104,8 @@ export const DIAGNOSTIC_FAILURES = {
   CLEANUP_FAILED: '临时试读连接尚未清理，仍可能重连；请重试清理后再试读。',
   INSTANCE_CHANGED: '实例已更换或身份无法确认，不能删除其他实例中的流程。',
   INTERRUPTED: '试读因 Manager 重启或关闭而中止，不会自动重放读取。',
+  UDP_PORT_IN_USE: '实例中已有流程使用同一个本地 UDP 端口；试读不能与之共用，请为模板换一个本地端口后再试读。',
+  DEVICE_CONNECTED: '实例中已有流程通过 TCP 连接同一设备端口；为避免挤占现场连接，试读不再另建连接，请在现场数据页查看该设备读数。',
 } as const;
 export type DiagnosticFailureCode = keyof typeof DIAGNOSTIC_FAILURES;
 export const diagnosticFailure = (code: DiagnosticFailureCode): DiagnosticFailure => ({ code, message: DIAGNOSTIC_FAILURES[code] });

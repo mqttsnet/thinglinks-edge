@@ -10,6 +10,8 @@ export const iec104Recipe: TemplateRecipe = {
   description: '作为主站连接 RTU、保护测控装置或通信管理机，启动数据传输后总召唤，接收遥信、遥测、累计量等变化数据，按周期上报最新值。',
   previewParameters: { host: '192.0.2.80', nodeId: 'example-rtu', serviceCode: 'telemetry' },
   controlSupported: false, requirements: requirements('iec104'),
+  // STARTDT waits at most t1; a station normally finishes its general interrogation well within 30 s.
+  trial: { client: 'iec104-client', poll: '_tleIec104Poll', mode: 'stream', budgetMs: p => integer(p.timeoutMs, 't1 确认超时') + 30000 },
   parameters: [
     ...identityFields,
     { ...hostField, required: true, default: '', description: '子站的 IP 地址或主机名。子站通常只接受已配置的主站 IP 连接，并限制同时连接数；请先在子站登记实例所在主机的地址。' },

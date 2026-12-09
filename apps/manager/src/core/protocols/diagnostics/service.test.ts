@@ -30,7 +30,7 @@ function fixture(extraModules: InstalledModule[] = []) {
   const store = new ProtocolDiagnosticStore(db, { now: () => now });
   const gate = new InstanceOperationGate({ assertAllowed() { } });
   const mod = { module: 'node-red-contrib-modbus', version: '5.60.2', observedVersions: ['5.60.2'], enabled: true, local: false, observedFiles: [], source: 'unknown', health: 'healthy', errors: [], types: ['modbus-client', 'modbus-flex-getter'], nodeSets: [{ id: 'modbus', name: 'modbus', module: 'node-red-contrib-modbus', version: '5.60.2', enabled: true, types: ['modbus-client', 'modbus-flex-getter'], err: '' }] } as InstalledModule;
-  const service = new ProtocolDiagnosticService({ store, gate, now: () => now, taskId: () => `task-${++sequence}`, readerId: () => `reader-${sequence}`, generationFor: () => generation, runtime: { async inspect() { return { runtimeId, generation: 'generation', running, callbackReady: true }; }, async exists() { return runtimeExists; } }, admin: { async readModules() { return modules ? [mod, ...extraModules] : []; }, async listFlows(_id, reservedBytes) { listReservations.push(reservedBytes ?? 0); if (failList) throw new Error('private upstream diagnostic'); if (rawGraphOversized) throw new ManagedFlowResponseTooLargeError(); return [...flows.values()].flatMap(f => [{ id: f.id!, type: 'tab' }, ...f.nodes, ...(f.configs ?? [])]) as FlowNode[]; }, async addFlow(_id, f) { assert.equal(store.unfinished().length, 1); added++; if (ambiguousNoFlow) throw new Error('unknown deployment response'); const id = `generated-${added}`; flows.set(id, { ...structuredClone(f), id, nodes: f.nodes.map(n => ({ ...n, z: id })), configs: (f.configs ?? []).map(n => ({ ...n, z: id })) }); if (lostResponse)
+  const service = new ProtocolDiagnosticService({ store, gate, now: () => now, taskId: () => `task-${++sequence}`, readerId: () => `reader-${sequence}`, generationFor: () => generation, runtime: { async inspect() { return { runtimeId, generation: 'generation', running, callbackReady: true }; }, async exists() { return runtimeExists; } }, admin: { async readModules() { return modules ? [mod, ...extraModules] : []; }, async listFlows(_id, reservedBytes) { listReservations.push(reservedBytes ?? 0); if (failList) throw new Error('private upstream diagnostic'); if (rawGraphOversized) throw new ManagedFlowResponseTooLargeError(); return [...flows.values()].flatMap(f => [{ id: f.id!, type: 'tab' }, ...f.nodes, ...(f.configs ?? [])]) as FlowNode[]; }, async addFlow(_id, f) { assert.equal(store.unfinished().length, 1); added++; if (ambiguousNoFlow) throw new Error('unknown deployment response'); const id = `generated-${added}`; const { configs: _configs, ...tab } = structuredClone(f); flows.set(id, { ...tab, id, nodes: f.nodes.map(n => ({ ...n, z: id })), ...(f.configs?.length ? { configs: f.configs.map(n => ({ ...n, z: id })) } : {}) }); if (lostResponse)
         throw new Error('response lost'); return { id }; }, async getFlow(_id, id) { await verifyBarrier; const f = flows.get(id); if (!f)
         throw Object.assign(new Error('missing'), { status: 404 }); return structuredClone(f); }, async deleteFlow(_id, id) { if (failDelete)
         throw new Error('hidden backend secret'); deleted++; flows.delete(id); } } });
@@ -422,5 +422,46 @@ test('sparse point task persists selected group and only completes the whole sel
     if (final.protocol !== 'modbus-points') assert.fail('protocol mismatch');
     assert.deepEqual(final.result?.points, [{ source: '100', dataType: 'boolean', raw: true, value: true, quality: 'good', unitId: 1, functionCode: '1', pointIndex: 1 }]);
     assert.equal(f.deleted, 1);
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+const coapTemplate = { templateId: 'builtin:coap', parameters: { nodeId: 'dev-01', serviceCode: 'telemetry', host: '192.0.2.70',
+  points: [{ source: '/env#temperature', property: 'temp', dataType: 'number', scale: 1, offset: 0 }, { source: '/status', property: 'status', dataType: 'string', scale: 1, offset: 0 }] } };
+test('a native template trial needs no extra component and maps reported aliases back to the point table', async () => {
+  const f = fixture();
+  try {
+    f.setModules(false);
+    const task = await f.service.startProtocol('a', 'template', coapTemplate, 'actor');
+    assert.equal(task.protocol, 'template');
+    await until(() => f.service.get('a', task.id).state === 'connecting');
+    const readerId = f.store.get(task.id)!.readerId, lease = f.service.claim('a', task.id, { readerId });
+    assert.throws(() => f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 1, values: {}, points: [] }), /试读回报格式无效/);
+    assert.throws(() => f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 1, values: {}, errorDetail: 'x' }), /试读回报格式无效/);
+    f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 30, values: { raw_0: 21.5 }, failures: ['COAP_ERROR: 1 项读取失败：/status（4.04 Not Found）'] });
+    await until(() => f.service.get('a', task.id).cleanup === 'done');
+    const done = f.service.get('a', task.id);
+    assert.equal(done.state, 'succeeded'); assert.equal(f.deleted, 1);
+    assert.deepEqual(done.result, { durationMs: 30, summary: { good: 1, bad: 1, unread: 0 }, points: [
+      { source: '/env#temperature', dataType: 'number', pointIndex: 0, raw: 21.5, quality: 'good' },
+      { source: '/status', dataType: 'string', pointIndex: 1, quality: 'bad', error: { code: 'device', detail: '/status（4.04 Not Found）' } }] });
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+test('a template trial failure keeps the state machine text; a shared UDP port never deploys', async () => {
+  const f = fixture();
+  try {
+    const task = await f.service.startProtocol('a', 'template', coapTemplate, 'actor');
+    await until(() => f.service.get('a', task.id).state === 'connecting');
+    const readerId = f.store.get(task.id)!.readerId, lease = f.service.claim('a', task.id, { readerId });
+    f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 5000, errorCode: 'READ_TIMEOUT', errorDetail: 'COAP_TIMEOUT: /env 在 5000 毫秒内无应答\u0007' });
+    await until(() => f.service.get('a', task.id).cleanup === 'done');
+    const failed = f.service.get('a', task.id);
+    assert.equal(failed.state, 'failed');
+    assert.equal(failed.error?.code, 'READ_TIMEOUT');
+    assert.match(failed.error!.message, /^未在规定时间收到试读结果.*设备侧信息：COAP_TIMEOUT: \/env 在 5000 毫秒内无应答$/);
+    f.flows.set('deployed', { id: 'deployed', label: 'CoAP', nodes: [{ id: 'u', type: 'udp in', z: 'deployed', port: '56830' }], configs: [] });
+    const blocked = await f.service.startProtocol('a', 'template', coapTemplate, 'actor');
+    await until(() => f.service.get('a', blocked.id).cleanup === 'done');
+    assert.deepEqual([f.service.get('a', blocked.id).state, f.service.get('a', blocked.id).error?.code, f.added], ['failed', 'UDP_PORT_IN_USE', 1]);
   } finally { await f.service.close(); f.db.close(); }
 });

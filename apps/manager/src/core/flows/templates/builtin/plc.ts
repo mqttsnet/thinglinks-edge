@@ -36,6 +36,8 @@ export const mcRecipe: TemplateRecipe = {
   description: '通过 MC 协议（SLMP）3E 二进制帧周期读取 Q/L/iQ-R/iQ-F 系列 PLC 的软元件，换算后上报。',
   previewParameters: { host: '192.0.2.40', nodeId: 'example-mc', serviceCode: 'telemetry' },
   controlSupported: false, requirements: requirements('mc'),
+  trial: { client: 'plc-client', poll: '_tlePlcPoll', mode: 'round',
+    budgetMs: p => plcRoundBudgetMs(buildPlcPlan('mc', pointsOf(p), p.serviceCode, p.series === 'fx5' ? 'octal' : 'hex').blocks.length, integer(p.timeoutMs, '读取超时')) },
   parameters: [
     ...identityFields,
     { ...hostField, required: true, default: '', description: 'PLC 或以太网模块的 IP 地址或主机名；127.0.0.1 指实例自身。' },
@@ -77,6 +79,8 @@ export const finsRecipe: TemplateRecipe = {
   description: '通过 FINS/UDP 周期读取 CS/CJ/CP/NJ/NX 系列 PLC 的 DM、CIO、W、H、A、EM 等区域，换算后上报。',
   previewParameters: { host: '192.0.2.50', nodeId: 'example-fins', serviceCode: 'telemetry' },
   controlSupported: false, requirements: requirements('fins'),
+  trial: { client: 'plc-client', poll: '_tlePlcPoll', mode: 'round',
+    budgetMs: p => plcRoundBudgetMs(buildPlcPlan('fins', pointsOf(p), p.serviceCode).blocks.length, integer(p.timeoutMs, '读取超时')) },
   parameters: [
     ...identityFields,
     { ...hostField, required: true, default: '', description: '填写 PLC 的 IPv4 地址（不支持主机名，应答按来源地址核对）。' },

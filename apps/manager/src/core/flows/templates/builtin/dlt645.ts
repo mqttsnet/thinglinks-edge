@@ -8,6 +8,8 @@ export const dlt645Recipe: TemplateRecipe = {
   description: '经串口服务器（RS-485 转以太网，透明传输）周期读取 DL/T 645-2007 多功能电能表的电能、电压、电流、功率等数据项，换算后上报。',
   previewParameters: { host: '192.0.2.70', meterAddress: '000000000001', nodeId: 'example-meter', serviceCode: 'telemetry' },
   controlSupported: false, requirements: requirements('dlt645'),
+  trial: { client: 'dlt645-client', poll: '_tleDlt645Poll', mode: 'round',
+    budgetMs: p => dlt645Requests(buildDlt645Plan(pointsOf(p), p.serviceCode), meterAddress(p.meterAddress), integer(p.preamble, '前导字节个数')).length * integer(p.timeoutMs, '读取超时') },
   parameters: [
     ...identityFields,
     { ...hostField, required: true, default: '', description: '串口服务器的 IP 地址或主机名。串口服务器须工作在 TCP 服务器、透明传输模式，波特率与校验按电表设置（常见 2400 bps、8 数据位、偶校验、1 停止位）。' },

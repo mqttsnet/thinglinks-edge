@@ -10,6 +10,8 @@ export const bacnetRecipe: TemplateRecipe = {
   description: '通过 BACnet/IP 周期读取空调、新风、冷热源与照明控制器等设备的对象属性，换算后上报。',
   previewParameters: { host: '192.0.2.60', nodeId: 'example-bacnet', serviceCode: 'telemetry' },
   controlSupported: false, requirements: requirements('bacnet'),
+  trial: { client: 'bacnet-client', poll: '_tleBacnetPoll', mode: 'round',
+    budgetMs: p => buildBacnetPlan(pointsOf(p), p.serviceCode, integer(p.batchSize, '每次请求的属性数')).requests.length * integer(p.timeoutMs, '请求超时') },
   parameters: [
     ...identityFields,
     { ...hostField, required: true, default: '', description: '填写 BACnet/IP 设备的 IPv4 地址（不支持主机名，应答按来源地址核对）。' },

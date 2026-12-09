@@ -18,7 +18,7 @@ import { dlt645Recipe } from './builtin/dlt645.ts';
 import { iec104Recipe } from './builtin/iec104.ts';
 import { coapRecipe } from './builtin/coap.ts';
 import { binaryTypes, scalarTypes } from './builtin/common.ts';
-import type { TemplateRecipe } from './types.ts';
+import type { TemplateRecipe, TemplateTrial } from './types.ts';
 import { controlParameters, attachControlFlow, controlRequirements } from './control-flow.ts';
 import { resolvePoints, resolveServiceCode } from './service-mapping.ts';
 
@@ -102,6 +102,11 @@ export function listBuiltinTemplates(): FlowTemplate[] {
     const { flows: _flows, ...metadata } = getBuiltinTemplate(recipe.id)!;
     return metadata;
   });
+}
+
+/** Trial-read descriptor of a native template; undefined when the template has no read state machine. */
+export function builtinTemplateTrial(id: string): TemplateTrial | undefined {
+  return byId.get(id)?.trial;
 }
 
 export function renderBuiltinTemplate(id: string, input: unknown): FlowTemplateWithContent | undefined {

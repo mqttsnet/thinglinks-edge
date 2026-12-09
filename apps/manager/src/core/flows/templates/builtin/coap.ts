@@ -10,6 +10,8 @@ export const coapRecipe: TemplateRecipe = {
   description: '通过 CoAP（RFC 7252）周期 GET 读取传感器与网关的资源，解析 JSON 或文本内容后上报。',
   previewParameters: { host: '192.0.2.70', nodeId: 'example-coap', serviceCode: 'telemetry' },
   controlSupported: false, requirements: requirements('coap'),
+  trial: { client: 'coap-client', poll: '_tleCoapPoll', mode: 'round',
+    budgetMs: p => buildCoapPlan(pointsOf(p), p.serviceCode).resources.length * integer(p.timeoutMs, '请求超时') },
   parameters: [
     ...identityFields,
     { ...hostField, required: true, default: '', description: '填写 CoAP 设备的 IPv4 地址（不支持主机名，应答按来源地址核对）。' },

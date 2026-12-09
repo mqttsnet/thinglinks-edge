@@ -90,12 +90,12 @@ test('the bounded result route admits all 600 uint16 registers and still rejects
 test('new protocol samples and read plan enforce grants and CSRF, then dispatch only the selected operation', async () => {
   const f = await fixture();
   try {
-    for (const suffix of ['s7', 'opcua', 'modbus-points', 'modbus-points/plan']) {
+    for (const suffix of ['s7', 'opcua', 'modbus-points', 'template', 'modbus-points/plan']) {
       assert.equal((await f.app.inject({ method: 'POST', url: `/api/instances/b/protocol-diagnostics/${suffix}`, headers: { 'x-csrf-token': 'fake-csrf' }, payload: {} })).statusCode, 403);
       assert.equal((await f.app.inject({ method: 'POST', url: `/api/instances/a/protocol-diagnostics/${suffix}`, payload: {} })).statusCode, 403);
     }
     assert.equal(f.calls, 0);
-    for (const suffix of ['s7', 'opcua', 'modbus-points']) {
+    for (const suffix of ['s7', 'opcua', 'modbus-points', 'template']) {
       const response = await f.app.inject({ method: 'POST', url: `/api/instances/a/protocol-diagnostics/${suffix}`, headers: { 'x-csrf-token': 'fake-csrf' }, payload: {} });
       assert.equal(response.statusCode, 202); assert.equal(response.json().task.protocol, suffix);
     }

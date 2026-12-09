@@ -184,9 +184,11 @@ function canonical(value: unknown): unknown {
 
 /** Only tab rebinding, array order and verified internal _users metadata may differ after Node-RED reads it back. */
 export function modbusDiagnosticFingerprint(flow: SingleFlowConfig): string {
-  if (typeof flow.id !== 'string' || !Array.isArray(flow.nodes) || !Array.isArray(flow.configs)) throw new Error('试读流程结构无效');
-  const ids = new Set([...flow.nodes, ...flow.configs].map(node => node.id));
-  if (ids.size !== flow.nodes.length + flow.configs.length) throw new Error('试读流程节点标识重复');
+  // Node-RED leaves `configs` out of a single-flow read when the tab has no config nodes.
+  const configs = flow.configs ?? [];
+  if (typeof flow.id !== 'string' || !Array.isArray(flow.nodes) || !Array.isArray(configs)) throw new Error('试读流程结构无效');
+  const ids = new Set([...flow.nodes, ...configs].map(node => node.id));
+  if (ids.size !== flow.nodes.length + configs.length) throw new Error('试读流程节点标识重复');
   const normalize = (nodes: FlowNode[]) => nodes.map(node => {
     if (node.z !== flow.id) throw new Error('试读节点不属于该流程');
     if (node._users !== undefined && (!Array.isArray(node._users) || node._users.some(user => !ids.has(String(user))))) {
@@ -195,6 +197,6 @@ export function modbusDiagnosticFingerprint(flow: SingleFlowConfig): string {
     const { z: _z, _users, ...rest } = node;
     return rest;
   }).sort((a, b) => a.id.localeCompare(b.id));
-  const { id: _id, nodes, configs, ...metadata } = flow;
-  return createHash('sha256').update(JSON.stringify(canonical({ ...metadata, nodes: normalize(nodes), configs: normalize(configs!) }))).digest('hex');
+  const { id: _id, nodes, configs: _configs, ...metadata } = flow;
+  return createHash('sha256').update(JSON.stringify(canonical({ ...metadata, nodes: normalize(nodes), configs: normalize(configs) }))).digest('hex');
 }
