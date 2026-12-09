@@ -87,6 +87,14 @@ test('IEC 104 review shows the station port, common address, interrogation perio
   assert.match(reviewProtocolConnection('builtin:iec104', { host: 'rtu', port: 2404 }).details.join(' '), /公共地址 1.*每 600 秒/);
 });
 
+test('CoAP review shows the device port, confirmable GET reads, the reply port and the plain-text warning', () => {
+  const review = reviewProtocolConnection('builtin:coap', { host: '192.0.2.70', port: 5683, localPort: 56900, timeoutMs: 3000 });
+  assert.match(review.details.join(' '), /192\.0\.2\.70:5683/);
+  assert.match(review.details.join(' '), /GET.*3000 毫秒.*UDP 56900/);
+  assert.match(review.warnings.join(' '), /DTLS/);
+  assert.match(reviewProtocolConnection('builtin:coap', { host: 'x', port: 5683 }).details.join(' '), /5000 毫秒.*UDP 56830/);
+});
+
 test('BACnet/IP review shows the device port, read-only services, batch size and where replies must arrive', () => {
   const review = reviewProtocolConnection('builtin:bacnet', { host: '192.0.2.60', port: 47808, localPort: 47810, batchSize: 8, timeoutMs: 2000 });
   assert.match(review.details.join(' '), /192\.0\.2\.60:47808/);

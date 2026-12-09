@@ -62,6 +62,8 @@ const protocols = {
     dlt645Read: 'DL/T 645-2007 只发送读数据命令（控制码 11H），表地址 {address}，数据项逐个读取，每个超时 {timeout} 毫秒；超时或应答异常时重建连接。',
     dlt645SerialServer: '串口服务器须工作在 TCP 服务器、透明传输模式，波特率与校验与电表一致（常见 2400 bps、8E1）；同一 RS-485 总线上的多个模板请求互不协调。',
     iec104Read: 'IEC 104 主站只发送启动数据传输、链路测试和总召唤/累计量召唤，不发送遥控和设点；公共地址 {address}，连接后总召唤并每 {gi} 秒重复。',
+    coapRead: 'CoAP 只发送可靠（CON）GET 请求，资源逐个读取，每个最长等待 {timeout} 毫秒（期间自动重发）；应答回到实例的 UDP {localPort} 端口。',
+    coapSecurity: '不支持 DTLS（coaps）与 OSCORE，请求和内容为明文；同一实例内的多个 CoAP 模板需使用不同的本地端口。',
     iec104Master: '子站须登记实例所在主机为允许的主站地址；多数子站限制同时连接数，已有主站占用时可能拒绝连接。',
     bacnetRead: 'BACnet/IP 只发送读取请求（ReadPropertyMultiple，每次最多 {batch} 个属性；设备不支持时改为 ReadProperty），一次一个请求，每个超时 {timeout} 毫秒；应答回到实例的 UDP {localPort} 端口。',
     bacnetReply: '设备应答须能回到实例主机的 UDP {localPort}；部分设备固定应答到 47808。同一实例内的多个 BACnet 模板需使用不同的本地端口；不支持经 BACnet 路由器访问其他网络的设备。',

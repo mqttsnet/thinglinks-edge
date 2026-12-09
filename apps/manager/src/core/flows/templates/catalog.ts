@@ -16,6 +16,7 @@ import { finsRecipe, mcRecipe } from './builtin/plc.ts';
 import { bacnetRecipe } from './builtin/bacnet.ts';
 import { dlt645Recipe } from './builtin/dlt645.ts';
 import { iec104Recipe } from './builtin/iec104.ts';
+import { coapRecipe } from './builtin/coap.ts';
 import { binaryTypes, scalarTypes } from './builtin/common.ts';
 import type { TemplateRecipe } from './types.ts';
 import { controlParameters, attachControlFlow, controlRequirements } from './control-flow.ts';
@@ -37,6 +38,7 @@ const recipes: TemplateRecipe[] = [
   bacnetRecipe,
   dlt645Recipe,
   iec104Recipe,
+  coapRecipe,
   controlledOpcuaRecipe,
 ].map((recipe) => {
   const controls = controlParameters(recipe.protocols[0]!, recipe.controlSupported);

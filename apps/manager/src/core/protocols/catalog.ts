@@ -85,8 +85,9 @@ export const PROTOCOL_COMPONENTS: readonly ProtocolDefinition[] = [
   { ...base('iec104', 'IEC 60870-5-104', ['tcp request']), category: 'power',
     description: 'Node-RED 内置 TCP 节点 + 模板内的主站链路状态机，无需安装第三方组件',
     notes: ['只读：启动数据传输、总召唤/累计量召唤与链路测试，不发送遥控和设点。', '子站地址、公共地址、主站 IP 登记和实际数据需现场验证。'] },
-  { id: 'coap', name: 'CoAP', category: 'network', status: 'extension', description: '扩展候选，尚未提供已验证的固定驱动',
-    notes: ['当前版本不提供可部署采集模板。'], requirements: [], builtinNodeTypes: [] },
+  { ...base('coap', 'CoAP', ['udp in', 'udp out']), category: 'network',
+    description: 'Node-RED 内置 UDP 节点 + 模板内的 CoAP 请求状态机，无需安装第三方组件',
+    notes: ['只读：可靠（CON）GET 轮询，支持单独应答与分块传输；不支持 DTLS、Observe 与资源发现。', '设备地址、资源路径和实际数据需现场验证。'] },
 ];
 
 export function getProtocol(id: string): ProtocolDefinition | undefined {

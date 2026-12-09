@@ -70,6 +70,10 @@ export function reviewProtocolConnection(id: string, values: Record<string,unkno
       details.push(t('protocols.review.iec104Read',{address:String(values.commonAddress??1),gi:String(values.giInterval??600)}));
       warnings.push(t('protocols.review.iec104Master'));
     }
+    if(id==='builtin:coap') {
+      details.push(t('protocols.review.coapRead',{timeout:String(values.timeoutMs??5000),localPort:String(values.localPort??56830)}));
+      warnings.push(t('protocols.review.coapSecurity'));
+    }
     if(id==='builtin:mqtt') {
       details.push(t('protocols.review.mqttTopic',{topic:text(values.topic)||t('protocols.review.notSet')}));
       details.push(values.acceptRetained===true?t('protocols.review.mqttRetainedKept'):t('protocols.review.mqttRetainedDropped'));
