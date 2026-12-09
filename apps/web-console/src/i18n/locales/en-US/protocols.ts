@@ -58,7 +58,7 @@ const protocols: SameShape<typeof zh> = {
     mcPlcSetting: 'Open this port in the PLC Ethernet parameters and select MC protocol (SLMP) with binary code. The template does not change PLC parameters.',
     finsRead: 'FINS/UDP sends only memory area reads (0101), one request at a time, with a {timeout} ms timeout per block. Replies come back to UDP port {localPort} on the instance.',
     finsReply: 'PLC replies must be able to reach UDP {localPort} on the instance host. FINS templates in the same instance need different local ports.',
-    dlt645Read: 'DL/T 645-2007 sends only read-data commands (control code 11H) to meter address {address}, one data item at a time, with a {timeout} ms timeout per item; the connection is rebuilt after a timeout or a malformed reply.',
+    dlt645Read: 'DL/T 645-{version} sends only read-data commands (control code {code}) to meter address {address}, one data item at a time, with a {timeout} ms timeout per item; the connection is rebuilt after a timeout or a malformed reply.',
     dlt645SerialServer: 'The serial server must run as a TCP server in transparent mode with the same baud rate and parity as the meter (often 2400 bps, 8E1). Templates sharing one RS-485 bus do not coordinate their requests.',
     iec104Read: 'The IEC 104 controlling station sends only STARTDT, link tests and general/counter interrogation, never commands or setpoints. Common address {address}; a general interrogation runs on connect and every {gi} s.',
     coapRead: 'CoAP sends confirmable GET requests only, one resource at a time, waiting up to {timeout} ms each (with retransmission). Replies come back to UDP port {localPort} on the instance.',

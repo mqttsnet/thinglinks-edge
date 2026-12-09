@@ -77,6 +77,10 @@ test('DL/T 645 review shows the serial server port, meter address, read-only com
   assert.match(review.details.join(' '), /11H.*201912000123.*1500 毫秒/);
   assert.match(review.warnings.join(' '), /透明传输.*2400/);
   assert.match(reviewProtocolConnection('builtin:dlt645', { host: 'gw', port: 4001 }).details.join(' '), /表地址 待填写.*2000 毫秒/);
+  assert.match(review.details.join(' '), /DL\/T 645-2007/, 'the default version is 2007');
+  const old = reviewProtocolConnection('builtin:dlt645', { host: 'gw', port: 4001, meterAddress: 'AAAA12345678', version: '1997' }).details.join(' ');
+  assert.match(old, /DL\/T 645-1997.*01H.*AAAA12345678/);
+  assert.doesNotMatch(old, /11H/);
 });
 
 test('IEC 104 review shows the station port, common address, interrogation period and master registration', () => {

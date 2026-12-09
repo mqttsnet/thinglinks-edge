@@ -59,7 +59,7 @@ const protocols = {
     mcPlcSetting: 'PLC 须在以太网参数中开放该端口，并选择 MC 协议（SLMP）与二进制代码；模板不会修改 PLC 参数。',
     finsRead: 'FINS/UDP 只发送内存区读取命令（0101），一次一个请求，每块超时 {timeout} 毫秒；应答回到实例的 UDP {localPort} 端口。',
     finsReply: 'PLC 应答须能回到实例主机的 UDP {localPort}；同一实例内的多个 FINS 模板需使用不同的本地端口。',
-    dlt645Read: 'DL/T 645-2007 只发送读数据命令（控制码 11H），表地址 {address}，数据项逐个读取，每个超时 {timeout} 毫秒；超时或应答异常时重建连接。',
+    dlt645Read: 'DL/T 645-{version} 只发送读数据命令（控制码 {code}），表地址 {address}，数据项逐个读取，每个超时 {timeout} 毫秒；超时或应答异常时重建连接。',
     dlt645SerialServer: '串口服务器须工作在 TCP 服务器、透明传输模式，波特率与校验与电表一致（常见 2400 bps、8E1）；同一 RS-485 总线上的多个模板请求互不协调。',
     iec104Read: 'IEC 104 主站只发送启动数据传输、链路测试和总召唤/累计量召唤，不发送遥控和设点；公共地址 {address}，连接后总召唤并每 {gi} 秒重复。',
     coapRead: 'CoAP 只发送可靠（CON）GET 请求，资源逐个读取，每个最长等待 {timeout} 毫秒（期间自动重发）；应答回到实例的 UDP {localPort} 端口。',

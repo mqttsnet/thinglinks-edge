@@ -63,7 +63,8 @@ export function reviewProtocolConnection(id: string, values: Record<string,unkno
       warnings.push(t('protocols.review.bacnetReply',{localPort:String(values.localPort??47808)}));
     }
     if(id==='builtin:dlt645') {
-      details.push(t('protocols.review.dlt645Read',{address:text(values.meterAddress)||t('protocols.review.notSet'),timeout:String(values.timeoutMs??2000)}));
+      const v1997=values.version==='1997';
+      details.push(t('protocols.review.dlt645Read',{version:v1997?'1997':'2007',code:v1997?'01H':'11H',address:text(values.meterAddress)||t('protocols.review.notSet'),timeout:String(values.timeoutMs??2000)}));
       warnings.push(t('protocols.review.dlt645SerialServer'));
     }
     if(id==='builtin:iec104') {
