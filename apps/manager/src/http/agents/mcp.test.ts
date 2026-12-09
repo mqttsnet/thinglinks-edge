@@ -65,7 +65,7 @@ async function fixture(tools: Partial<McpToolDeps> | ((db: Db) => Partial<McpToo
   });
   /** 2026-07-28：版本与客户端信息放在 _meta，HTTP 头镜像 method / name；override 用来故意弄错某个头 */
   const modern = (token: string, method: string, params: Record<string, unknown> = {}, override: Record<string, string | undefined> = {}, version = '2026-07-28') => {
-    const name = method === 'tools/call' ? params['name'] : method === 'resources/read' ? params['uri'] : undefined;
+    const name = method === 'tools/call' || method === 'prompts/get' ? params['name'] : method === 'resources/read' ? params['uri'] : undefined;
     const headers: Record<string, string> = {
       authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream',
       'mcp-protocol-version': version, 'mcp-method': method, ...(typeof name === 'string' ? { 'mcp-name': name } : {}),
@@ -173,7 +173,7 @@ test('MCP protocol envelope: negotiation, notifications, batches, versions and m
   const result = init.json().result;
   assert.equal(result.protocolVersion, '2025-06-18');
   assert.equal(result.serverInfo.name, 'thinglinks-edge');
-  assert.deepEqual(Object.keys(result.capabilities).sort(), ['resources', 'tools']);
+  assert.deepEqual(Object.keys(result.capabilities).sort(), ['completions', 'prompts', 'resources', 'tools']);
   const future = await f.rpc(token, 'initialize', { protocolVersion: '2099-01-01', capabilities: {}, clientInfo: { name: 'x' } });
   assert.equal(future.json().result.protocolVersion, '2025-11-25');
 
@@ -207,9 +207,9 @@ test('MCP tools follow token scopes and instances, and every call is audited as 
   const { token } = f.issue({ name: 'field-only', scopes: ['field:read'], instanceIds: ['a'] });
 
   const names = (await f.rpc(token, 'tools/list')).json().result.tools.map((tool: { name: string }) => tool.name);
-  assert.deepEqual(names, ['list_instances', 'list_devices', 'list_points', 'read_points', 'query_history']);
-  const listed = (await f.rpc(token, 'tools/list')).json().result.tools[0];
-  assert.equal(listed.annotations.readOnlyHint, true);
+  assert.deepEqual(names, ['get_site_overview', 'list_instances', 'list_devices', 'list_points', 'find_points', 'read_points', 'query_history', 'summarize_history']);
+  const listed = (await f.rpc(token, 'tools/list')).json().result.tools;
+  assert.ok(listed.every((tool: { annotations: { readOnlyHint: boolean } }) => tool.annotations.readOnlyHint));
 
   const instances = (await f.rpc(token, 'tools/call', { name: 'list_instances', arguments: {} })).json().result.structuredContent;
   assert.deepEqual(instances.instances, [{ id: 'a', name: 'Line A', state: 'running', running: true }]);
@@ -310,14 +310,14 @@ test('MCP 2026-07-28: stateless discover, per-request metadata, result envelope 
   const found = discover.json().result;
   assert.equal(found.resultType, 'complete');
   assert.deepEqual(found.supportedVersions, ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26']);
-  assert.deepEqual(Object.keys(found.capabilities).sort(), ['resources', 'tools']);
+  assert.deepEqual(Object.keys(found.capabilities).sort(), ['completions', 'prompts', 'resources', 'tools']);
   assert.equal(found.cacheScope, 'private'); assert.ok(found.ttlMs > 0);
   assert.equal(found._meta['io.modelcontextprotocol/serverInfo'].name, 'thinglinks-edge');
 
   // No initialize: the first real call works directly.
   const list = (await f.modern(token, 'tools/list')).json().result;
   assert.equal(list.resultType, 'complete'); assert.equal(list.cacheScope, 'private');
-  assert.equal(list.tools.length, 5);
+  assert.equal(list.tools.length, 8);
   const read = (await f.modern(token, 'tools/call', { name: 'read_points', arguments: { points: [{ instanceId: 'a', nodeId: 'pump-1', tagId: 'pressure' }] } })).json().result;
   assert.equal(read.resultType, 'complete');
   assert.equal(read.structuredContent.points[0].value, 1.7);
@@ -374,4 +374,159 @@ test('header values outside printable ASCII must use the base64 sentinel', () =>
   assert.equal(decodeHeaderValue('list_devices'), 'list_devices');
   assert.equal(decodeHeaderValue(`=?base64?${Buffer.from('温度').toString('base64')}?=`), '温度');
   assert.equal(decodeHeaderValue('bad\u0001value'), undefined);
+});
+
+// ── 扩展：总览、找点位、历史概况、告警规则、提示词模板、参数补全 ──────────
+
+const NOW = Date.parse('2026-12-08T12:00:00Z');
+
+async function alarmFixture() {
+  let alarms: PointAlarmService | undefined;
+  const f = await fixture((db) => {
+    alarms = new PointAlarmService({ db, key: Buffer.alloc(32, 1), policy: () => null });
+    return { pointAlarms: alarms, now: () => NOW, latestMetrics: () => ({ instances: { a: { verdict: 'degraded' } } }) as never };
+  });
+  const registry = new FieldRegistry(f.db, undefined, (id, values) => alarms!.observe(id, values));
+  for (const id of ['a', 'b']) {
+    alarms!.createRule({ name: `High ${id}`, enabled: true, instanceId: id, nodeId: 'pump-1', serviceCode: 'main', tagId: 'pressure', kind: 'threshold', operator: '>', threshold: 1.6, deadband: 0.1, severity: 'critical' }, 'admin');
+    registry.recordValues(id, [{ nodeId: 'pump-1', serviceCode: 'main', tagId: 'pressure', value: 1.9 }]);
+  }
+  registry.upsertTag('a', { nodeId: 'pump-1', serviceCode: 'main', tagId: 'temperature', name: '出水温度', unit: '°C' });
+  registry.recordValues('a', [{ nodeId: 'pump-1', serviceCode: 'main', tagId: 'temperature', value: 0, quality: 'bad' }]);
+  return { ...f, registry };
+}
+
+const call = async (f: { rpc: (token: string, method: string, params?: unknown) => Promise<{ json(): any }> }, token: string, name: string, args: Record<string, unknown> = {}) =>
+  (await f.rpc(token, 'tools/call', { name, arguments: args })).json().result;
+
+test('get_site_overview gives one-call counts and only the sections the token can read', async t => {
+  const f = await alarmFixture(); t.after(f.close);
+  const field = f.issue({ name: 'field-ab', scopes: ['field:read'], instanceIds: ['a', 'b'] });
+  const view = (await call(f, field.token, 'get_site_overview')).structuredContent;
+  assert.deepEqual(view.instances, { total: 2, running: 1, notRunning: 1, statusAvailable: true });
+  // a 在运行、设备在线；b 不在实例清单里，在线与否未确认（与仪表盘同一口径）
+  assert.deepEqual(view.field.devices, { total: 2, online: 1, offline: 0, unknown: 1 });
+  assert.deepEqual(view.field.points, { total: 3, good: 2, bad: 1, unknown: 0 });
+  assert.equal(view.alarms, undefined);
+  assert.equal(view.generatedAt, '2026-12-08T12:00:00.000Z');
+
+  const all = f.issue({ name: 'all-a', scopes: ['field:read', 'health:read', 'alerts:read'], instanceIds: ['a'] });
+  const full = (await call(f, all.token, 'get_site_overview')).structuredContent;
+  assert.deepEqual(full.instances.verdicts, { healthy: 0, degraded: 1, down: 0, unknown: 0 });
+  assert.deepEqual(full.field.points, { total: 2, good: 1, bad: 1, unknown: 0 });
+  assert.equal(full.alarms.point.active, 1, 'instance b alarms stay out of a token scoped to a');
+  assert.deepEqual(full.alarms.point.bySeverity, { critical: 1, warning: 0, info: 0 });
+  assert.equal(full.alarms.point.unacknowledged, 1);
+  assert.equal(full.alarms.operations, null, 'no operations alert service in this fixture');
+
+  const audit = f.agentAudit().filter(r => r.target === 'get_site_overview');
+  assert.deepEqual(JSON.parse(audit[1]!.detail!).output, { instances: 1, devices: 1, points: 2, pointActive: 1 });
+});
+
+test('find_points searches names, ids and units, filters by quality and stays in scope', async t => {
+  const f = await alarmFixture(); t.after(f.close);
+  const { token } = f.issue({ name: 'finder', scopes: ['field:read'], instanceIds: ['a'] });
+  const byName = (await call(f, token, 'find_points', { query: '温度' })).structuredContent;
+  assert.deepEqual(byName.points.map((p: { tagId: string; deviceName: string }) => [p.tagId, p.deviceName]), [['temperature', 'Pump 1']]);
+  assert.equal(byName.points[0].address, undefined);
+  assert.deepEqual((await call(f, token, 'find_points', { query: 'BAR' })).structuredContent.points.map((p: { tagId: string }) => p.tagId), ['pressure']);
+  const bad = (await call(f, token, 'find_points', { quality: 'bad' })).structuredContent;
+  assert.deepEqual([bad.matched, bad.points[0].tagId, bad.truncated], [1, 'temperature', false]);
+  const limited = (await call(f, token, 'find_points', { limit: 1 })).structuredContent;
+  assert.deepEqual([limited.matched, limited.points.length, limited.truncated], [2, 1, true]);
+  assert.equal((await call(f, token, 'find_points', { instanceId: 'b' })).isError, true);
+  assert.equal((await call(f, token, 'find_points', { quality: 'great' })).isError, true);
+});
+
+test('summarize_history reports time-weighted stats and defaults to the last 24 hours', async t => {
+  const f = await fixture({ now: () => NOW }); t.after(f.close);
+  const { token } = f.issue({ name: 'history', scopes: ['field:read'], instanceIds: ['a'] });
+  const s = (await call(f, token, 'summarize_history', { instanceId: 'a', nodeId: 'pump-1', tagId: 'pressure' })).structuredContent;
+  assert.deepEqual([s.since, s.until], ['2026-12-07T12:00:00.000Z', '2026-12-08T12:00:00.000Z']);
+  assert.equal(s.serviceCode, 'main');
+  assert.equal(s.samples, 2);
+  assert.deepEqual([s.min.value, s.max.value], [1.5, 1.7]);
+  // 1.5 持续 08:00–08:05；08:05 之后再没收到值，算空档
+  assert.equal(s.mean, 1.5);
+  assert.equal(s.goodSec, 300);
+
+  assert.equal((await call(f, token, 'summarize_history', { instanceId: 'a', nodeId: 'pump-1', tagId: 'pressure', since: '2026-12-09T00:00:00Z', until: '2026-12-08T00:00:00Z' })).isError, true);
+  assert.equal((await call(f, token, 'summarize_history', { instanceId: 'b', nodeId: 'pump-1', tagId: 'pressure' })).isError, true);
+  const off = await fixture({ now: () => NOW, history: undefined }); t.after(off.close);
+  const offToken = off.issue({ name: 'history-off', scopes: ['field:read'], instanceIds: ['a'] }).token;
+  assert.equal((await call(off, offToken, 'summarize_history', { instanceId: 'a', nodeId: 'pump-1', tagId: 'pressure' })).structuredContent.enabled, false);
+});
+
+test('list_alarm_rules shows rule conditions and current status only for the token instances', async t => {
+  const f = await alarmFixture(); t.after(f.close);
+  const { token } = f.issue({ name: 'rules-a', scopes: ['alerts:read'], instanceIds: ['a'] });
+  const rules = (await call(f, token, 'list_alarm_rules')).structuredContent.rules;
+  assert.equal(rules.length, 1);
+  assert.deepEqual([rules[0].name, rules[0].operator, rules[0].threshold, rules[0].deadband, rules[0].status, rules[0].severity],
+    ['High a', '>', 1.6, 0.1, 'active', 'critical']);
+  assert.equal((await call(f, token, 'list_alarm_rules', { instanceId: 'b' })).isError, true);
+  const field = f.issue({ name: 'no-alerts', scopes: ['field:read'], instanceIds: ['a'] });
+  assert.equal((await call(f, field.token, 'list_alarm_rules')).isError, true);
+});
+
+test('prompt templates follow token scope, validate arguments and are audited', async t => {
+  const f = await alarmFixture(); t.after(f.close);
+  const init = (await f.rpc(f.issue({ name: 'init', scopes: ['health:read'], instanceIds: ['a'] }).token, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'c', version: '1' } })).json().result;
+  assert.deepEqual(init.capabilities.prompts, { listChanged: false });
+  assert.deepEqual(init.capabilities.completions, {});
+
+  const field = f.issue({ name: 'field-a', scopes: ['field:read'], instanceIds: ['a'] });
+  const names = (token: string) => f.rpc(token, 'prompts/list').then(r => r.json().result.prompts.map((p: { name: string }) => p.name));
+  assert.deepEqual(await names(field.token), ['site_briefing', 'diagnose_device']);
+  assert.deepEqual(await names(f.issue({ name: 'alerts-a', scopes: ['alerts:read'], instanceIds: ['a'] }).token), ['site_briefing', 'review_alarms']);
+  assert.deepEqual(await names(f.issue({ name: 'health-a', scopes: ['health:read'], instanceIds: ['a'] }).token), ['site_briefing']);
+
+  const briefing = (await f.rpc(field.token, 'prompts/get', { name: 'site_briefing' })).json().result;
+  assert.equal(briefing.messages[0].role, 'user');
+  assert.equal(briefing.messages[0].content.type, 'text');
+  assert.match(briefing.messages[0].content.text, /get_site_overview/);
+  assert.doesNotMatch(briefing.messages[0].content.text, /list_alerts|get_instance_health/, 'only tools this token can call');
+
+  const diagnose = (await f.rpc(field.token, 'prompts/get', { name: 'diagnose_device', arguments: { instanceId: 'a', nodeId: 'pump-1', language: 'en-US' } })).json().result;
+  assert.match(diagnose.messages[0].content.text, /pump-1 \(Pump 1\)/);
+  assert.match(diagnose.messages[0].content.text, /summarize_history/);
+
+  const error = (params: unknown) => f.rpc(field.token, 'prompts/get', params).then(r => r.json().error?.code);
+  assert.equal(await error({ name: 'diagnose_device', arguments: { instanceId: 'a' } }), -32602);
+  assert.equal(await error({ name: 'diagnose_device', arguments: { instanceId: 'a', nodeId: 'ghost' } }), -32602);
+  assert.equal(await error({ name: 'diagnose_device', arguments: { instanceId: 'b', nodeId: 'pump-1' } }), -32602);
+  assert.equal(await error({ name: 'review_alarms' }), -32602, 'prompt outside the token scope');
+  assert.equal(await error({ name: 'nope' }), -32602);
+  assert.equal(await error({ name: 'site_briefing', arguments: { language: 'fr' } }), -32602);
+  // 没填的可选参数被客户端发成空串时按默认处理
+  assert.match((await f.rpc(field.token, 'prompts/get', { name: 'site_briefing', arguments: { language: '' } })).json().result.messages[0].content.text, /现场状态简报/);
+
+  const audit = f.agentAudit().filter(r => r.action === 'mcp.prompts/get');
+  assert.deepEqual(audit.map(r => [r.target, r.result]), [
+    ['site_briefing', 'ok'], ['diagnose_device', 'ok'], ['diagnose_device', 'fail'], ['diagnose_device', 'fail'],
+    ['diagnose_device', 'rejected'], ['review_alarms', 'rejected'], ['nope', 'fail'], ['site_briefing', 'fail'], ['site_briefing', 'ok'],
+  ]);
+  assert.equal(audit[4]!.instanceId, 'b');
+
+  // 2026-07-28：prompts/get 的 Mcp-Name 头必须是提示词名
+  const modern = await f.modern(field.token, 'prompts/get', { name: 'site_briefing' });
+  assert.equal(modern.json().result.resultType, 'complete');
+  assert.equal((await f.modern(field.token, 'prompts/get', { name: 'site_briefing' }, { 'mcp-name': 'other' })).json().error.code, -32020);
+  assert.ok((await f.modern(field.token, 'prompts/list')).json().result.ttlMs > 0);
+});
+
+test('completion suggests only in-scope instances and devices', async t => {
+  const f = await alarmFixture(); t.after(f.close);
+  const { token } = f.issue({ name: 'complete-a', scopes: ['field:read'], instanceIds: ['a'] });
+  const complete = (argument: { name: string; value: string }, context?: Record<string, string>, ref: Record<string, string> = { type: 'ref/prompt', name: 'diagnose_device' }) =>
+    f.rpc(token, 'completion/complete', { ref, argument, ...(context ? { context: { arguments: context } } : {}) }).then(r => r.json());
+  assert.deepEqual((await complete({ name: 'instanceId', value: '' })).result.completion, { values: ['a'], total: 1, hasMore: false });
+  assert.deepEqual((await complete({ name: 'nodeId', value: 'PU' }, { instanceId: 'a' })).result.completion.values, ['pump-1']);
+  assert.deepEqual((await complete({ name: 'nodeId', value: '' }, { instanceId: 'b' })).result.completion.values, []);
+  assert.deepEqual((await complete({ name: 'language', value: 'en' })).result.completion.values, ['en-US']);
+  assert.equal((await complete({ name: 'instanceId', value: '' }, undefined, { type: 'ref/prompt', name: 'review_alarms' })).error.code, -32602);
+  assert.deepEqual((await complete({ name: 'x', value: '' }, undefined, { type: 'ref/resource', uri: 'thinglinks://site/topology' })).result.completion.values, []);
+  const audit = f.agentAudit().filter(r => r.action === 'mcp.completion/complete');
+  assert.equal(audit.length, 6);
+  assert.deepEqual(JSON.parse(audit[1]!.detail!).output, { values: 1 });
 });

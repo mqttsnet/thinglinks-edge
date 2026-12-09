@@ -9,7 +9,8 @@
  */
 import type { Db } from '../db.ts';
 import { FieldRegistry, type FieldTagRecord } from '../edge/registry.ts';
-import type { ValueHistory } from '../edge/history.ts';
+import { HistoryRangeError, type ValueHistory } from '../edge/history.ts';
+import { fieldRuntime, readFieldSummary } from '../dashboard/field-summary.ts';
 import type { PresenceObservers } from '../edge/presence-observers/store.ts';
 import type { MetricSample } from '../health/metrics-history.ts';
 import type { InstanceHealth } from '../health/probes.ts';
@@ -27,6 +28,8 @@ export interface McpToolDeps {
   latestMetrics?: (() => MetricSample | undefined) | undefined;
   alerts?: AlertsService | undefined;
   pointAlarms?: PointAlarmService | undefined;
+  /** 测试注入；缺省为 Date.now */
+  now?: (() => number) | undefined;
 }
 
 /** 参数不对：告诉调用方怎么改，不算越权 */
@@ -62,6 +65,10 @@ const ID = { type: 'string', minLength: 1, maxLength: 128 };
 const LIMIT_MAX = 1000;
 const READ_POINTS_MAX = 100;
 const TOPOLOGY_POINTS_MAX = 5000;
+const FIND_POINTS_MAX = 500;
+const OPERATIONS_WINDOW = 200;
+const DAY_MS = 86_400_000;
+const QUALITIES = ['good', 'bad', 'unknown'] as const;
 
 function str(args: Record<string, unknown>, key: string, required: true): string;
 function str(args: Record<string, unknown>, key: string, required?: false): string | undefined;
@@ -120,6 +127,31 @@ function point(t: FieldTagRecord) {
   };
 }
 
+/** 与仪表盘同一口径：没收到过值或质量码为空 / unknown 算未知，good 以外的都算异常 */
+function qualityClass(t: FieldTagRecord): typeof QUALITIES[number] {
+  if (t.lastAt === null || t.quality === '' || t.quality === 'unknown') return 'unknown';
+  return t.quality === 'good' ? 'good' : 'bad';
+}
+
+function intArg(args: Record<string, unknown>, key: string, fallback: number, max: number): number {
+  const value = args[key] === undefined ? fallback : args[key];
+  if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > max) throw new ToolInputError(`${key} 须为 1–${max} 的整数`);
+  return value as number;
+}
+
+/**
+ * 运维告警：最近若干条事件，以及其中仍未恢复的告警（同一告警按时间倒序第一次出现的就是它的最新状态）。
+ * 实例反复重启这一类只给令牌可访问的实例。
+ */
+function operationsAlerts(access: AgentAccess, alerts: AlertsService, limit: number) {
+  const events = alerts.events(limit).items
+    .filter((e) => e.kind !== 'instance-restarts' || access.instances.has(e.source))
+    .map((e) => ({ id: e.id, incidentId: e.incidentId, kind: e.kind, source: e.source, phase: e.phase, message: e.message, occurredAt: e.occurredAt }));
+  const latest = new Map<string, typeof events[number]>();
+  for (const e of events) if (!latest.has(e.incidentId)) latest.set(e.incidentId, e);
+  return { events, active: [...latest.values()].filter((e) => e.phase === 'triggered') };
+}
+
 /** 没给 serviceCode 时：唯一匹配就用它，多个服务都有同名点位就要求调用方说清楚 */
 function resolveService(deps: McpToolDeps, instanceId: string, nodeId: string, tagId: string, serviceCode: string | undefined): string {
   if (serviceCode !== undefined) return serviceCode;
@@ -128,7 +160,168 @@ function resolveService(deps: McpToolDeps, instanceId: string, nodeId: string, t
   return services[0] ?? '';
 }
 
+const SITE_OVERVIEW: ToolDefinition = {
+  name: 'get_site_overview',
+  title: '现场总览',
+  description: '一次调用看全局，建议最先调用：可访问实例数与运行数；有 health:read 时附各健康结论的实例数；'
+    + '有 field:read 时附设备在线 / 离线 / 未确认数与点位质量（good / bad / unknown）计数；'
+    + `有 alerts:read 时附活动点位告警（按严重程度、未确认数）与最近 ${OPERATIONS_WINDOW} 条运维事件中仍未恢复的数量。只有计数，不含点位值。`,
+  scope: 'any',
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  async run(args, access, deps) {
+    onlyKeys(args, []);
+    const names = instanceNames(deps.db);
+    const ids = [...access.instances].filter((id) => names.has(id));
+    let views: InstanceView[] | undefined;
+    try { views = await deps.listInstances(); } catch { views = undefined; }
+    const running = ids.filter((id) => views?.find((v) => v.id === id)?.running === true).length;
+    const instances: Record<string, unknown> = { total: ids.length, running, notRunning: views ? ids.length - running : null, statusAvailable: views !== undefined };
+    if (access.scopes.has('health:read')) {
+      const latest = deps.latestMetrics?.();
+      const verdicts = { healthy: 0, degraded: 0, down: 0, unknown: 0 };
+      for (const id of ids) {
+        const verdict = latest?.instances[id]?.verdict;
+        verdicts[verdict && verdict in verdicts ? verdict as keyof typeof verdicts : 'unknown']++;
+      }
+      instances['verdicts'] = verdicts;
+    }
+    const data: Record<string, unknown> = { generatedAt: new Date(deps.now?.() ?? Date.now()).toISOString(), instances };
+    const summary: Record<string, unknown> = { instances: ids.length };
+    if (access.scopes.has('field:read')) {
+      const field = readFieldSummary(deps.db, new Set(ids), fieldRuntime(views));
+      data['field'] = { devices: field.devices, points: field.tags, lastReportedAt: field.lastReportedAt };
+      summary['devices'] = field.devices.total; summary['points'] = field.tags.total;
+    }
+    if (access.scopes.has('alerts:read')) {
+      const visible = (instanceId: string) => access.instances.has(instanceId);
+      const active = deps.pointAlarms?.alarms(visible).filter((a) => a.status === 'active');
+      let point: Record<string, unknown> | null = null;
+      if (active) {
+        const bySeverity = { critical: 0, warning: 0, info: 0 };
+        for (const alarm of active) bySeverity[alarm.severity]++;
+        point = { active: active.length, unacknowledged: active.filter((a) => !a.acknowledgedAt).length, bySeverity };
+      }
+      const operations = deps.alerts ? { active: operationsAlerts(access, deps.alerts, OPERATIONS_WINDOW).active.length } : null;
+      data['alarms'] = { point, operations };
+      summary['pointActive'] = active?.length ?? 0;
+    }
+    return { data, summary };
+  },
+};
+
+const FIND_POINTS: ToolDefinition = {
+  name: 'find_points',
+  title: '查找点位',
+  description: '跨设备查找点位并带出当前值：query 按点位编码、名称、单位、设备编码、设备名称和服务编码做不区分大小写的包含匹配；'
+    + `quality 只看 good / bad / unknown（bad 为质量不好，unknown 为从未收到或质量未知）；可按实例筛选。最多返回 limit 条（默认 100，最多 ${FIND_POINTS_MAX}），matched 为全部匹配数。`,
+  scope: 'field:read',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', maxLength: 128 }, instanceId: ID,
+      quality: { type: 'string', enum: [...QUALITIES] },
+      limit: { type: 'integer', minimum: 1, maximum: FIND_POINTS_MAX },
+    },
+    additionalProperties: false,
+  },
+  async run(args, access, deps) {
+    onlyKeys(args, ['query', 'instanceId', 'quality', 'limit']);
+    const query = str(args, 'query')?.trim().toLowerCase() ?? '';
+    const instanceId = str(args, 'instanceId');
+    const quality = str(args, 'quality');
+    if (quality !== undefined && !(QUALITIES as readonly string[]).includes(quality)) throw new ToolInputError(`quality 须为 ${QUALITIES.join(' / ')}`);
+    const limit = intArg(args, 'limit', 100, FIND_POINTS_MAX);
+    if (instanceId !== undefined) inScope(access, instanceId);
+    const registry = new FieldRegistry(deps.db);
+    const matches: Array<ReturnType<typeof point> & { deviceName: string }> = [];
+    for (const id of instanceId !== undefined ? [instanceId] : [...access.instances].sort()) {
+      const deviceNames = new Map(registry.devices(id).map((d) => [d.nodeId, d.name]));
+      for (const t of registry.tags(id)) {
+        const deviceName = deviceNames.get(t.nodeId) ?? '';
+        if (quality !== undefined && qualityClass(t) !== quality) continue;
+        if (query && ![t.tagId, t.name, t.unit, t.nodeId, deviceName, t.serviceCode].some((field) => field.toLowerCase().includes(query))) continue;
+        matches.push({ ...point(t), deviceName });
+      }
+    }
+    const points = matches.slice(0, limit);
+    return {
+      data: { points, matched: matches.length, truncated: matches.length > limit },
+      summary: { matched: matches.length, returned: points.length },
+      ...(instanceId ? { instanceId } : {}),
+    };
+  },
+};
+
+const SUMMARIZE_HISTORY: ToolDefinition = {
+  name: 'summarize_history',
+  title: '点位历史概况',
+  description: '一个点位在时间范围内的概况（默认最近 24 小时），在边缘现算、不返回逐条样本：样本数、首末值、最小 / 最大值及出现时刻、'
+    + '时间加权平均（只算质量 good 的数值时段），开关量和状态字给各状态累计秒数；goodSec / badSec / gapSec 是有好数据、质量不好、没有数据的秒数。'
+    + '历史只在值变化或隔一段时间才存，一条样本最多被信 holdSec 秒，超出部分算空档而不是沿用旧值。需要逐条样本时用 query_history。',
+  scope: 'field:read',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      instanceId: ID, nodeId: ID, tagId: ID,
+      serviceCode: { type: 'string', maxLength: 128 },
+      since: { type: 'string', description: 'ISO 8601 开始时间，缺省为 until 前 24 小时' },
+      until: { type: 'string', description: 'ISO 8601 结束时间，缺省为现在' },
+    },
+    required: ['instanceId', 'nodeId', 'tagId'], additionalProperties: false,
+  },
+  async run(args, access, deps) {
+    onlyKeys(args, ['instanceId', 'nodeId', 'tagId', 'serviceCode', 'since', 'until']);
+    const instanceId = str(args, 'instanceId', true);
+    const nodeId = str(args, 'nodeId', true);
+    const tagId = str(args, 'tagId', true);
+    inScope(access, instanceId);
+    const until = isoOrUndefined(args, 'until') ?? new Date(deps.now?.() ?? Date.now()).toISOString();
+    const since = isoOrUndefined(args, 'since') ?? new Date(Date.parse(until) - DAY_MS).toISOString();
+    if (since >= until) throw new ToolInputError('since 须早于 until');
+    if (!deps.history || !deps.history.enabled) {
+      return { data: { enabled: false, reason: '这台网关没有开启点位历史' }, summary: { enabled: false }, instanceId };
+    }
+    const serviceCode = resolveService(deps, instanceId, nodeId, tagId, str(args, 'serviceCode'));
+    try {
+      const result = deps.history.summary({ instanceId, nodeId, tagId, serviceCode, since, until });
+      return { data: { enabled: true, serviceCode, ...result }, summary: { samples: result.samples, valueType: result.valueType }, instanceId };
+    } catch (error) {
+      if (error instanceof HistoryRangeError) throw new ToolInputError(error.message);
+      throw error;
+    }
+  },
+};
+
+const LIST_ALARM_RULES: ToolDefinition = {
+  name: 'list_alarm_rules',
+  title: '点位告警规则',
+  description: '列出此令牌可访问实例上的点位告警规则及当前状态：作用点位、类型（threshold 阈值 / rate 变化率 / stale 失联）、比较符与阈值、回差、'
+    + '每分钟变化上限、失联秒数、触发与恢复延时、严重程度、是否启用，以及 normal / pending / active 状态、是否已确认、抑制到何时。可按实例筛选。',
+  scope: 'alerts:read',
+  inputSchema: { type: 'object', properties: { instanceId: ID }, additionalProperties: false },
+  async run(args, access, deps) {
+    onlyKeys(args, ['instanceId']);
+    const instanceId = str(args, 'instanceId');
+    if (instanceId !== undefined) inScope(access, instanceId);
+    if (!deps.pointAlarms) return { data: { enabled: false, rules: [] }, summary: { enabled: false } };
+    const visible = (id: string) => access.instances.has(id) && (instanceId === undefined || id === instanceId);
+    const states = new Map(deps.pointAlarms.alarms(visible).map((a) => [a.ruleId, a]));
+    const rules = deps.pointAlarms.rules().filter((r) => visible(r.instanceId)).map((r) => {
+      const state = states.get(r.id);
+      return {
+        id: r.id, name: r.name, enabled: r.enabled, instanceId: r.instanceId, nodeId: r.nodeId, serviceCode: r.serviceCode, tagId: r.tagId,
+        kind: r.kind, operator: r.operator, threshold: r.threshold, deadband: r.deadband, ratePerMinute: r.ratePerMinute, staleSec: r.staleSec,
+        delaySec: r.delaySec, recoverySec: r.recoverySec, severity: r.severity, updatedAt: r.updatedAt,
+        status: state?.status ?? 'normal', triggeredAt: state?.triggeredAt ?? null,
+        acknowledged: Boolean(state?.acknowledgedAt), suppressedUntil: state?.suppressedUntil ?? null,
+      };
+    });
+    return { data: { enabled: true, rules }, summary: { rules: rules.length }, ...(instanceId ? { instanceId } : {}) };
+  },
+};
+
 export const TOOLS: ToolDefinition[] = [
+  SITE_OVERVIEW,
   {
     name: 'list_instances',
     title: '列出实例',
@@ -209,6 +402,7 @@ export const TOOLS: ToolDefinition[] = [
       return { data: { points }, summary: { points: points.length }, instanceId };
     },
   },
+  FIND_POINTS,
   {
     name: 'read_points',
     title: '读取点位当前值',
@@ -293,6 +487,7 @@ export const TOOLS: ToolDefinition[] = [
       return { data, summary: { points: result.points.length, truncated: data.truncated }, instanceId };
     },
   },
+  SUMMARIZE_HISTORY,
   {
     name: 'list_alerts',
     title: '告警',
@@ -318,20 +513,14 @@ export const TOOLS: ToolDefinition[] = [
       if (!deps.alerts) {
         return { data: { enabled: false, events: [], active: [], ...(point ? { pointAlarms: point } : {}) }, summary: { enabled: false, pointActive: point?.active.length ?? 0 } };
       }
-      const page = deps.alerts.events(limit as number);
-      const events = page.items
-        .filter((e) => e.kind !== 'instance-restarts' || access.instances.has(e.source))
-        .map((e) => ({ id: e.id, incidentId: e.incidentId, kind: e.kind, source: e.source, phase: e.phase, message: e.message, occurredAt: e.occurredAt }));
-      // 事件按时间倒序：同一告警第一次出现的那条就是它的最新状态
-      const latest = new Map<string, typeof events[number]>();
-      for (const e of events) if (!latest.has(e.incidentId)) latest.set(e.incidentId, e);
-      const active = [...latest.values()].filter((e) => e.phase === 'triggered');
+      const { events, active } = operationsAlerts(access, deps.alerts, limit as number);
       return {
         data: { events, active, window: events.length, ...(point ? { pointAlarms: point } : {}) },
         summary: { events: events.length, active: active.length, pointActive: point?.active.length ?? 0 },
       };
     },
   },
+  LIST_ALARM_RULES,
 ];
 
 export const TOPOLOGY_URI = 'thinglinks://site/topology';

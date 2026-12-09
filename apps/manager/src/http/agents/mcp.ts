@@ -26,6 +26,7 @@ import { AgentRateLimiter, resolveAccess, type AgentAccess, type AgentTokenRecor
 import {
   RESOURCES, TOOLS, TOPOLOGY_URI, ToolAccessError, ToolInputError, readTopology, type McpToolDeps,
 } from '../../core/agent/mcp-tools.ts';
+import { PROMPTS, completePromptArgument, promptAllowed } from '../../core/agent/mcp-prompts.ts';
 import { existingInstances } from './tokens.ts';
 
 /** 新一代：每个请求自带版本，无握手 */
@@ -49,12 +50,16 @@ const CACHE_LIST_MS = 300_000;
 const CACHE_READ_MS = 30_000;
 
 const SERVER_INFO = { name: 'thinglinks-edge', title: 'ThingLinks Edge', version: VERSION };
-const CAPABILITIES = { tools: { listChanged: false }, resources: { listChanged: false, subscribe: false } };
+const CAPABILITIES = {
+  tools: { listChanged: false }, resources: { listChanged: false, subscribe: false }, prompts: { listChanged: false }, completions: {},
+};
 
 const INSTRUCTIONS = [
   'ThingLinks Edge 现场网关的只读接口。',
-  '先用 list_instances、list_devices 或读取 thinglinks://site/topology 资源了解现场有哪些实例、设备和点位，',
-  '再用 list_points / read_points 读当前值，用 query_history 查历史。所有工具都不会向设备发送写操作。',
+  '先调用 get_site_overview 看全局计数，再用 list_instances、list_devices、find_points 或读取 thinglinks://site/topology 资源定位实例、设备和点位；',
+  '用 list_points / read_points 读当前值，用 summarize_history 看一段时间的最小、最大、平均和空档，需要逐条样本时用 query_history；',
+  '有告警范围时用 list_alerts 和 list_alarm_rules。提示词模板 site_briefing、diagnose_device、review_alarms 给出了常用的排查步骤。',
+  '所有工具都不会向设备发送写操作，数据来自边缘缓存。',
 ].join('');
 
 interface JsonRpcMessage { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown; result?: unknown; error?: unknown }
@@ -196,7 +201,7 @@ export function registerMcp(api: FastifyInstance, ctx: HttpContext, deps: McpRou
     if (typeof metaVersion === 'string' && (MCP_MODERN_VERSIONS as readonly string[]).includes(metaVersion)) {
       if (headerVersion !== metaVersion) return mismatch(`MCP-Protocol-Version 头${headerVersion ? `（${headerVersion}）` : '缺失'}，请求体为 ${metaVersion}`);
       if (headerOf(req, 'mcp-method') !== method) return mismatch('Mcp-Method 头缺失或与 method 不一致');
-      const nameSource = method === 'tools/call' ? params['name'] : method === 'resources/read' ? params['uri'] : undefined;
+      const nameSource = method === 'tools/call' || method === 'prompts/get' ? params['name'] : method === 'resources/read' ? params['uri'] : undefined;
       if (nameSource !== undefined) {
         const raw = headerOf(req, 'mcp-name');
         const decoded = raw === undefined ? undefined : decodeHeaderValue(raw);
@@ -279,6 +284,20 @@ export function registerMcp(api: FastifyInstance, ctx: HttpContext, deps: McpRou
         };
       case 'resources/templates/list':
         return { result: { resourceTemplates: [], ...cacheable(CACHE_LIST_MS) } };
+      case 'prompts/list':
+        return {
+          result: {
+            prompts: PROMPTS.filter((prompt) => promptAllowed(prompt, access)).map((prompt) => ({
+              name: prompt.name, title: prompt.title, description: prompt.description,
+              arguments: prompt.arguments.map(({ name, description, required }) => ({ name, description, required: required === true })),
+            })),
+            ...cacheable(CACHE_LIST_MS),
+          },
+        };
+      case 'prompts/get':
+        return getPrompt(params, call);
+      case 'completion/complete':
+        return complete(params, call);
       case 'resources/read': {
         const uri = clip(params['uri'], 256);
         const resource = RESOURCES.find((r) => r.uri === uri);
@@ -294,6 +313,63 @@ export function registerMcp(api: FastifyInstance, ctx: HttpContext, deps: McpRou
       default:
         return notFound();
     }
+  }
+
+  /** 提示词参数按规范是字符串到字符串的表；别的类型一律当参数错误 */
+  function stringArgs(raw: unknown): Record<string, string> | undefined {
+    if (raw === undefined) return {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const entries = Object.entries(raw as Record<string, unknown>);
+    if (entries.length > 16 || entries.some(([key, value]) => typeof value !== 'string' || key.length > 64 || value.length > 256)) return undefined;
+    return Object.fromEntries(entries) as Record<string, string>;
+  }
+
+  async function getPrompt(params: Record<string, unknown>, call: CallContext): Promise<Outcome> {
+    const name = clip(params['name'], 64);
+    const invalid = (text: string, result: 'fail' | 'rejected', detail: Record<string, unknown> = {}, instanceId?: string): Outcome => {
+      callAudit(call, 'mcp.prompts/get', name || 'unknown-prompt', result, { prompt: name, ...detail }, instanceId);
+      return { error: rpcError(-32602, text) };
+    };
+    const prompt = PROMPTS.find((p) => p.name === name);
+    if (!prompt) return invalid(`未知提示词：${name}`, 'fail', { reason: 'unknown' });
+    if (!promptAllowed(prompt, call.access)) return invalid(`此令牌没有 ${prompt.scope} 范围，不能使用提示词 ${name}`, 'rejected', { reason: 'scope', scope: prompt.scope });
+    const args = stringArgs(params['arguments']);
+    if (!args) return invalid('arguments 须为字符串到字符串的对象', 'fail', { reason: 'input' });
+    const unknown = Object.keys(args).filter((key) => !prompt.arguments.some((a) => a.name === key));
+    if (unknown.length) return invalid(`不支持的参数：${unknown.join(', ')}`, 'fail', { reason: 'input', input: args });
+    try {
+      const { text, instanceId } = prompt.render(args, call.access, deps.tools);
+      callAudit(call, 'mcp.prompts/get', name, 'ok', { prompt: name, input: args }, instanceId);
+      return { result: { description: prompt.description, messages: [{ role: 'user', content: { type: 'text', text } }] } };
+    } catch (error) {
+      if (error instanceof ToolAccessError) return invalid(error.message, 'rejected', { reason: 'instance', input: args, instanceId: error.instanceId }, error.instanceId);
+      if (error instanceof ToolInputError) return invalid(error.message, 'fail', { reason: 'input', input: args, message: error.message });
+      throw error;
+    }
+  }
+
+  /** 只补全提示词参数；本端没有资源模板，资源引用一律回空列表 */
+  async function complete(params: Record<string, unknown>, call: CallContext): Promise<Outcome> {
+    const ref = (params['ref'] && typeof params['ref'] === 'object' && !Array.isArray(params['ref']) ? params['ref'] : {}) as Record<string, unknown>;
+    const argument = (params['argument'] && typeof params['argument'] === 'object' && !Array.isArray(params['argument']) ? params['argument'] : {}) as Record<string, unknown>;
+    const contextRaw = params['context'] && typeof params['context'] === 'object' && !Array.isArray(params['context'])
+      ? (params['context'] as Record<string, unknown>)['arguments'] : undefined;
+    const context = stringArgs(contextRaw) ?? {};
+    const argName = clip(argument['name'], 64);
+    const value = clip(argument['value'], 128);
+    const target = ref['type'] === 'ref/prompt' ? clip(ref['name'], 64) : clip(ref['uri'], 256);
+    const detail = { ref: { type: clip(ref['type'], 16), target }, argument: argName };
+    const done = (values: { values: string[]; total: number; hasMore: boolean }): Outcome => {
+      callAudit(call, 'mcp.completion/complete', target || 'unknown-ref', 'ok', { ...detail, output: { values: values.values.length } });
+      return { result: { completion: values } };
+    };
+    if (ref['type'] === 'ref/resource') return done({ values: [], total: 0, hasMore: false });
+    const prompt = ref['type'] === 'ref/prompt' ? PROMPTS.find((p) => p.name === target) : undefined;
+    if (!prompt || !promptAllowed(prompt, call.access) || typeof argument['name'] !== 'string' || typeof argument['value'] !== 'string') {
+      callAudit(call, 'mcp.completion/complete', target || 'unknown-ref', prompt ? 'rejected' : 'fail', { ...detail, reason: prompt ? 'scope' : 'input' });
+      return { error: rpcError(-32602, prompt ? `此令牌不能使用提示词 ${target}` : '补全引用无效：只支持本端提示词的参数') };
+    }
+    return done(completePromptArgument(prompt, argName, value, context, call.access, deps.tools));
   }
 
   async function callTool(params: Record<string, unknown>, call: CallContext): Promise<Outcome> {

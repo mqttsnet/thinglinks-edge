@@ -6,7 +6,7 @@ import type { CloudRuntime } from '../cloud/runtime.ts';
 import type { Spool } from '../spool/spool.ts';
 import type { SpoolDrainer } from '../spool/drainer.ts';
 import type { AlertsService } from '../system/alerts/service.ts';
-import { readFieldSummary, type VisibleInstances, type InstanceRuntimeEvidence } from './field-summary.ts';
+import { fieldRuntime, readFieldSummary, type VisibleInstances } from './field-summary.ts';
 import { available, unavailable, forbidden, CachedRead } from './cached-read.ts';
 import type { DashboardSnapshot, DashboardSection, DashboardInstances, DashboardSpool, DashboardCloud, DashboardTrend, DashboardAlerts } from './types.ts';
 
@@ -37,13 +37,6 @@ const stoppedStates = new Set(['exited', 'created', 'stopped']);
 const downStates = new Set(['dead', 'missing', 'restarting', 'removing']);
 // Keep the same explicit unavailable states as the field page. An unfamiliar
 // status must not invent an offline transition; an unconfirmed online is unknown.
-const unavailableFieldStates = new Set(['exited', 'created', 'paused', 'restarting', 'missing', 'dead', 'removing']);
-
-function fieldRuntime(inventory: InstanceView[] | null): InstanceRuntimeEvidence | undefined {
-  if (inventory === null) return undefined;
-  return new Map(inventory.map(instance => [instance.id, instance.running ? 'running'
-    : unavailableFieldStates.has(instance.state) ? 'unavailable' : 'unknown']));
-}
 
 export class DashboardService {
   #deps: DashboardDependencies;

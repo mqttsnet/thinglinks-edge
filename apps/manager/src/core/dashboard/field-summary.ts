@@ -1,8 +1,18 @@
 import type { Db } from '../db.ts';
+import type { InstanceView } from '../instance/service.ts';
 import type { DashboardField } from './types.ts';
 
 export type VisibleInstances = 'all' | ReadonlySet<string>;
 export type InstanceRuntimeEvidence = ReadonlyMap<string, 'running' | 'unavailable' | 'unknown'>;
+
+const unavailableFieldStates = new Set(['exited', 'created', 'paused', 'restarting', 'missing', 'dead', 'removing']);
+
+/** 实例清单 → 采集能力证据。读不到清单时返回 undefined，在线数一律算「未确认」 */
+export function fieldRuntime(inventory: readonly InstanceView[] | null | undefined): InstanceRuntimeEvidence | undefined {
+  if (!inventory) return undefined;
+  return new Map(inventory.map(instance => [instance.id, instance.running ? 'running'
+    : unavailableFieldStates.has(instance.state) ? 'unavailable' : 'unknown']));
+}
 
 /** Count in SQLite: dashboard reads neither point JSON nor device addresses. */
 export function readFieldSummary(db: Db, visible: VisibleInstances, runtime?: InstanceRuntimeEvidence): DashboardField {
