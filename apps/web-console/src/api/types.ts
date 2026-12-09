@@ -726,7 +726,8 @@ export interface ProtocolDiagnosticTask {
   error?: { code: string; message: string };
 }
 /** One-shot protocol diagnostics; raw samples are not Cloud reception evidence. */
-export type SampleProtocol = 's7' | 'opcua' | 'modbus-points';
+/** template: a native template's own read state machine, run once with its deployment parameters. */
+export type SampleProtocol = 's7' | 'opcua' | 'modbus-points' | 'template';
 export interface ProtocolReadTask {
   id: string; instanceId: string; protocol: SampleProtocol | 'modbus-tcp';
   state: ProtocolDiagnosticTask['state']; cleanup: ProtocolDiagnosticTask['cleanup']; deadline: number;

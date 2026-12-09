@@ -45,3 +45,14 @@ test('closing an active view attempts cancellation without replaying a read', as
   await session.select('a'); await session.start(connection); session.dispose();
   await Promise.resolve(); assert.equal(starts, 1); assert.equal(cancels, 1);
 });
+
+test('native template trial tasks belong to the protocol read session', async () => {
+  const states: string[] = [];
+  const template = { ...task('a', 'succeeded'), protocol: 'template' as const };
+  const session = createProtocolReadSession({ start: async () => template, get: async () => template, list: async () => [template], cancel: async () => template }, state => states.push(state.task?.protocol ?? ''));
+  await session.select('a');
+  await session.start({ templateId: 'builtin:coap', parameters: {} });
+  assert.equal(session.state.task?.protocol, 'template');
+  assert.equal(session.state.error, '');
+  session.dispose();
+});

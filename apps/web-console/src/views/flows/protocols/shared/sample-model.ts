@@ -23,6 +23,13 @@ export function sampleBatches(protocol: 's7' | 'opcua', values: Record<string, u
   for (let index = 0; index < points.length; index += size) batches.push(points.slice(index, index + size));
   return batches;
 }
+/** 自带读取状态机的原生模板：Manager 用模板本身读一次，不单独拼连接参数 */
+const NATIVE_TRIAL_TEMPLATES = ['builtin:mc', 'builtin:fins', 'builtin:bacnet', 'builtin:dlt645', 'builtin:iec104', 'builtin:coap'];
+export function templateTrialSupported(templateId: string): boolean { return NATIVE_TRIAL_TEMPLATES.includes(templateId); }
+/** 原生模板试读发送部署时的全部模板参数；整张点表一次读完，结果按点位序号对回各行 */
+export function templateSampleRequest(templateId: string, values: Record<string, unknown>): Record<string, unknown> {
+  return { templateId, parameters: values };
+}
 /** batch 省略时包含全部点位：用于判断结果是否过期，不直接发给 Manager（S7/OPC UA 单次最多 50 点） */
 export function protocolSampleRequest(protocol: SampleProtocol, values: Record<string, unknown>, groupKey?: string, batch?: { source: unknown; dataType: unknown }[]): Record<string, unknown> {
   const points = rows(values);

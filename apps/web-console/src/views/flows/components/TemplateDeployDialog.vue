@@ -20,6 +20,7 @@ import ProtocolPointImport from '../protocols/shared/ProtocolPointImport.vue';
 import ModbusPointEditor from '../protocols/modbus/ModbusPointEditor.vue';
 import SparsePointImport from '../protocols/modbus/SparsePointImport.vue';
 import ProtocolReadPanel from '../protocols/shared/ProtocolReadPanel.vue';
+import { templateTrialSupported } from '../protocols/shared/sample-model';
 import type { SampleProtocol } from '../../../api/types';
 import ParameterFields from './ParameterFields.vue';
 import { ONBOARDING_STEPS, onboardingEnabled, onboardingFields, onboardingGroups, protocolReaderReady, trialPanelVisible, type OnboardingStep } from '../onboarding-model';
@@ -59,9 +60,12 @@ const pointSchema = computed(() => formFields.value.find(field => field.key === 
 const selectedInstance = computed(() => props.instances.find(item => item.id === instanceId.value));
 const diagnosticActive = ref(false), trialVerified = ref(false);
 const formBusy = computed(() => busy.value || diagnosticActive.value);
-const sampleProtocol = computed<SampleProtocol | null>(() => sparseModbus.value ? 'modbus-points' : otherProtocol.value === 'builtin:s7' ? 's7' : otherProtocol.value.startsWith('builtin:opcua') ? 'opcua' : null);
+const sampleProtocol = computed<SampleProtocol | null>(() => sparseModbus.value ? 'modbus-points' : otherProtocol.value === 'builtin:s7' ? 's7' : otherProtocol.value.startsWith('builtin:opcua') ? 'opcua'
+  : templateTrialSupported(otherProtocol.value) ? 'template' : null);
 const sampleParameters = computed(() => sampleProtocol.value === 'opcua' ? { ...parameters.value, driver: otherProtocol.value === 'builtin:opcua-controlled' ? 'tier0' : 'compat' } : parameters.value);
-const sampleReady = computed(() => readerReady.value && (sampleProtocol.value !== 's7' || Boolean(inventory.value?.ok && inventory.value.modules.some(module => module.types.includes('s7 control')))));
+// 原生模板试读只用 Node-RED 内置节点，实例状态可读即可
+const sampleReady = computed(() => sampleProtocol.value === 'template' ? Boolean(inventory.value?.ok)
+  : readerReady.value && (sampleProtocol.value !== 's7' || Boolean(inventory.value?.ok && inventory.value.modules.some(module => module.types.includes('s7 control')))));
 const readerReady = computed(() => protocolReaderReady(target.value, inventory.value));
 function onShow(show: boolean) { if (!diagnosticActive.value) modalSession.value.onUpdateShow(show); }
 const feedback = computed(() => preview.value ? deploymentFeedback(preview.value, deploymentEligible.value, applying.value) : null);
@@ -157,7 +161,7 @@ defineExpose({ open: (template: FlowTemplate) => open(template) });
       </TemplateParameters>
       <ModbusReadPanel v-if="modbus && parametersEditable" v-show="trialPanelVisible(wizard, step, diagnosticActive)" :instance-id="instanceId" v-model:values="parameters"
         :can-read="Boolean(instanceId && canOperate(instanceId))" :ready="readerReady" :disabled="busy || previewing" @active-change="diagnosticActive = $event" @verified-change="trialVerified = $event" />
-      <ProtocolReadPanel v-if="sampleProtocol && parametersEditable" v-show="trialPanelVisible(wizard, step, diagnosticActive)" :protocol="sampleProtocol" :values="sampleParameters" :instance-id="instanceId"
+      <ProtocolReadPanel v-if="sampleProtocol && parametersEditable" v-show="trialPanelVisible(wizard, step, diagnosticActive)" :protocol="sampleProtocol" :template-id="otherProtocol" :values="sampleParameters" :instance-id="instanceId"
         :can-read="Boolean(instanceId && canOperate(instanceId))" :ready="sampleReady" :disabled="busy || previewing" @active-change="diagnosticActive = $event" @verified-change="trialVerified = $event" />
       <NAlert v-if="!configurable" type="info" :bordered="false" class="notice">
         {{ t(target.derivedFrom ? 'templates.deploy.legacyCopy' : 'templates.deploy.snapshotOnly') }}

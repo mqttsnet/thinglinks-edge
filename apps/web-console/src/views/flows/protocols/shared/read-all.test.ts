@@ -12,7 +12,7 @@ const task = (id: string, points: ProtocolReadPoint[] | null, patch: Partial<Pro
 });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function harness(protocol: 's7' | 'opcua' | 'modbus-points', replies: ((request: Record<string, unknown>) => ProtocolReadTask | null)[]) {
+function harness(protocol: 's7' | 'opcua' | 'modbus-points' | 'template', replies: ((request: Record<string, unknown>) => ProtocolReadTask | null)[]) {
   const requests: Record<string, unknown>[] = [];
   const seen: ReadAllProgress[] = [];
   let index = 0;
@@ -133,4 +133,13 @@ test('Modbus results merge by point index so duplicate addresses keep their own 
   await h.finish(task('t2', [{ ...good('5'), pointIndex: 1 }]));
   await run;
   assert.deepEqual(h.runner.progress.points.map(point => point.pointIndex), [0, 2, 1]);
+});
+
+test('native template results also merge by point index', async () => {
+  const h = harness('template', [() => task('t1', null)]);
+  const run = h.runner.run([{ templateId: 'builtin:iec104', parameters: {} }]);
+  await h.finish(task('t1', [{ ...good('1001'), pointIndex: 0 }, { ...good('1001', 2), pointIndex: 1 }, { ...unread('9999'), pointIndex: 2 }]));
+  await run;
+  assert.deepEqual(h.runner.progress.points.map(point => [point.pointIndex, point.raw]), [[0, 1], [1, 2], [2, undefined]]);
+  assert.equal(h.runner.progress.complete, true, 'unread template points are not re-read');
 });

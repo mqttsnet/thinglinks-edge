@@ -108,5 +108,5 @@ export function createReadSession<T extends ReadTask, C>(port: ReadPort<T, C>, c
 
 export type ProtocolReadState = ReadState<ProtocolReadTask>;
 export function createProtocolReadSession(port: ReadPort<ProtocolReadTask, Record<string, unknown>>, changed: (state: ProtocolReadState) => void = () => {}) {
-  return createReadSession(port, changed, task => ['modbus-tcp', 'modbus-points', 's7', 'opcua'].includes(task.protocol));
+  return createReadSession(port, changed, task => ['modbus-tcp', 'modbus-points', 's7', 'opcua', 'template'].includes(task.protocol));
 }

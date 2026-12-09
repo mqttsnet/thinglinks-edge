@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { protocolSampleRequest, sampleBatches, sampleBatchSize, sampleValues, sameSampleRequest } from './sample-model.ts';
+import { protocolSampleRequest, sampleBatches, sampleBatchSize, sampleValues, sameSampleRequest, templateSampleRequest, templateTrialSupported } from './sample-model.ts';
 test('sampling excludes Cloud identity and covers every S7 point across budgeted batches', () => {
   const values = { host: 'plc', port: 102, nodeId: 'private-cloud-id', serviceCode: 'boiler', points: Array.from({ length: 12 }, (_, i) => ({ source: `DB1,INT${i * 2}`, dataType: 'number', property: `p${i}` })) };
   const request = protocolSampleRequest('s7', values);
@@ -102,4 +102,19 @@ test('point-table trial sends RTU framing only when chosen', () => {
 test('sample previews drop the same binary floating-point tails as the deployed flow', () => {
   const rows = sampleValues([{ source: 'ns=2;s=T', dataType: 'number', raw: 237, quality: 'good' }], { points: [{ source: 'ns=2;s=T', property: 'temp', dataType: 'number', scale: 0.1, offset: 0 }] });
   assert.equal((rows[0] as { value?: unknown }).value, 23.7);
+});
+
+test('native templates trial-read their whole parameter set; rows map back by point index', () => {
+  assert.deepEqual(['builtin:mc', 'builtin:fins', 'builtin:bacnet', 'builtin:dlt645', 'builtin:iec104', 'builtin:coap'].map(templateTrialSupported), [true, true, true, true, true, true]);
+  assert.equal(templateTrialSupported('builtin:snmp'), false);
+  const values = { nodeId: 'sub-01', host: '192.0.2.80', points: [{ source: '1001', property: 'uaKv', dataType: 'number', scale: 1, offset: 0 },
+    { source: '1001', property: 'uaV', dataType: 'number', scale: 1000, offset: 0 }, { source: '1', property: 'breaker', dataType: 'boolean', scale: 1, offset: 0 }] };
+  assert.deepEqual(templateSampleRequest('builtin:iec104', values), { templateId: 'builtin:iec104', parameters: values });
+  const rows = sampleValues([
+    { source: '1001', dataType: 'number', pointIndex: 0, raw: 10.52, quality: 'good' },
+    { source: '1001', dataType: 'number', pointIndex: 1, raw: 10.52, quality: 'good' },
+    { source: '1', dataType: 'boolean', pointIndex: 2, quality: 'bad', error: { code: 'device', detail: '信息对象 1 品质无效（IV）' } },
+  ], values);
+  assert.deepEqual(rows.map(row => [row.property, row.value]), [['uaKv', 10.52], ['uaV', 10520], ['breaker', undefined]]);
+  assert.match(rows[2]!.error!, /品质无效/);
 });

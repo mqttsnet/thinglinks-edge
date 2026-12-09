@@ -5,11 +5,12 @@ import { api } from '../../../../api/client';
 import type { FieldTagRecord, ProtocolReadTask, SampleProtocol } from '../../../../api/types';
 import { createProtocolReadSession, type ProtocolReadState } from './sample-session';
 import { createSamplePlan, type SamplePlanState } from './sample-plan';
-import { protocolSampleRequest, sampleBatches, samplePoints, sampleValues } from './sample-model';
+import { protocolSampleRequest, sampleBatches, samplePoints, sampleValues, templateSampleRequest } from './sample-model';
 import { createReadAll, type ReadAllProgress } from './read-all';
 import { checkPoint, decodeRegisters, registerWords, type Confidence, type PointHint } from './plausibility';
 import { t, type Key } from '../../../../i18n/index.ts';
-const props = defineProps<{ protocol: SampleProtocol; instanceId: string; values: Record<string, unknown>; canRead: boolean; ready: boolean; disabled?: boolean }>();
+/** templateId 仅用于 protocol 为 template（原生模板试读）时 */
+const props = defineProps<{ protocol: SampleProtocol; instanceId: string; values: Record<string, unknown>; canRead: boolean; ready: boolean; disabled?: boolean; templateId?: string }>();
 const emit = defineEmits<{ activeChange: [active: boolean]; verifiedChange: [verified: boolean] }>();
 const state = shallowRef<ProtocolReadState>({ task: null, pending: false, error: '' });
 const progress = shallowRef<ReadAllProgress>({ running: false, batch: 0, total: 0, retry: 0, points: [], error: '', stopped: false, complete: false, blocks: [] });
@@ -36,9 +37,11 @@ const planSession = createSamplePlan(async (id, input) => (await api.modbusPoint
 const plan = computed(() => planState.value.plan), planning = computed(() => planState.value.pending), planError = computed(() => planState.value.error);
 const lastRequest = ref<string | null>(null);
 // 不含分组、包含全部点位：采集参数一变，已读结果就标为过期
-const request = computed(() => JSON.stringify(protocolSampleRequest(props.protocol, props.values)));
+const templateRequest = () => templateSampleRequest(props.templateId ?? '', props.values);
+const request = computed(() => JSON.stringify(props.protocol === 'template' ? templateRequest() : protocolSampleRequest(props.protocol, props.values)));
 const batchInfo = computed(() => props.protocol === 'modbus-points' ? null
-  : { points: samplePoints(props.protocol, props.values).length, batches: sampleBatches(props.protocol, props.values).length });
+  : props.protocol === 'template' ? { points: Array.isArray(props.values.points) ? props.values.points.length : 0, batches: 1 }
+    : { points: samplePoints(props.protocol, props.values).length, batches: sampleBatches(props.protocol, props.values).length });
 const pendingCleanup = computed(() => Boolean(task.value && task.value.cleanup !== 'done'));
 const active = computed(() => state.value.pending || pendingCleanup.value || progress.value.running);
 const hasResult = computed(() => progress.value.points.length > 0 || Boolean(task.value));
@@ -103,7 +106,8 @@ function run(requests: Record<string, unknown>[]) {
 function readEverything() {
   run(props.protocol === 'modbus-points'
     ? (plan.value?.groups ?? []).map(group => protocolSampleRequest('modbus-points', props.values, group.id))
-    : sampleBatches(props.protocol, props.values).map(batch => protocolSampleRequest(props.protocol, props.values, undefined, batch)));
+    : props.protocol === 'template' ? [templateRequest()]
+      : sampleBatches(props.protocol, props.values).map(batch => protocolSampleRequest(props.protocol, props.values, undefined, batch)));
 }
 function readGroup() { if (groupKey.value) run([protocolSampleRequest('modbus-points', props.values, groupKey.value)]); }
 function cancel() { readAll.stop(); void session.cancel(); }
@@ -112,9 +116,10 @@ function cancel() { readAll.stop(); void session.cancel(); }
   <section class="read-panel" :aria-label="t('protocols.readPanel.label')">
     <div class="heading"><h4>{{ t('protocols.readPanel.title') }}</h4><NTag size="small" :bordered="false">{{ t('protocols.readPanel.readOnly') }}</NTag></div>
     <p class="hint">{{ t('protocols.readPanel.intro') }}</p>
-    <p v-if="batchInfo" class="hint">{{ t('protocols.readPanel.allPoints', batchInfo) }}</p>
+    <p v-if="protocol === 'template'" class="hint">{{ t('protocols.readPanel.templateIntro', { points: batchInfo?.points ?? 0 }) }}</p>
+    <p v-else-if="batchInfo" class="hint">{{ t('protocols.readPanel.allPoints', batchInfo) }}</p>
     <p v-else class="hint">{{ t('protocols.readPanel.planIntro') }}</p>
-    <p v-if="!instanceId" class="hint">{{ t('protocols.readPanel.selectInstance') }}</p><p v-else-if="!canRead" class="hint">{{ t('protocols.readPanel.needPermission') }}</p><p v-else-if="!ready" class="hint">{{ t('protocols.readPanel.needComponents') }}</p>
+    <p v-if="!instanceId" class="hint">{{ t('protocols.readPanel.selectInstance') }}</p><p v-else-if="!canRead" class="hint">{{ t('protocols.readPanel.needPermission') }}</p><p v-else-if="!ready" class="hint">{{ t(protocol === 'template' ? 'protocols.readPanel.needInventory' : 'protocols.readPanel.needComponents') }}</p>
     <div v-if="protocol === 'modbus-points'" class="plan">
       <NButton size="small" :disabled="disabled || active || !instanceId || !canRead" :loading="planning" @click="inspectPlan">{{ t('protocols.readPanel.generatePlan') }}</NButton>
       <NAlert v-if="planError" type="warning" :bordered="false" class="notice">{{ planError }}</NAlert>

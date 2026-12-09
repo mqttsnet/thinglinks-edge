@@ -40,7 +40,7 @@ export function createReadAll(options: {
   let waiting: { id: string; resolve: (task: ProtocolReadTask | null) => void } | null = null;
   let stopped = false;
   const update = (patch: Partial<ReadAllProgress>) => { progress = { ...progress, ...patch }; options.changed?.(progress); };
-  const key = (point: ProtocolReadPoint) => options.protocol === 'modbus-points' ? `#${point.pointIndex}` : point.source;
+  const key = (point: ProtocolReadPoint) => options.protocol === 'modbus-points' || options.protocol === 'template' ? `#${point.pointIndex}` : point.source;
   const settle = (task: ProtocolReadTask | null) => {
     if (!task || finished(task)) return Promise.resolve(task);
     return new Promise<ProtocolReadTask | null>(resolve => { waiting = { id: task.id, resolve }; });
