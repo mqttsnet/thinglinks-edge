@@ -81,6 +81,8 @@ test('stuck: a frozen reading is flagged after the learned limit; the machine re
   const first = flagged[0]!;
   assert.ok(first.at - from >= 10 * MIN && first.at - from <= HOUR, `检出延时 ${(first.at - from) / MIN} 分钟`);
   assert.match(first.verdict.message!, /^卡死：平时约 .+ 内会变化，已 .+ 不变/);
+  assert.equal(first.verdict.expected, undefined, '卡死没有正常范围可给');
+  assert.ok(first.verdict.score! > 1);
   assert.equal(m.observe(from + 4 * HOUR, frozen + 0.3, opts({ detectors: ['stuck'] })).bad, false, '值动了就恢复');
 });
 

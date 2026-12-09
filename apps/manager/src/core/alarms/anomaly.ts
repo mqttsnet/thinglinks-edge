@@ -361,7 +361,8 @@ export class PointModel {
     const run = at - Math.max(b.lastChangeAt ?? at, options.since ?? -Infinity);
     if (run <= limit) return { bad: false };
     return {
-      bad: true, detector: 'stuck', score: sig4(run / limit), expected: { low: value, high: value },
+      // 卡死没有「正常范围」可言：分数是已不变时长与判定时长之比
+      bad: true, detector: 'stuck', score: sig4(run / limit),
       message: `卡死：平时约 ${durationText(gap * 1000)} 内会变化，已 ${durationText(run)} 不变（${sig4(value)}）`,
     };
   }
