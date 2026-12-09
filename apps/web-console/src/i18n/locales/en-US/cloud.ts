@@ -31,6 +31,12 @@ const cloud: SameShape<typeof zh> = {
     pendingReason: 'Pending resend: {pending} · {reason}',
     pendingEta: 'Pending resend: {pending} · {rate}/s · About {eta} left',
     corrupted: 'Known pending resend: {pending} · Buffer corrupted, resend blocked',
+    reasons: {
+      'nothing-pending': 'No data pending resend',
+      'link-down': 'Link not restored; resend has not started',
+      'no-samples': 'No resend samples yet; cannot estimate',
+      'zero-rate': 'Resend rate is zero; cannot estimate',
+    },
   },
   corruptionReason: {
     'crc-mismatch': 'Checksum mismatch',

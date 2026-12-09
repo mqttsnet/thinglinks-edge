@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { humanDuration, summarizeOutage, summarizeReplay } from './outage-format.ts';
+import { humanDuration, replayReason, summarizeOutage, summarizeReplay } from './outage-format.ts';
 import type { OutageRecord } from '../../api/types.ts';
 import { setLocale } from '../../i18n/index.ts';
 
@@ -62,6 +62,40 @@ test('没有 eta 时保留后端给的具体原因', () => {
     summarizeReplay({ pending: 50, ratePerSec: null, etaSec: null, running: true,
                       reason: '还没有补传样本，无法估计' }),
     /还没有补传样本/);
+});
+
+/*
+ * 新版 Manager 带稳定原因码，界面按码翻译成当前语言；
+ * 存储错误的细节和旧版 Manager（没有原因码）仍照原样转述。
+ */
+test('原因码按当前语言翻译，且不同原因不会混成一句', () => {
+  const linkDown = { pending: 50, ratePerSec: null, etaSec: null, running: false,
+                     reason: '链路未恢复，补传尚未开始', reasonCode: 'link-down' };
+  const noSamples = { ...linkDown, running: true, reason: '还没有补传样本，无法估计', reasonCode: 'no-samples' };
+  assert.equal(summarizeReplay(linkDown), '待补传 50 条 · 链路未恢复，补传尚未开始');
+  setLocale('en-US');
+  try {
+    assert.equal(summarizeReplay(linkDown), 'Pending resend: 50 · Link not restored; resend has not started');
+    assert.equal(summarizeReplay(noSamples), 'Pending resend: 50 · No resend samples yet; cannot estimate');
+    assert.equal(replayReason({ reason: '补传速率为零，无法估计', reasonCode: 'zero-rate' }),
+      'Resend rate is zero; cannot estimate');
+    assert.equal(replayReason({ reason: '没有待补传数据', reasonCode: 'nothing-pending' }), 'No data pending resend');
+    assert.equal(replayReason({ reason: '', reasonCode: '' }), '');
+  } finally {
+    setLocale('zh-CN');
+  }
+});
+
+test('存储错误、未知原因码和旧版响应保留服务端原文', () => {
+  setLocale('en-US');
+  try {
+    assert.equal(replayReason({ reason: '缓存损坏：分段 00000007.seg', reasonCode: 'storage-error' }),
+      '缓存损坏：分段 00000007.seg');
+    assert.equal(replayReason({ reason: '新的原因', reasonCode: 'future-code' }), '新的原因');
+    assert.equal(replayReason({ reason: '链路未恢复，补传尚未开始' }), '链路未恢复，补传尚未开始');
+  } finally {
+    setLocale('zh-CN');
+  }
 });
 
 test('有 eta 时给出速率与剩余时间', () => {

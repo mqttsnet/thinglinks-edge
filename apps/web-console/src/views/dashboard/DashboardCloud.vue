@@ -4,16 +4,17 @@ import type { DashboardSnapshot } from '../../api/dashboard-types';
 import FieldHelp from '../../components/FieldHelp.vue';
 import { available, bytes, duration, percent, sectionNotice } from './format';
 import { t } from '../../i18n/index.ts';
+import { replayReason } from '../cloud/outage-format.ts';
 const props = defineProps<{ snapshot: DashboardSnapshot }>();
 const cloud = computed(() => available(props.snapshot.cloud));
 const spool = computed(() => available(props.snapshot.spool));
 const cloudLabel = computed(() => cloud.value ? t(`dashboard.cloud.state.${cloud.value.state}`) : t('common.unknown'));
-// 积压为 0 是最常见的情况，本地给出译文；其余原因来自服务端，照原样转述
+// 积压为 0 是最常见的情况，本地给出译文；其余原因按服务端原因码翻译，认不出的照原样转述
 const replayText = computed(() => {
   const s = spool.value;
   if (!s?.replay) return t('dashboard.cloud.replayUnknown');
   if (s.pending === 0) return t('cloud.replay.nothingPending');
-  return s.replay.reason || (s.replay.running ? t('dashboard.cloud.replaying') : t('dashboard.cloud.replayPaused'));
+  return replayReason(s.replay) || (s.replay.running ? t('dashboard.cloud.replaying') : t('dashboard.cloud.replayPaused'));
 });
 </script>
 

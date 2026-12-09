@@ -29,6 +29,12 @@ const cloud = {
     pendingReason: '待补传 {pending} 条 · {reason}',
     pendingEta: '待补传 {pending} 条 · {rate} 条/秒 · 预计还需 {eta}',
     corrupted: '已知待补传 {pending} 条 · 缓存损坏，补传受阻',
+    reasons: {
+      'nothing-pending': '没有待补传数据',
+      'link-down': '链路未恢复，补传尚未开始',
+      'no-samples': '还没有补传样本，无法估计',
+      'zero-rate': '补传速率为零，无法估计',
+    },
   },
   corruptionReason: {
     'crc-mismatch': '校验不一致',
