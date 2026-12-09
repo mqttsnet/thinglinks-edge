@@ -468,3 +468,9 @@ test('a trial reads before the cloud mapping exists: identity, properties, servi
   const coapStep2 = validateTemplateConnection({ templateId: 'builtin:coap', parameters: { host: '192.0.2.70', points: [{ source: '/env#t', dataType: 'number', scale: 1, offset: 0 }] } });
   assert.equal(coapStep2.parameters.serviceCode, 'telemetry');
 });
+
+test('trial row errors name the row by position, never the placeholder property', () => {
+  const meter = { host: 'serial-gw', meterAddress: '201912000123', points: [point('00010000', 'energy'), point('04000401', 'p1')] };
+  assert.throws(() => validateTemplateConnection({ templateId: 'builtin:dlt645', parameters: meter }),
+    (error: unknown) => error instanceof DiagnosticError && /^点位第 2 行：未内置数据标识 04000401/.test(error.message) && !/（p\d+）/.test(error.message));
+});

@@ -117,7 +117,9 @@ export function validateTemplateConnection(input: unknown): TemplateDiagnosticCo
     render(connection);
     budget = trial.budgetMs(connection.parameters);
   } catch (error) {
-    throw new DiagnosticError('INVALID_CONNECTION', error instanceof Error ? error.message : '试读参数无效');
+    // Rows are labelled "点位第 N 行（property）"; drop the placeholder property trialParameters gave row N.
+    const message = error instanceof Error ? error.message.replace(/点位第 (\d+) 行（p\1）/g, '点位第 $1 行') : '试读参数无效';
+    throw new DiagnosticError('INVALID_CONNECTION', message);
   }
   if (!Number.isSafeInteger(budget) || budget < 0) throw new DiagnosticError('INVALID_CONNECTION', '试读预计耗时无效');
   if (budget + 5000 > TEMPLATE_READ_CAP_MS) {
