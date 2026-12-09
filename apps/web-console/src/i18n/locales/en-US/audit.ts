@@ -86,6 +86,8 @@ const audit: SameShape<typeof zh> = {
     pointRuleCreate: 'Create alarm rule',
     pointRuleUpdate: 'Change alarm rule',
     pointRuleDelete: 'Delete alarm rule',
+    pointRuleRelearn: 'Relearn anomaly baseline',
+    pointRuleAnomalyBulk: 'Enable anomaly detection for a device',
     pointAlarmAck: 'Acknowledge point alarm',
     pointAlarmSuppress: 'Suppress point alarm',
     alarmWebhookUpdate: 'Change alarm webhook',

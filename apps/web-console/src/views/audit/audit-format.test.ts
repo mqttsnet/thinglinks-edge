@@ -32,8 +32,10 @@ test('agent calls have their own source, module and action labels in both langua
 test('point alarm records have their own module and action labels in both languages',()=>{
  assert.equal(moduleLabel('alarms'),'点位告警');assert.equal(actionLabel('point-alarm-ack'),'确认点位告警');assert.equal(actionLabel('alarm-webhook-update'),'修改告警 Webhook');
  assert.ok(moduleOptions().some(o=>o.value==='alarms'));
+ assert.equal(actionLabel('point-rule-relearn'),'重新学习异常检测基线');assert.equal(actionLabel('POST /api/alarms/anomaly/enable'),'为设备开启异常检测');
  try {
   setLocale('en-US');
   assert.equal(moduleLabel('alarms'),'Point alarms');assert.equal(actionLabel('point-rule-create'),'Create alarm rule');assert.equal(actionLabel('device-identity-grant'),'Grant device code');assert.equal(actionLabel('DELETE /api/device-identities/:nodeId/instances/:instanceId'),'Revoke device code grant');
+  assert.equal(actionLabel('POST /api/alarms/rules/:id/relearn'),'Relearn anomaly baseline');
  } finally { setLocale('zh-CN'); }
 });

@@ -84,6 +84,8 @@ const audit = {
     pointRuleCreate: '新建告警规则',
     pointRuleUpdate: '修改告警规则',
     pointRuleDelete: '删除告警规则',
+    pointRuleRelearn: '重新学习异常检测基线',
+    pointRuleAnomalyBulk: '为设备开启异常检测',
     pointAlarmAck: '确认点位告警',
     pointAlarmSuppress: '抑制点位告警',
     alarmWebhookUpdate: '修改告警 Webhook',

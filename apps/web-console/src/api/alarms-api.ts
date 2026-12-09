@@ -1,6 +1,28 @@
 import { request } from './client';
 
-export type RuleKind = 'threshold' | 'rate' | 'stale';
+export type RuleKind = 'threshold' | 'rate' | 'stale' | 'anomaly';
+export type AnomalyDetector = 'spike' | 'stuck' | 'profile';
+export type AnomalySensitivity = 'low' | 'medium' | 'high';
+/** 学习中 / 模拟量 / 累计量 / 开关或枚举 / 恒定；后两类不做异常检测 */
+export type PointClass = 'learning' | 'analog' | 'counter' | 'discrete' | 'constant';
+export interface AnomalyStatus {
+  pointClass: PointClass;
+  learnedSince: string;
+  learnedDays: number;
+  ready: Record<AnomalyDetector, boolean>;
+  /** 当前钟点的正常范围；时段偏离学满后才有 */
+  band: { low: number; high: number } | null;
+}
+export interface AnomalyDetail {
+  detector: AnomalyDetector;
+  expected: { low: number; high: number } | null;
+  score: number | null;
+}
+export interface PointBaseline extends AnomalyStatus {
+  samples: number;
+  lastAt: string | null;
+  hours: Array<{ hour: number; low: number; high: number } | null>;
+}
 export type RuleOperator = '>' | '>=' | '<' | '<=' | '==' | '!=';
 export type Severity = 'critical' | 'warning' | 'info';
 export type AlarmPhase = 'triggered' | 'recovered' | 'acknowledged' | 'suppressed' | 'unsuppressed' | 'cleared';
@@ -19,6 +41,9 @@ export interface PointRuleInput {
   deadband: number;
   ratePerMinute: number | null;
   staleSec: number | null;
+  /** 只有异常检测规则有，其他类型为 null */
+  sensitivity: AnomalySensitivity | null;
+  detectors: AnomalyDetector[] | null;
   delaySec: number;
   recoverySec: number;
   severity: Severity;
@@ -51,6 +76,8 @@ export interface PointAlarm {
   lastAt: string | null;
   /** 当前用户能否确认 / 抑制（对该实例有 operate 授权） */
   operable: boolean;
+  /** 异常检测规则的学习状态；还没收到样本时为 null */
+  anomaly?: AnomalyStatus | null;
 }
 export interface PointAlarmEvent {
   id: string;
@@ -68,6 +95,8 @@ export interface PointAlarmEvent {
   value: unknown;
   actor: string;
   occurredAt: string;
+  /** 异常检测触发事件的说明：哪种异常、正常范围 */
+  anomaly: AnomalyDetail | null;
   webhook: 'none' | 'pending' | 'delivered' | 'failed';
   attempts: number;
   lastError: string;
@@ -109,6 +138,11 @@ export const alarmsApi = {
   updateRule: (id: string, rule: PointRuleInput & { revision: number }) =>
     request<PointRule>(`/api/alarms/rules/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(rule) }),
   deleteRule: (id: string) => request<void>(`/api/alarms/rules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  relearn: (id: string) => request<PointRule>(`/api/alarms/rules/${encodeURIComponent(id)}/relearn`, { method: 'POST', body: '{}' }),
+  baseline: (id: string) => request<{ ruleId: string; baseline: PointBaseline | null }>(`/api/alarms/rules/${encodeURIComponent(id)}/baseline`),
+  /** 为一台设备的数值点位批量开启异常检测，单次最多 200 个 */
+  enableAnomaly: (body: { instanceId: string; nodeId: string; sensitivity: AnomalySensitivity; detectors: AnomalyDetector[]; severity: Severity; tagIds?: string[] }) =>
+    request<{ created: PointRule[]; skipped: Array<{ tagId: string; serviceCode: string; reason: string }> }>('/api/alarms/anomaly/enable', { method: 'POST', body: JSON.stringify(body) }),
   webhook: () => request<WebhookSettings>('/api/alarms/webhook'),
   /** secret 省略表示沿用已保存的密钥；接口永远不回传密钥 */
   saveWebhook: (body: { revision: number; enabled: boolean; url: string; secret?: string }) =>

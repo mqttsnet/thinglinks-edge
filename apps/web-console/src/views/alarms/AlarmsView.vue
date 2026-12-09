@@ -4,24 +4,27 @@
  *
  * 判权都在 Manager：列表按实例授权过滤；确认 / 抑制要该实例的 operate 授权（后端在每条上给出 operable）；
  * 规则与 Webhook 只有 system:manage 能改。这里按权限收起按钮只是为了不摆出必然失败的入口。
+ * 异常检测规则另有学习状态（列表里每条带 anomaly）、批量开启和重新学习。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
-  NAlert, NButton, NCheckbox, NEmpty, NForm, NFormItem, NInput, NInputNumber, NModal, NSelect, NSpin, NSwitch, NTab, NTabs, NTag,
+  NAlert, NButton, NCheckbox, NCheckboxGroup, NEmpty, NForm, NFormItem, NInput, NInputNumber, NModal, NSelect, NSpin, NSwitch, NTab, NTabs, NTag,
   useDialog, useMessage,
 } from 'naive-ui';
 import { api, ApiError } from '../../api/client';
 import type { FieldDeviceRecord, FieldTagRecord, Instance } from '../../api/types';
 import { can } from '../../api/permissions';
 import {
-  alarmsApi, type AlarmPhase, type PointAlarm, type PointAlarmEvent, type PointRule, type RuleKind, type RuleOperator, type Severity, type WebhookSettings,
+  alarmsApi, type AlarmPhase, type AnomalyDetector, type AnomalySensitivity, type AnomalyStatus, type PointAlarm, type PointAlarmEvent, type PointRule,
+  type RuleKind, type RuleOperator, type Severity, type WebhookSettings,
 } from '../../api/alarms-api';
 import FieldHelp from '../../components/FieldHelp.vue';
 import { formatTime, t, type Key } from '../../i18n/index.ts';
 import { formatFieldValue } from '../edge/field-value.ts';
 import {
-  KINDS, OPERATORS, SEVERITIES, SUPPRESS_MINUTES, alarmDisplay, emptyRule, formOf, generateSecret, pointPath, ruleProblem, sortAlarms, toInput,
+  DETECTORS, KINDS, OPERATORS, SENSITIVITIES, SEVERITIES, SUPPRESS_MINUTES, alarmDisplay, emptyRule, formOf, generateSecret, learningState, pointPath,
+  rangeText, ruleProblem, sortAlarms, switchKind, toInput,
   type AlarmDisplay, type RuleForm, type RuleProblem,
 } from './alarm-rules.ts';
 
@@ -47,7 +50,9 @@ const DISPLAY_TAG: Record<AlarmDisplay, 'error' | 'warning' | 'info' | 'success'
 };
 const SEVERITY_KEYS: Record<Severity, Key> = { critical: 'alarms.severity.critical', warning: 'alarms.severity.warning', info: 'alarms.severity.info' };
 const SEVERITY_TAG: Record<Severity, 'error' | 'warning' | 'info'> = { critical: 'error', warning: 'warning', info: 'info' };
-const KIND_KEYS: Record<RuleKind, Key> = { threshold: 'alarms.kinds.threshold', rate: 'alarms.kinds.rate', stale: 'alarms.kinds.stale' };
+const KIND_KEYS: Record<RuleKind, Key> = { threshold: 'alarms.kinds.threshold', rate: 'alarms.kinds.rate', stale: 'alarms.kinds.stale', anomaly: 'alarms.kinds.anomaly' };
+const DETECTOR_KEYS: Record<AnomalyDetector, Key> = { spike: 'alarms.detectors.spike', stuck: 'alarms.detectors.stuck', profile: 'alarms.detectors.profile' };
+const SENSITIVITY_LEVEL_KEYS: Record<AnomalySensitivity, Key> = { low: 'alarms.sensitivities.low', medium: 'alarms.sensitivities.medium', high: 'alarms.sensitivities.high' };
 const OPERATOR_KEYS: Record<RuleOperator, Key> = {
   '>': 'alarms.operators.gt', '>=': 'alarms.operators.gte', '<': 'alarms.operators.lt', '<=': 'alarms.operators.lte', '==': 'alarms.operators.eq', '!=': 'alarms.operators.ne',
 };
@@ -64,13 +69,20 @@ const DELIVERY_KEYS: Record<PointAlarmEvent['webhook'], Key> = {
 const PROBLEM_KEYS: Record<RuleProblem, Key> = {
   name: 'alarms.form.problems.name', point: 'alarms.form.problems.point', threshold: 'alarms.form.problems.threshold',
   deadband: 'alarms.form.problems.deadband', rate: 'alarms.form.problems.rate', stale: 'alarms.form.problems.stale', delay: 'alarms.form.problems.delay',
+  detectors: 'alarms.form.problems.detectors',
 };
 const SUPPRESS_KEYS: Record<typeof SUPPRESS_MINUTES[number], Key> = {
   30: 'alarms.active.minutes.m30', 60: 'alarms.active.minutes.h1', 240: 'alarms.active.minutes.h4', 480: 'alarms.active.minutes.h8', 1440: 'alarms.active.minutes.d1',
 };
 
 const lookup = <K extends string>(table: Record<K, Key>, value: string) => Object.hasOwn(table, value) ? t(table[value as K]) : value;
-function conditionLabel(rule: Pick<PointRule, 'kind' | 'operator' | 'threshold' | 'deadband' | 'ratePerMinute' | 'staleSec'>): string {
+function conditionLabel(rule: Pick<PointRule, 'kind' | 'operator' | 'threshold' | 'deadband' | 'ratePerMinute' | 'staleSec' | 'sensitivity' | 'detectors'>): string {
+  if (rule.kind === 'anomaly') {
+    return t('alarms.condition.anomaly', {
+      detectors: (rule.detectors ?? DETECTORS).map((d) => lookup(DETECTOR_KEYS, d)).join(' / '),
+      sensitivity: lookup(SENSITIVITY_LEVEL_KEYS, rule.sensitivity ?? 'medium'),
+    });
+  }
   if (rule.kind === 'rate') return t('alarms.condition.rate', { value: rule.ratePerMinute ?? '—' });
   if (rule.kind === 'stale') return t('alarms.condition.stale', { seconds: rule.staleSec ?? '—' });
   const op = rule.operator ? lookup(OPERATOR_KEYS, rule.operator) : '';
@@ -79,6 +91,15 @@ function conditionLabel(rule: Pick<PointRule, 'kind' | 'operator' | 'threshold' 
     : t('alarms.condition.threshold', { op, value: rule.threshold ?? '—' });
 }
 const valueLabel = (value: unknown) => (value === null || value === undefined ? '—' : formatFieldValue(value).display);
+/** 异常检测学到哪一步：一句话，加上此刻的正常范围（学满时段偏离后才有） */
+function learningLabel(status: AnomalyStatus | null | undefined, detectors: readonly AnomalyDetector[] | null | undefined): string {
+  const state = learningState(status, detectors ?? null);
+  const head = state.state === 'learning' ? t('alarms.learning.learning', { percent: state.percent })
+    : state.state === 'unsupported' ? t(state.pointClass === 'discrete' ? 'alarms.learning.discrete' : 'alarms.learning.constant')
+    : state.state === 'partial' ? t('alarms.learning.partial', { days: state.daysLeft })
+    : state.state === 'ready' ? t('alarms.learning.ready') : t('alarms.learning.none');
+  return status?.band ? `${head} · ${t('alarms.learning.band', { range: rangeText(status.band) })}` : head;
+}
 
 // ── 数据 ─────────────────────────────────────────────────
 const alarms = ref<PointAlarm[]>([]);
@@ -97,6 +118,7 @@ const names = computed(() => new Map(instances.value.map((i) => [i.id, i.name]))
 const instanceLabel = (id: string) => names.value.get(id) ?? id;
 const activeRows = computed(() => sortAlarms(showNormal.value ? alarms.value : alarms.value.filter((a) => ['active', 'acknowledged', 'pending', 'suppressed'].includes(alarmDisplay(a)))));
 const ruleMap = computed(() => new Map(rules.value.map((r) => [r.id, r])));
+const alarmMap = computed(() => new Map(alarms.value.map((a) => [a.ruleId, a])));
 
 function failed(e: unknown, fallback: Key = 'alarms.toast.failed') {
   if (e instanceof ApiError && e.status === 401) { void router.replace({ name: 'login', query: { redirect: route.fullPath } }); return; }
@@ -252,6 +274,53 @@ async function submitRule() {
     await loadActive();
   } catch (e) { failed(e); } finally { savingRule.value = false; }
 }
+function onKind(kind: RuleKind) {
+  form.value = editing.value ? { ...form.value, kind } : switchKind(form.value, kind);
+}
+function confirmRelearn(rule: PointRule) {
+  dialog.warning({
+    title: t('alarms.rules.relearnTitle', { name: rule.name }),
+    content: t('alarms.rules.relearnContent'),
+    positiveText: t('alarms.rules.relearn'), negativeText: t('common.cancel'),
+    onPositiveClick: async () => {
+      try { await alarmsApi.relearn(rule.id); message.success(t('alarms.toast.relearned')); await loadActive(); } catch (e) { failed(e); }
+    },
+  });
+}
+
+// ── 为设备开启异常检测 ──────────────────────────────────
+const showEnable = ref(false);
+const enableForm = ref<{ instanceId: string; nodeId: string; sensitivity: AnomalySensitivity; detectors: AnomalyDetector[]; severity: Severity }>(
+  { instanceId: '', nodeId: '', sensitivity: 'medium', detectors: [...DETECTORS], severity: 'warning' });
+const enabling = ref(false);
+const sensitivityOptions = computed(() => SENSITIVITIES.map((value) => ({ value, label: t(SENSITIVITY_LEVEL_KEYS[value]) })));
+const detectorOptions = computed(() => DETECTORS.map((value) => ({ value, label: t(DETECTOR_KEYS[value]) })));
+const enableDeviceOptions = computed(() => devices.value.map((d) => ({ label: d.name && d.name !== d.nodeId ? `${d.name} (${d.nodeId})` : d.nodeId, value: d.nodeId })));
+function openEnable() {
+  const only = instances.value.length === 1 ? instances.value[0]!.id : '';
+  enableForm.value = { instanceId: only, nodeId: '', sensitivity: 'medium', detectors: [...DETECTORS], severity: 'warning' };
+  devices.value = [];
+  if (only) void loadDevices(only);
+  showEnable.value = true;
+}
+function onEnableInstance(value: string) {
+  enableForm.value.instanceId = value; enableForm.value.nodeId = '';
+  void loadDevices(value);
+}
+async function submitEnable() {
+  const body = enableForm.value;
+  if (!body.instanceId || !body.nodeId) { message.warning(t('alarms.form.problems.point')); return; }
+  if (!body.detectors.length) { message.warning(t('alarms.form.problems.detectors')); return; }
+  enabling.value = true;
+  try {
+    const result = await alarmsApi.enableAnomaly(body);
+    if (result.created.length) message.success(t('alarms.enable.result', { created: result.created.length, skipped: result.skipped.length }));
+    else message.warning(t('alarms.enable.nothing', { reasons: [...new Set(result.skipped.map((s) => s.reason))].join('；') || '—' }));
+    showEnable.value = false;
+    await loadActive();
+  } catch (e) { failed(e); } finally { enabling.value = false; }
+}
+
 function confirmDelete(rule: PointRule) {
   dialog.warning({
     title: t('alarms.rules.deleteTitle', { name: rule.name }),
@@ -344,6 +413,7 @@ async function testHook() {
                 <td>
                   <span class="nm">{{ a.ruleName }}</span>
                   <small v-if="ruleMap.get(a.ruleId)">{{ conditionLabel(ruleMap.get(a.ruleId)!) }}</small>
+                  <small v-if="a.kind === 'anomaly'">{{ learningLabel(a.anomaly, ruleMap.get(a.ruleId)?.detectors) }}</small>
                 </td>
                 <td>{{ instanceLabel(a.instanceId) }}</td>
                 <td class="mono">{{ pointPath(a) }}</td>
@@ -385,7 +455,10 @@ async function testHook() {
                 <td><span class="nm">{{ e.ruleName }}</span></td>
                 <td>{{ instanceLabel(e.instanceId) }}</td>
                 <td class="mono">{{ pointPath(e) }}</td>
-                <td class="mono">{{ valueLabel(e.value) }}</td>
+                <td class="mono">
+                  {{ valueLabel(e.value) }}
+                  <small v-if="e.anomaly">{{ lookup(DETECTOR_KEYS, e.anomaly.detector) }}<template v-if="e.anomaly.expected"> · {{ t('alarms.learning.expected', { range: rangeText(e.anomaly.expected) }) }}</template></small>
+                </td>
                 <td>{{ e.actor || '—' }}</td>
                 <td :title="e.lastError">{{ lookup(DELIVERY_KEYS, e.webhook) }}</td>
               </tr>
@@ -401,7 +474,8 @@ async function testHook() {
       <div v-else-if="tab === 'rules'" class="card">
         <div class="ch">
           <span v-if="!canManage" class="hint">{{ t('alarms.rules.readOnly') }}</span>
-          <NButton v-if="canManage" size="small" type="primary" class="ch-action" @click="openRule()">{{ t('alarms.rules.add') }}</NButton>
+          <NButton v-if="canManage" size="small" class="ch-action" @click="openEnable()">{{ t('alarms.rules.enableDevice') }}</NButton>
+          <NButton v-if="canManage" size="small" type="primary" @click="openRule()">{{ t('alarms.rules.add') }}</NButton>
         </div>
         <NEmpty v-if="!loading && !rules.length" :description="t('alarms.rules.empty')" style="padding: 32px 0" />
         <div v-else-if="rules.length" class="table-scroll">
@@ -417,7 +491,10 @@ async function testHook() {
               <tr v-for="r in rules" :key="r.id" :class="{ off: !r.enabled }">
                 <td><span class="nm">{{ r.name }}</span></td>
                 <td>{{ instanceLabel(r.instanceId) }}<small class="mono">{{ pointPath(r) }}</small></td>
-                <td>{{ t(KIND_KEYS[r.kind]) }}<small>{{ conditionLabel(r) }}</small></td>
+                <td>
+                  {{ lookup(KIND_KEYS, r.kind) }}<small>{{ conditionLabel(r) }}</small>
+                  <small v-if="r.kind === 'anomaly'">{{ learningLabel(alarmMap.get(r.id)?.anomaly, r.detectors) }}</small>
+                </td>
                 <td>{{ r.kind === 'stale' ? t('alarms.rules.timingStale', { recovery: r.recoverySec }) : t('alarms.rules.timingValue', { delay: r.delaySec, recovery: r.recoverySec }) }}</td>
                 <td><NTag size="small" :bordered="false" :type="SEVERITY_TAG[r.severity]">{{ t(SEVERITY_KEYS[r.severity]) }}</NTag></td>
                 <td>{{ r.enabled ? t('alarms.rules.on') : t('alarms.rules.off') }}</td>
@@ -425,6 +502,7 @@ async function testHook() {
                 <td class="ops">
                   <template v-if="canManage">
                     <NButton size="tiny" @click="openRule(r)">{{ t('alarms.rules.edit') }}</NButton>
+                    <NButton v-if="r.kind === 'anomaly'" size="tiny" @click="confirmRelearn(r)">{{ t('alarms.rules.relearn') }}</NButton>
                     <NButton size="tiny" type="error" secondary @click="confirmDelete(r)">{{ t('alarms.rules.delete') }}</NButton>
                   </template>
                 </td>
@@ -534,7 +612,7 @@ async function testHook() {
               {{ t('alarms.form.kind') }}
               <FieldHelp><p>{{ t('alarms.form.kindHelp') }}</p></FieldHelp>
             </template>
-            <NSelect v-model:value="form.kind" :options="kindOptions" />
+            <NSelect :value="form.kind" :options="kindOptions" @update:value="onKind" />
           </NFormItem>
           <NFormItem :label="t('alarms.form.severity')"><NSelect v-model:value="form.severity" :options="severityOptions" /></NFormItem>
         </div>
@@ -555,6 +633,27 @@ async function testHook() {
             <NInputNumber v-model:value="form.deadband" :min="0" style="width: 100%" />
           </NFormItem>
         </div>
+        <template v-if="form.kind === 'anomaly'">
+          <NAlert type="info" :bordered="false" size="small" style="margin-bottom: 12px">{{ t('alarms.form.anomalyNote') }}</NAlert>
+          <div class="two">
+            <NFormItem>
+              <template #label>
+                {{ t('alarms.form.sensitivity') }}
+                <FieldHelp><p>{{ t('alarms.form.sensitivityHelp') }}</p></FieldHelp>
+              </template>
+              <NSelect v-model:value="form.sensitivity" :options="sensitivityOptions" />
+            </NFormItem>
+            <NFormItem>
+              <template #label>
+                {{ t('alarms.form.detectors') }}
+                <FieldHelp><p>{{ t('alarms.form.detectorsHelp') }}</p></FieldHelp>
+              </template>
+              <NCheckboxGroup v-model:value="form.detectors">
+                <NCheckbox v-for="o in detectorOptions" :key="o.value" :value="o.value" :label="o.label" />
+              </NCheckboxGroup>
+            </NFormItem>
+          </div>
+        </template>
         <NFormItem v-if="form.kind === 'rate'" :label="t('alarms.form.rate')">
           <NInputNumber v-model:value="form.ratePerMinute" :min="0" style="width: 100%" />
         </NFormItem>
@@ -587,6 +686,46 @@ async function testHook() {
         <div class="foot">
           <NButton size="small" @click="showRule = false">{{ t('common.cancel') }}</NButton>
           <NButton size="small" type="primary" :loading="savingRule" @click="submitRule">{{ t('alarms.form.submit') }}</NButton>
+        </div>
+      </template>
+    </NModal>
+
+    <!-- 为设备开启异常检测 -->
+    <NModal v-model:show="showEnable" preset="card" :title="t('alarms.enable.title')" style="width: 560px">
+      <p class="hint" style="margin-bottom: 12px">{{ t('alarms.enable.intro') }}</p>
+      <NForm label-placement="top" size="small" @submit.prevent="submitEnable">
+        <div class="two">
+          <NFormItem :label="t('alarms.form.instance')">
+            <NSelect :value="enableForm.instanceId || null" filterable :options="instanceOptions" @update:value="onEnableInstance" />
+          </NFormItem>
+          <NFormItem :label="t('alarms.form.device')">
+            <NSelect v-model:value="enableForm.nodeId" filterable :options="enableDeviceOptions" :disabled="!enableForm.instanceId" :placeholder="t('alarms.form.devicePlaceholder')" />
+          </NFormItem>
+        </div>
+        <div class="two">
+          <NFormItem>
+            <template #label>
+              {{ t('alarms.form.sensitivity') }}
+              <FieldHelp><p>{{ t('alarms.form.sensitivityHelp') }}</p></FieldHelp>
+            </template>
+            <NSelect v-model:value="enableForm.sensitivity" :options="sensitivityOptions" />
+          </NFormItem>
+          <NFormItem :label="t('alarms.form.severity')"><NSelect v-model:value="enableForm.severity" :options="severityOptions" /></NFormItem>
+        </div>
+        <NFormItem>
+          <template #label>
+            {{ t('alarms.form.detectors') }}
+            <FieldHelp><p>{{ t('alarms.form.detectorsHelp') }}</p></FieldHelp>
+          </template>
+          <NCheckboxGroup v-model:value="enableForm.detectors">
+            <NCheckbox v-for="o in detectorOptions" :key="o.value" :value="o.value" :label="o.label" />
+          </NCheckboxGroup>
+        </NFormItem>
+      </NForm>
+      <template #footer>
+        <div class="foot">
+          <NButton size="small" @click="showEnable = false">{{ t('common.cancel') }}</NButton>
+          <NButton size="small" type="primary" :loading="enabling" @click="submitEnable">{{ t('alarms.enable.submit') }}</NButton>
         </div>
       </template>
     </NModal>
