@@ -110,6 +110,8 @@ const asdu=(link,a)=>{
    link.checked=true;
    const missing=Object.keys(cfg.objects).filter(ioa=>!link.seen[ioa]);
    if(missing.length)node.error('IEC104_ERROR: '+(cfg.ciMs?'总召唤和累计量召唤':'总召唤')+'结束后仍有 '+missing.length+' 个信息对象未收到：'+missing.slice(0,10).join('、')+(missing.length>10?' 等':'')+(cfg.ciMs?'':'（累计量需开启累计量召唤）'),{_tleIec104Failure:'IEC104_ERROR'});
+   // A dot marks a complete read, as in the polling templates; trial reads wait for it.
+   node.status(missing.length?{fill:'yellow',shape:'dot',text:missing.length+' 个信息对象未收到'}:{fill:'green',shape:'dot',text:'总召唤完成'});
   }
   return null;
  }
@@ -143,7 +145,7 @@ const apdu=(link,f,out)=>{
  if(control===0x83){if(link.test){link.test=false;clear('u');}return null;}
  if(control===0x0b&&!link.started){
   link.started=true;clear('u');
-  node.status({fill:'green',shape:'dot',text:'数据传输已启动'});
+  node.status({fill:'green',shape:'ring',text:'数据传输已启动'});
   out.push(interrogate(link,100,20));
   if(cfg.ciMs>0)out.push(interrogate(link,101,5));
  }

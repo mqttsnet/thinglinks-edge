@@ -24,11 +24,11 @@ function harness(sources: [string, string, string?][], options: Partial<{ giMs: 
   const plan = buildIec104Plan(sources.map(([source, property, dataType = 'number']) => ({ source, property, dataType, scale: 1, offset: 0 })), 't');
   const script = iec104Script({ commonAddress: 1, t1Ms: 15000, t3Ms: 20000, giMs: 600000, ciMs: 0, ...options, objects: plan.objects });
   const timers = new Map<number, () => void>(); let nextTimer = 1; const clock = { now: 1_000_000 };
-  const errors: string[] = [], sent: unknown[] = [], statuses: string[] = [];
+  const errors: string[] = [], sent: unknown[] = [], statuses: string[] = [], marks: string[] = [];
   const context = createContext({
     Buffer, Date: { now: () => clock.now }, setTimeout: (fn: () => void) => { const id = nextTimer++; timers.set(id, fn); return id; },
     clearTimeout: (id: number) => { timers.delete(id); },
-    node: { error: (text: string) => errors.push(text), send: (out: unknown) => sent.push(out), status: (s: { text?: string }) => statuses.push(String(s.text ?? '')) },
+    node: { error: (text: string) => errors.push(text), send: (out: unknown) => sent.push(out), status: (s: { text?: string; fill?: string; shape?: string }) => { statuses.push(String(s.text ?? '')); marks.push(`${s.fill}/${s.shape}`); } },
   });
   runInContext(`(function(){${IEC104_INITIALIZE}})()`, context);
   const run = (msg: Record<string, unknown>) => { context.msg = msg; return runInContext(`(function(msg){${script}})(msg)`, context); };
@@ -36,7 +36,7 @@ function harness(sources: [string, string, string?][], options: Partial<{ giMs: 
   const tick = () => run({ _tleIec104Poll: true });
   /** Connects and completes STARTDT; returns the interrogation frames the client sent. */
   const start = () => { tick(); return run({ payload: U(0x0b) }); };
-  return { plan, run, fire, tick, start, timers, errors, sent, statuses, context, clock };
+  return { plan, run, fire, tick, start, timers, errors, sent, statuses, marks, context, clock };
 }
 
 test('STARTDT, then general and counter interrogation with the standard encoding', () => {
@@ -49,6 +49,20 @@ test('STARTDT, then general and counter interrogation with the standard encoding
   assert.equal(hex(started[0]), '680e0000000064010600010000000014' + '680e0200000065010600010000000005');
   assert.equal(h.timers.size, 1, 'only the t1 acknowledgement timer is armed');
   assert.equal(h.statuses.at(-1), '数据传输已启动');
+  assert.equal(h.marks.at(-1), 'green/ring', 'a dot is kept for a completed interrogation');
+});
+
+test('a completed interrogation sets a dot status: green when every object arrived, yellow otherwise', () => {
+  const all = harness([['1', 'a'], ['2', 'b']]);
+  all.start();
+  all.run({ payload: Buffer.concat([I(0, 1, 100, 7, [[0, [20]]]), I(1, 1, 13, 20, [[1, [...f32(1), 0]], [2, [...f32(2), 0]]]), I(2, 1, 100, 10, [[0, [20]]])]) });
+  assert.deepEqual([all.statuses.at(-1), all.marks.at(-1)], ['总召唤完成', 'green/dot']);
+  const partial = harness([['1', 'a'], ['2', 'b'], ['3', 'c']], { ciMs: 900000 });
+  partial.start();
+  partial.run({ payload: Buffer.concat([I(0, 2, 100, 7, [[0, [20]]]), I(1, 2, 13, 20, [[1, [...f32(1), 0]]]), I(2, 2, 100, 10, [[0, [20]]])]) });
+  assert.equal(partial.marks.at(-1), 'green/ring', 'counter interrogation is still outstanding');
+  partial.run({ payload: Buffer.concat([I(3, 2, 101, 7, [[0, [5]]]), I(4, 2, 101, 10, [[0, [5]]])]) });
+  assert.deepEqual([partial.statuses.at(-1), partial.marks.at(-1)], ['2 个信息对象未收到', 'yellow/dot']);
 });
 
 test('interrogation answers, SQ sequences, split and merged APDUs and every supported type form one snapshot', () => {
