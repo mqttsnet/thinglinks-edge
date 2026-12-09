@@ -124,6 +124,6 @@ const status=msg.statusCode;
 const quality=typeof status==='number'?status:status && status.value;
 if(!Number.isInteger(quality)||quality<0||quality>0xffffffff||(quality>>>30)!==0){node.error('OPC UA 数据质量未确认或非 Good',msg);return null;}
 const config={format:'json',nodeId:${JSON.stringify(nodeId)},serviceCode:${JSON.stringify(serviceCode)},
-  points:selected.map(mapping=>({...mapping,source:'value',dataType:mapping.dataType==='Boolean'?'boolean':mapping.dataType==='String'?'string':'number'}))};
+  points:selected.map(mapping=>({...mapping,source:'value',float32:mapping.dataType==='Float',dataType:mapping.dataType==='Boolean'?'boolean':mapping.dataType==='String'?'string':'number'}))};
 msg.payload={value:msg.payload};\n${FLOAT32_DECIMAL}\n${BODY}`;
 }

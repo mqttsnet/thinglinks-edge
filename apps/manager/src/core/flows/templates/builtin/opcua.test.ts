@@ -79,3 +79,13 @@ test('subscription health interval is configurable, explicitly disabled at zero,
  for(const n of [-1,0.5,86401])assert.throws(()=>build('subscribe',n));
  assert.match(opcuaRecipe.notes.join('\n'),/关闭.*新.*通知/);
 });
+
+test('compatibility OPC UA Float readings drop the float32 binary tail; Double readings are untouched', async () => {
+  const { default: vm } = await import('node:vm');
+  const result = renderBuiltinTemplate(opcuaRecipe.id, configuration({ points: [point('ns=1;s=Temp', 'Float'), point('ns=1;s=Flow', 'Double', { property: 'flow' })] }))!;
+  const decode = String(result.flows.find(node => node.id === 'decode')?.func);
+  const run = (topic: string, payload: number) => vm.runInNewContext(`(function(){${decode}})()`,
+    { msg: { topic, payload, statusCode: 0 }, Buffer, node: { error: (error: string) => { throw new Error(error); } } }) as { payload: Record<string, unknown> };
+  assert.equal(run('ns=1;s=Temp;datatype=Float', Math.fround(21.3)).payload.temperature, 21.3);
+  assert.equal(run('ns=1;s=Flow;datatype=Double', 0.1 + 0.2).payload.flow, 0.1 + 0.2);
+});

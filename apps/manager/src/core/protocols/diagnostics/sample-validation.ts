@@ -2,6 +2,7 @@ import { controlledOpcuaRecipe } from '../../flows/templates/builtin/opcua-contr
 import { host } from '../../flows/templates/builtin/common.ts';
 import { normalizeOpcuaNodeId, opcuaEndpoint, s7ScalarAddress, validateS7Points } from '../../flows/templates/industrial-address.ts';
 import { validateParameters } from '../../flows/templates/parameters.ts';
+import { float32Decimal } from '../../flows/templates/float32.ts';
 import { DiagnosticError, type OpcuaDiagnosticConnection, type S7DiagnosticConnection, type SampleDiagnosticPoint, type DiagnosticSampleValue } from './types.ts';
 import { opcuaStatusError } from './point-status.ts';
 
@@ -73,6 +74,9 @@ export function validateSampleResult(protocol: 's7' | 'opcua', connection: S7Dia
       return { source: expected.source, dataType: expected.dataType, quality: 'bad', error: opcuaStatusError(row.status) };
     }
     if (Object.keys(row).some(key => !['source', 'dataType', 'raw', 'quality'].includes(key)) || row.quality !== 'good' || !sampleValueValid(row.raw, type)) throw new DiagnosticError('INVALID_CALLBACK', '样本身份、类型或质量与本次读取不一致');
-    return { source: expected.source, dataType: expected.dataType, raw: row.raw, quality: 'good' };
+    // Match deployed flows: float32 sources report their shortest decimal, not the double's binary tail.
+    const float32 = protocol === 's7' ? s7ScalarAddress(expected.source).float32 : expected.dataType === 'Float';
+    const raw = float32 && typeof row.raw === 'number' ? float32Decimal(row.raw) : row.raw;
+    return { source: expected.source, dataType: expected.dataType, raw, quality: 'good' };
   });
 }

@@ -152,3 +152,16 @@ test('only the compatibility OPC UA driver may report a bad point row', () => {
   assert.throws(() => validation.validateSampleResult('opcua', compat, [{ ...bad, status: 'Good' }]));
   assert.throws(() => validation.validateSampleResult('opcua', compat, [{ ...bad, raw: 5 }]));
 });
+
+test('accepted samples report S7 REAL and OPC UA Float as their shortest float32 decimal', () => {
+  const s7Connection = validation.validateSampleConnection('s7', { ...s7, points: [{ source: 'DB1,REAL0', dataType: 'number' }, { source: 'DB1,DINT4', dataType: 'number' }] });
+  const s7Values = validation.validateSampleResult('s7', s7Connection, [
+    { source: 'DB1,REAL0', dataType: 'number', raw: Math.fround(21.3), quality: 'good' },
+    { source: 'DB1,DINT4', dataType: 'number', raw: 123456789, quality: 'good' }]);
+  assert.deepEqual(s7Values.map(value => value.raw), [21.3, 123456789]);
+  const opcConnection = validation.validateSampleConnection('opcua', { ...opc, points: [{ source: 'ns=2;s=Temp', dataType: 'Float' }, { source: 'ns=2;s=Flow', dataType: 'Double' }] });
+  const opcValues = validation.validateSampleResult('opcua', opcConnection, [
+    { source: 'ns=2;s=Temp', dataType: 'Float', raw: Math.fround(-0.1), quality: 'good' },
+    { source: 'ns=2;s=Flow', dataType: 'Double', raw: 0.1 + 0.2, quality: 'good' }]);
+  assert.deepEqual(opcValues.map(value => value.raw), [-0.1, 0.1 + 0.2]);
+});
