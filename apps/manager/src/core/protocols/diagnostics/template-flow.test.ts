@@ -285,6 +285,8 @@ const pushes: Record<string, Record<string, unknown>> = {
       point('model', 'model', 'string'), point('data.text', 'text')] },
   'builtin:tcp': { ...identity, mode: 'server', port: 15001, framing: 'fixed', frameLength: 8, format: 'binary',
     points: [point('0', 'a', 'uint16be'), point('0', 'b', 'int16le'), point('2', 'c', 'float32be'), point('4', 'd', 'uint32le')] },
+  'builtin:hj212': { ...identity, port: 9012, points: [point('a34004-Rtd', 'pm25'), point('a01002-Rtd', 'humidity'), point('SB1-RS', 'running', 'boolean'),
+    point('a34004-Flag', 'flag', 'string'), point('2061:a34004-Avg', 'pm25Hour')] },
   'builtin:udp': { ...identity, port: 15002, format: 'binary', points: [point('0', 'a', 'uint16be'), point('2', 'b', 'float32swap'), point('8', 'c', 'uint32be')] },
 };
 const pushConnection = (templateId: string, parameters = pushes[templateId]) => validateTemplateConnection({ templateId, parameters });
@@ -380,6 +382,31 @@ test('an MQTT trial decodes each JSON point on its own and tells a dead broker f
     { _tleDiagnostic: { taskId: 'other', readerId: 'x', kind: 'claim', attempt: 1 }, payload: Buffer.from('{"model":"not data"}') },
     { error: { message: 'boom', source: { id: 'reader1' } }, payload: Buffer.from('{"model":"not data"}') }]);
   assert.deepEqual(retained.body(retained.started).values, { 0: 230, 3: 'MX-1' }, 'the first early message, decoded as the read starts');
+});
+
+test('an HJ 212 trial copies the receiver, parser and answer, and names each field', () => {
+  const nodes = buildPush('builtin:hj212').flow.nodes as FlowNode[];
+  const reader = nodes.find(node => node.id === 'reader1')!, parser = nodes.find(node => node.id === 'tld-task1-hj212-server')!;
+  assert.deepEqual([reader.type, reader.server, reader.port, reader.wires], ['tcp in', 'server', '9012', [['tld-task1-hj212-server']]]);
+  assert.deepEqual(parser.wires, [['tld-task1-ack'], ['tld-task1-control']]);
+  assert.match(String(parser.initialize), /trial:true/);
+  assert.deepEqual(nodes.find(node => node.id === 'tld-task1-ack')!.beserver, 'reply');
+  assert.deepEqual(nodes.find(node => node.type === 'catch')!.scope, ['reader1', 'tld-task1-hj212-server', 'tld-task1-ack', 'tld-task1-claim', 'tld-task1-result']);
+  assert.deepEqual(templateTrialRequirements(pushConnection('builtin:hj212')), []);
+
+  const c = listenController('builtin:hj212');
+  c.run({ status: { source: { id: 'reader1' }, text: '1', event: 'connect' } });
+  const body = c.body(c.run({ payload: { raw_0: 35.2, raw_1: 'abc', raw_2: '2', raw_3: 'N' }, _session: { id: 's1' } }));
+  const result = templateDiagnosticResult(pushConnection('builtin:hj212'), { ...body, durationMs: 4 });
+  assert.deepEqual(result.points.map(p => [p.quality, p.raw, p.error?.detail]), [
+    ['good', 35.2, undefined], ['bad', 'abc', '值 "abc" 不能按数值解析'], ['bad', '2', '值 "2" 不是布尔值（只接受 true、false、0、1）'], ['good', 'N', undefined],
+    ['bad', undefined, '收到的数据中没有这个字段']]);
+  const crc = listenController('builtin:hj212');
+  const failed = crc.body(crc.run({ error: { message: 'HJ 212 数据包无效：CRC 校验失败（包内 0000，计算 1C80）', source: { id: 'tld-task1-hj212-server' } } }));
+  assert.deepEqual([failed.errorCode, failed.errorDetail], ['INVALID_RESPONSE', 'HJ 212 数据包无效：CRC 校验失败（包内 0000，计算 1C80）']);
+  const nobody = listenController('builtin:hj212');
+  nobody.advance(60000);
+  assert.match(String(nobody.body(nobody.run({ _tleDiagnosticTick: true })).errorDetail), /^60 秒内没有数采仪连接实例 TCP 9012 端口/);
 });
 
 test('TCP and UDP trials decode binary points by offset and name a short frame', () => {

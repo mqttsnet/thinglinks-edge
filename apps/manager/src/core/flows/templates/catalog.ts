@@ -16,6 +16,7 @@ import { finsRecipe, mcRecipe } from './builtin/plc.ts';
 import { bacnetRecipe } from './builtin/bacnet.ts';
 import { dlt645Recipe } from './builtin/dlt645.ts';
 import { enipRecipe } from './builtin/enip.ts';
+import { hj212Recipe } from './builtin/hj212.ts';
 import { iec104Recipe } from './builtin/iec104.ts';
 import { coapRecipe } from './builtin/coap.ts';
 import { binaryTypes, scalarTypes } from './builtin/common.ts';
@@ -41,6 +42,7 @@ const recipes: TemplateRecipe[] = [
   dlt645Recipe,
   iec104Recipe,
   coapRecipe,
+  hj212Recipe,
   controlledOpcuaRecipe,
 ].map((recipe) => {
   const controls = controlParameters(recipe.protocols[0]!, recipe.controlSupported);
