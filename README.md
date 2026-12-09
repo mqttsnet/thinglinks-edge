@@ -42,7 +42,7 @@ is the slice being built out first.
 
 [![ThingLinks Edge product architecture](docs/images/architecture/edge-product.svg)](docs/images/architecture/edge-product.svg)
 
-Select the diagram to view it at full size. Diagram labels are in Chinese. Candidate protocols and conditional capabilities are not delivery guarantees.
+Select the diagram to view it at full size. Diagram labels are in Chinese. Items marked as pending, unsupported or conditional are not delivery guarantees.
 
 ## Core Features
 

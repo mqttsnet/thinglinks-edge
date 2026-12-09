@@ -39,7 +39,7 @@ Node-RED 多实例托管是**其中一个能力**，不是产品全部，只是�
 
 [![ThingLinks Edge 产品架构](docs/images/architecture/edge-product.svg)](docs/images/architecture/edge-product.svg)
 
-点击架构图可查看原尺寸。图中的“扩展候选”“待完善”和条件限制属于能力边界，不能视为全部已交付。
+点击架构图可查看原尺寸。图中的“待完善”“暂不支持”和条件限制属于能力边界，不能视为全部已交付。
 
 ## 核心能力
 
