@@ -105,8 +105,8 @@ test('sample previews drop the same binary floating-point tails as the deployed 
 });
 
 test('native templates trial-read their whole parameter set; rows map back by point index', () => {
-  assert.deepEqual(['builtin:mc', 'builtin:fins', 'builtin:bacnet', 'builtin:dlt645', 'builtin:iec104', 'builtin:coap'].map(templateTrialSupported), [true, true, true, true, true, true]);
-  assert.equal(templateTrialSupported('builtin:snmp'), false);
+  assert.deepEqual(['builtin:mc', 'builtin:fins', 'builtin:bacnet', 'builtin:dlt645', 'builtin:iec104', 'builtin:coap', 'builtin:snmp', 'builtin:http-poll'].map(templateTrialSupported), Array(8).fill(true));
+  assert.deepEqual(['builtin:tcp', 'builtin:udp', 'builtin:mqtt', 'builtin:http-receive'].map(templateTrialSupported), [false, false, false, false], 'devices that push have nothing to read once');
   const values = { nodeId: 'sub-01', host: '192.0.2.80', points: [{ source: '1001', property: 'uaKv', dataType: 'number', scale: 1, offset: 0 },
     { source: '1001', property: 'uaV', dataType: 'number', scale: 1000, offset: 0 }, { source: '1', property: 'breaker', dataType: 'boolean', scale: 1, offset: 0 }] };
   assert.deepEqual(templateSampleRequest('builtin:iec104', values), { templateId: 'builtin:iec104', parameters: values });

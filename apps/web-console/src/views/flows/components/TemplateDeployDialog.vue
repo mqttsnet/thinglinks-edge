@@ -63,9 +63,8 @@ const formBusy = computed(() => busy.value || diagnosticActive.value);
 const sampleProtocol = computed<SampleProtocol | null>(() => sparseModbus.value ? 'modbus-points' : otherProtocol.value === 'builtin:s7' ? 's7' : otherProtocol.value.startsWith('builtin:opcua') ? 'opcua'
   : templateTrialSupported(otherProtocol.value) ? 'template' : null);
 const sampleParameters = computed(() => sampleProtocol.value === 'opcua' ? { ...parameters.value, driver: otherProtocol.value === 'builtin:opcua-controlled' ? 'tier0' : 'compat' } : parameters.value);
-// 原生模板试读只用 Node-RED 内置节点，实例状态可读即可
-const sampleReady = computed(() => sampleProtocol.value === 'template' ? Boolean(inventory.value?.ok)
-  : readerReady.value && (sampleProtocol.value !== 's7' || Boolean(inventory.value?.ok && inventory.value.modules.some(module => module.types.includes('s7 control')))));
+// 模板试读与部署用同一组组件（如 SNMP 组件），S7 另需 s7 control 节点
+const sampleReady = computed(() => readerReady.value && (sampleProtocol.value !== 's7' || Boolean(inventory.value?.ok && inventory.value.modules.some(module => module.types.includes('s7 control')))));
 const readerReady = computed(() => protocolReaderReady(target.value, inventory.value));
 function onShow(show: boolean) { if (!diagnosticActive.value) modalSession.value.onUpdateShow(show); }
 const feedback = computed(() => preview.value ? deploymentFeedback(preview.value, deploymentEligible.value, applying.value) : null);

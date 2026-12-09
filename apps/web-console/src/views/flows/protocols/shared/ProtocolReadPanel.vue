@@ -119,7 +119,7 @@ function cancel() { readAll.stop(); void session.cancel(); }
     <p v-if="protocol === 'template'" class="hint">{{ t('protocols.readPanel.templateIntro', { points: batchInfo?.points ?? 0 }) }}</p>
     <p v-else-if="batchInfo" class="hint">{{ t('protocols.readPanel.allPoints', batchInfo) }}</p>
     <p v-else class="hint">{{ t('protocols.readPanel.planIntro') }}</p>
-    <p v-if="!instanceId" class="hint">{{ t('protocols.readPanel.selectInstance') }}</p><p v-else-if="!canRead" class="hint">{{ t('protocols.readPanel.needPermission') }}</p><p v-else-if="!ready" class="hint">{{ t(protocol === 'template' ? 'protocols.readPanel.needInventory' : 'protocols.readPanel.needComponents') }}</p>
+    <p v-if="!instanceId" class="hint">{{ t('protocols.readPanel.selectInstance') }}</p><p v-else-if="!canRead" class="hint">{{ t('protocols.readPanel.needPermission') }}</p><p v-else-if="!ready" class="hint">{{ t('protocols.readPanel.needComponents') }}</p>
     <div v-if="protocol === 'modbus-points'" class="plan">
       <NButton size="small" :disabled="disabled || active || !instanceId || !canRead" :loading="planning" @click="inspectPlan">{{ t('protocols.readPanel.generatePlan') }}</NButton>
       <NAlert v-if="planError" type="warning" :bordered="false" class="notice">{{ planError }}</NAlert>
