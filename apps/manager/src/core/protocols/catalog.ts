@@ -79,7 +79,7 @@ export const PROTOCOL_COMPONENTS: readonly ProtocolDefinition[] = [
   { ...base('bacnet', 'BACnet/IP', ['udp in', 'udp out']), category: 'building',
     description: 'Node-RED 内置 UDP 节点 + 模板内的 BACnet 读取状态机，无需安装第三方组件',
     notes: ['只读 ReadPropertyMultiple / ReadProperty，按 IP 单播访问设备；设备应答须能回到实例主机。', '设备地址、网络可达性和实际数据需现场验证。'] },
-  { ...base('dlt645', 'DL/T 645-2007 电能表', ['tcp request']), category: 'power',
+  { ...base('dlt645', 'DL/T 645 电能表（2007 / 1997）', ['tcp request']), category: 'power',
     description: 'Node-RED 内置 TCP 节点 + 模板内的 DL/T 645 读取状态机，经串口服务器访问 RS-485 电表，无需安装第三方组件',
     notes: ['只读数据项读取（控制码 11H）；串口服务器须工作在 TCP 服务器、透明传输模式。', '电表地址、串口参数和实际数据需现场验证。'] },
   { ...base('iec104', 'IEC 60870-5-104', ['tcp request']), category: 'power',

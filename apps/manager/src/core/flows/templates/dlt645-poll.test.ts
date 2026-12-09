@@ -23,9 +23,9 @@ test('read frames match the published DL/T 645-2007 layout', () => {
   assert.throws(() => dlt645PollScript({ timeoutMs: 1000, address: ADDRESS, requests: [] }), /至少/);
 });
 
-function harness(sources: string[], address = ADDRESS) {
-  const plan = buildDlt645Plan(sources.map((source, i) => point(source, `p${i}`)), 't');
-  const script = dlt645PollScript({ timeoutMs: 1000, address, requests: dlt645Requests(plan, address, 4) });
+function harness(sources: string[], address = ADDRESS, version: '2007' | '1997' = '2007') {
+  const plan = buildDlt645Plan(sources.map((source, i) => point(source, `p${i}`)), 't', version);
+  const script = dlt645PollScript({ timeoutMs: 1000, address, requests: dlt645Requests(plan, address, 4, version), version });
   const timers = new Map<number, () => void>(); let nextTimer = 1;
   const errors: string[] = [], sent: unknown[] = [], statuses: string[] = [];
   const context = createContext({
@@ -121,4 +121,35 @@ test('finalize clears the pending timer', () => {
   h.poll(); assert.equal(h.timers.size, 1);
   runInContext(`(function(){${DLT645_POLL_FINALIZE}})()`, h.context);
   assert.equal(h.timers.size, 0);
+});
+
+test('DL/T 645-1997 reads with control 01H and 2-byte identifiers; 81H answers decode and C1H fails one item', () => {
+  // The frame published in countless meter manuals: broadcast-style AA address, 9010 total forward active energy.
+  assert.equal(dlt645ReadFrame('AAAAAAAAAAAA', '9010', 4, '1997'), 'fefefefe68aaaaaaaaaaaa68010243c3d516');
+  assert.equal(dlt645ReadFrame(ADDRESS, 'B611', 0, '1997'), frame(0x01, di('B611')).toString('hex'));
+  const h = harness(['9010', 'B611', 'B621', 'C032/XXXXXXXXXXXX', 'B650'], ADDRESS, '1997');
+  const answer97 = (item: string, value: number[]) => frame(0x81, [...di(item), ...value]);
+  const first = h.poll();
+  const sentDi = (out: unknown) => {
+    const bytes = ((out as unknown[])[0] as { payload: Buffer }).payload, start = bytes.indexOf(0x68);
+    assert.deepEqual([bytes[start + 8], bytes[start + 9]], [0x01, 0x02]);
+    return [...bytes.subarray(start + 10, start + 12)].map(byte => ((byte - 0x33) & 0xff).toString(16).padStart(2, '0')).reverse().join('').toUpperCase();
+  };
+  assert.equal(sentDi(first), '9010');
+  assert.equal(h.run({ payload: frame(0x01, di('9010')) }), null, 'the serial server echo is ignored');
+  assert.equal(h.run({ payload: frame(0x91, [...di('00010000'), ...bcd('12345678')]) }), null, 'a 2007 answer is not ours');
+  assert.equal(sentDi(h.run({ payload: answer97('9010', bcd('00456789')) })), 'B611');
+  assert.equal(sentDi(h.run({ payload: answer97('B611', bcd('0229')) })), 'B621');
+  assert.equal(sentDi(h.run({ payload: answer97('B621', bcd('0512')) })), 'C032');
+  assert.equal(sentDi(h.run({ payload: frame(0xc1, [0x02]) })), 'B650', 'an abnormal answer fails only its item');
+  const done = h.run({ payload: answer97('B650', bcd('0956')) });
+  assert.deepEqual(JSON.parse(JSON.stringify(done[1].payload)), { raw_0: 4567.89, raw_1: 229, raw_2: 5.12, raw_4: 0.956 });
+  assert.deepEqual(h.errors, ['DLT645_ERROR: 1 个数据项读取失败：DI C032 数据标识错（电表不支持该数据项）']);
+  // Other 1997 error bits name the cause; unknown bits show the raw error byte.
+  for (const [code, text] of [[0x04, '密码错'], [0x01, '非法数据'], [0x10, '错误字 0x10']] as const) {
+    const g = harness(['9010'], ADDRESS, '1997');
+    g.poll();
+    g.run({ payload: frame(0xc1, [code]) });
+    assert.match(g.errors.at(-1)!, new RegExp(`正向有功总电能 .*${text}`));
+  }
 });

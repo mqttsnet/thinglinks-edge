@@ -53,3 +53,49 @@ test('plan reads each identifier once, keeps table order and names rows in error
   const many = [...Array.from({ length: MAX_DLT645_REQUESTS }, (_, i) => point(`0001${i.toString(16).padStart(2, '0')}00`, `p${i}`)), point('00020000', 'extra')];
   assert.throws(() => buildDlt645Plan(many, 't'), /超过 64 个/);
 });
+
+test('DL/T 645-1997 identifiers are 4 hex digits DI1 DI0 with the 1997 formats', () => {
+  const cases: [string, number, number, string][] = [
+    ['9010', 4, 2, '正向有功总电能'],
+    ['9020', 4, 2, '反向有功总电能'],
+    ['9013', 4, 2, '正向有功费率3电能'],
+    ['9410', 4, 2, '正向有功总电能（上月）'],
+    ['9810', 4, 2, '正向有功总电能（上上月）'],
+    ['9110', 4, 2, '正向无功总电能'],
+    ['9130', 4, 2, '一象限无功总电能'],
+    ['A010', 3, 4, '正向有功总最大需量'],
+    ['A410', 3, 4, '正向有功总最大需量（上月）'],
+    ['B611', 2, 0, 'A相电压'],
+    ['B613', 2, 0, 'C相电压'],
+    ['B622', 2, 2, 'B相电流'],
+    ['B630', 3, 4, '总有功功率'],
+    ['B631', 3, 4, 'A相有功功率'],
+    ['B640', 2, 2, '总无功功率'],
+    ['B650', 2, 3, '总功率因数'],
+  ];
+  for (const [di, bytes, decimals, label] of cases) {
+    assert.deepEqual(dlt645Item(di, '1997'), { di, format: { bytes, decimals, signed: false }, label }, di);
+  }
+  assert.equal(dlt645Item(' b6 11 ', '1997').di, 'B611', 'spaces and case are normalized');
+  assert.deepEqual(dlt645Item('B214/XXXXXX', '1997'), { di: 'B214', format: { bytes: 3, decimals: 0, signed: false }, label: 'DI B214' });
+  assert.deepEqual(dlt645Item('B630/-XX.XXXX', '1997').format, { bytes: 3, decimals: 4, signed: true }, 'a sign bit is the user\'s call');
+  for (const [source, message] of [
+    ['901F', /数据块/], ['9FFF', /数据块/], ['C032', /DI\/XXX/], ['B614', /DI\/XXX/], ['9070', /DI\/XXX/], ['00010000', /4 位.*2007/], ['901', /4 位/], ['', /4 位/],
+  ] as const) assert.throws(() => dlt645Item(source, '1997'), message, String(source));
+  assert.throws(() => dlt645Item('9010'), /8 位.*1997/, 'a 1997 identifier in a 2007 template points at the version');
+  assert.throws(() => dlt645Item('9010', '2003' as never), /规约版本/);
+});
+
+test('DL/T 645-1997 addresses may keep the AA padding the meter stores', () => {
+  assert.equal(meterAddress('AAAA12345678', '1997'), 'AAAA12345678');
+  assert.equal(meterAddress('12345678', '1997'), '000012345678');
+  assert.equal(meterAddress('AAAAAAAAAAAA', '1997'), 'AAAAAAAAAAAA');
+  for (const value of ['AA12345678', '12AA34567890', 'AAAA1234567A', '999999999999']) assert.throws(() => meterAddress(value, '1997'), /表地址/, value);
+  assert.throws(() => meterAddress('AAAA12345678'), /表地址/, '2007 keeps zero padding only');
+});
+
+test('a 1997 plan reads 2-byte identifiers and keeps aliases per identifier', () => {
+  const plan = buildDlt645Plan([point('9010', 'energy'), point('B611', 'ua'), point('9010', 'energyMwh', { scale: 0.001 })], 'telemetry', '1997');
+  assert.deepEqual(plan.requests.map(request => [request.di, request.aliases, request.format.bytes]), [['9010', ['raw_0'], 4], ['B611', ['raw_1'], 2]]);
+  assert.throws(() => buildDlt645Plan([point('9010', 'a'), point('00010000', 'b')], 't', '1997'), /点位第 2 行（b）：.*2007/);
+});

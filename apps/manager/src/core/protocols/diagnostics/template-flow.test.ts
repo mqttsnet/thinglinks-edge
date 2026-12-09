@@ -474,3 +474,16 @@ test('trial row errors name the row by position, never the placeholder property'
   assert.throws(() => validateTemplateConnection({ templateId: 'builtin:dlt645', parameters: meter }),
     (error: unknown) => error instanceof DiagnosticError && /^点位第 2 行：未内置数据标识 04000401/.test(error.message) && !/（p\d+）/.test(error.message));
 });
+
+test('a DL/T 645-1997 meter trial-reads with the 1997 frame and its own budget', () => {
+  const parameters = { host: 'serial-gw', port: 8899, meterAddress: 'AAAA12345678', version: '1997', timeoutMs: 1500,
+    points: [point('9010', 'energy'), point('B611', 'ua'), point('9010', 'energyMwh', 'number', 0.001)] };
+  const connection = validateTemplateConnection({ templateId: 'builtin:dlt645', parameters });
+  assert.equal(connection.parameters.version, '1997');
+  const { flow } = buildTemplateDiagnosticFlow({ taskId: 'task1', readerId: 'reader1', expiresAt: 400000, connection });
+  const client = flow.nodes.find(node => node.type === 'function' && /__tleDlt645Poll/.test(String(node.func)))!;
+  assert.match(String(client.func), /"code":1,"diBytes":2,"v1997":true/);
+  assert.equal(templateReadDurationMs(connection), 2 * (2 * 1500) + 5000, 'two identifiers, one timeout each, doubled for a round');
+  assert.throws(() => validateTemplateConnection({ templateId: 'builtin:dlt645', parameters: { ...parameters, version: '2007', meterAddress: '12345678' } }),
+    (error: unknown) => error instanceof DiagnosticError && /4 位标识属于 DL\/T 645-1997/.test(error.message));
+});

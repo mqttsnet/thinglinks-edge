@@ -1,20 +1,24 @@
 import { TemplateError } from '../types.ts';
-import type { Dlt645Plan, Dlt645Request } from './dlt645-address.ts';
+import { dlt645Version, type Dlt645Plan, type Dlt645Request, type Dlt645Version } from './dlt645-address.ts';
 
 const pairs = (hex: string) => (hex.match(/../g) ?? []).map(pair => parseInt(pair, 16));
 
-/** DL/T 645-2007 read (control 11H): address and DI low byte first, data +33H, checksum over 68H..data. */
-export function dlt645ReadFrame(address: string, di: string, preamble: number): string {
-  const body = [0x68, ...pairs(address).reverse(), 0x68, 0x11, 0x04, ...pairs(di).reverse().map(byte => (byte + 0x33) & 0xff)];
+/** Read-data control code: 2007 11H with a 4-byte DI, 1997 01H with a 2-byte DI. */
+const READ_CODE: Record<Dlt645Version, number> = { '2007': 0x11, '1997': 0x01 };
+
+/** Read request: address and DI low byte first, data +33H, checksum over 68H..data. */
+export function dlt645ReadFrame(address: string, di: string, preamble: number, version: Dlt645Version = '2007'): string {
+  const id = pairs(di).reverse().map(byte => (byte + 0x33) & 0xff);
+  const body = [0x68, ...pairs(address).reverse(), 0x68, READ_CODE[dlt645Version(version)], id.length, ...id];
   const checksum = body.reduce((sum, byte) => sum + byte, 0) & 0xff;
   return Buffer.from([...Array<number>(preamble).fill(0xfe), ...body, checksum, 0x16]).toString('hex');
 }
 
 export interface Dlt645PollRequest extends Dlt645Request { frame: string; diHex: string }
 
-export function dlt645Requests(plan: Dlt645Plan, address: string, preamble: number): Dlt645PollRequest[] {
+export function dlt645Requests(plan: Dlt645Plan, address: string, preamble: number, version: Dlt645Version = '2007'): Dlt645PollRequest[] {
   if (!Number.isSafeInteger(preamble) || preamble < 0 || preamble > 4) throw new TemplateError('前导字节 FE 的个数应为 0–4');
-  return plan.requests.map(request => ({ ...request, frame: dlt645ReadFrame(address, request.di, preamble),
+  return plan.requests.map(request => ({ ...request, frame: dlt645ReadFrame(address, request.di, preamble, version),
     diHex: Buffer.from(pairs(request.di).reverse()).toString('hex') }));
 }
 
@@ -68,20 +72,22 @@ const decode=(item,bytes)=>{
  const value=Number(digits)/Math.pow(10,item.format.decimals);
  return {value:negative&&value?-value:value};
 };
+// Error byte bits differ: 2007 D1 no requested data, D2 password/unauthorised; 1997 D0 illegal data, D1 wrong identifier, D2 password.
+const reason=code=>meter.v1997?((code&2)?'数据标识错（电表不支持该数据项）':(code&4)?'密码错':(code&1)?'非法数据':''):((code&2)?'无请求数据':(code&4)?'密码错或未授权':'');
 const answer=frame=>{
  const round=state.round,item=meter.requests[round.index],control=frame[8];
  if((control&0x80)===0)return null;
  if(!meter.wildcard&&frame.subarray(1,7).toString('hex')!==meter.addressHex)return null;
- if((control&0x1f)!==0x11)return null;
+ if((control&0x1f)!==meter.code)return null;
  const data=Buffer.from(frame.subarray(10,10+frame[9]).map(byte=>(byte-0x33)&0xff));
  if(control&0x40){
   const code=data.length?data[0]:0;
-  round.failures.push(item.label+' '+((code&2)?'无请求数据':(code&4)?'密码错或未授权':'电表返回异常应答（错误字 0x'+code.toString(16).toUpperCase().padStart(2,'0')+'）'));
+  round.failures.push(item.label+' '+(reason(code)||'电表返回异常应答（错误字 0x'+code.toString(16).toUpperCase().padStart(2,'0')+'）'));
   return next();
  }
- if(data.length<4||data.subarray(0,4).toString('hex')!==item.diHex)return null;
+ if(data.length<meter.diBytes||data.subarray(0,meter.diBytes).toString('hex')!==item.diHex)return null;
  if(control&0x20){round.failures.push(item.label+' 电表要求分帧应答，暂不支持');return next();}
- const result=decode(item,data.subarray(4));
+ const result=decode(item,data.subarray(meter.diBytes));
  if(typeof result==='string')round.failures.push(item.label+' '+result);
  else for(const alias of item.aliases)round.values[alias]=result.value;
  return next();
@@ -126,11 +132,13 @@ for(;;){
  if(result||!state.round||!state.rx)return result;
 }`;
 
-export function dlt645PollScript(config: { timeoutMs: number; address: string; requests: Dlt645PollRequest[] }): string {
+export function dlt645PollScript(config: { timeoutMs: number; address: string; requests: Dlt645PollRequest[]; version?: Dlt645Version }): string {
   if (!Number.isSafeInteger(config.timeoutMs) || config.timeoutMs < 100 || config.timeoutMs > 60000) throw new TemplateError('读取超时应为 100–60000 毫秒');
   if (!config.requests.length) throw new TemplateError('请至少配置一个数据项');
+  const version = dlt645Version(config.version);
   const meter = { timeoutMs: config.timeoutMs, wildcard: /^A{12}$/.test(config.address),
-    addressHex: Buffer.from(pairs(config.address).reverse()).toString('hex'), requests: config.requests };
+    addressHex: Buffer.from(pairs(config.address).reverse()).toString('hex'),
+    code: READ_CODE[version], diBytes: version === '1997' ? 2 : 4, v1997: version === '1997', requests: config.requests };
   return `const meter=${JSON.stringify(meter)};\n${PROGRAM}`;
 }
 

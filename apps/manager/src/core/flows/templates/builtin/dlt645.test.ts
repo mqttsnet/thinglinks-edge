@@ -75,3 +75,14 @@ test('DL/T 645 is a core-node power protocol in the catalogue, with the preview 
   assert.equal(dlt645Recipe.category, 'power');
   assert.equal(getBuiltinTemplate(dlt645Recipe.id)?.flows.find(node => node.type === 'tab')?.disabled, true);
 });
+
+test('DL/T 645-1997 renders 01H read frames, validates 4-digit identifiers and keeps 2007 the default', () => {
+  assert.equal(dlt645Recipe.parameters.find(field => field.key === 'version')?.default, '2007');
+  const client = String(byId(meter({ version: '1997', meterAddress: 'AAAA12345678', points: [point('9010', 'energy'), point('B611', 'ua')], preamble: 0 }).flows, 'dlt645-client').func);
+  assert.match(client, /"addressHex":"78563412aaaa","code":1,"diBytes":2,"v1997":true/);
+  assert.match(client, /"frame":"6878563412aaaa68010243c34116"/);
+  assert.match(String(byId(meter().flows, 'dlt645-client').func), /"code":17,"diBytes":4,"v1997":false/);
+  assert.throws(() => meter({ version: '1997' }), /第 1 行.*4 位.*2007/, 'the 2007 default row is flagged after switching');
+  assert.throws(() => meter({ version: '1997', points: [point('9010', 'energy')], meterAddress: 'AAAA1234567A' }), /表地址/);
+  assert.throws(() => meter({ version: '1998', points: [point('9010', 'energy')] }), /规约版本/);
+});
