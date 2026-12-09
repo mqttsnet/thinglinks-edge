@@ -71,6 +71,14 @@ test('MC and FINS reviews show the configured port, read-only commands and the P
   assert.match(reviewProtocolConnection('builtin:snmp', { host: 'h', version: '2c' }).details.join(' '), /只跳过对应点位/);
 });
 
+test('DL/T 645 review shows the serial server port, meter address, read-only command and serial settings', () => {
+  const review = reviewProtocolConnection('builtin:dlt645', { host: '192.0.2.70', port: 4001, meterAddress: '201912000123', timeoutMs: 1500 });
+  assert.match(review.details.join(' '), /192\.0\.2\.70:4001/);
+  assert.match(review.details.join(' '), /11H.*201912000123.*1500 毫秒/);
+  assert.match(review.warnings.join(' '), /透明传输.*2400/);
+  assert.match(reviewProtocolConnection('builtin:dlt645', { host: 'gw', port: 4001 }).details.join(' '), /表地址 待填写.*2000 毫秒/);
+});
+
 test('BACnet/IP review shows the device port, read-only services, batch size and where replies must arrive', () => {
   const review = reviewProtocolConnection('builtin:bacnet', { host: '192.0.2.60', port: 47808, localPort: 47810, batchSize: 8, timeoutMs: 2000 });
   assert.match(review.details.join(' '), /192\.0\.2\.60:47808/);

@@ -59,6 +59,8 @@ const protocols = {
     mcPlcSetting: 'PLC 须在以太网参数中开放该端口，并选择 MC 协议（SLMP）与二进制代码；模板不会修改 PLC 参数。',
     finsRead: 'FINS/UDP 只发送内存区读取命令（0101），一次一个请求，每块超时 {timeout} 毫秒；应答回到实例的 UDP {localPort} 端口。',
     finsReply: 'PLC 应答须能回到实例主机的 UDP {localPort}；同一实例内的多个 FINS 模板需使用不同的本地端口。',
+    dlt645Read: 'DL/T 645-2007 只发送读数据命令（控制码 11H），表地址 {address}，数据项逐个读取，每个超时 {timeout} 毫秒；超时或应答异常时重建连接。',
+    dlt645SerialServer: '串口服务器须工作在 TCP 服务器、透明传输模式，波特率与校验与电表一致（常见 2400 bps、8E1）；同一 RS-485 总线上的多个模板请求互不协调。',
     bacnetRead: 'BACnet/IP 只发送读取请求（ReadPropertyMultiple，每次最多 {batch} 个属性；设备不支持时改为 ReadProperty），一次一个请求，每个超时 {timeout} 毫秒；应答回到实例的 UDP {localPort} 端口。',
     bacnetReply: '设备应答须能回到实例主机的 UDP {localPort}；部分设备固定应答到 47808。同一实例内的多个 BACnet 模板需使用不同的本地端口；不支持经 BACnet 路由器访问其他网络的设备。',
     snmpCommunity: '团体名会明文保存在流程中：只使用只读团体名，并在设备上限制允许访问的来源地址。',

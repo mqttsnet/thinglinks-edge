@@ -41,6 +41,7 @@ test('真实内置模板含TCP控制和HTTP轮询的运行期令牌不误报固�
       downlinkEnabled:controlAvailable,commands:[{cmd:'setTemperature',param:'value',property:'temperature'}]};
     // FINS replies are matched by source IPv4 address, so that template accepts no host names.
     if('host' in parameters)parameters.host=['builtin:fins','builtin:bacnet'].includes(id)?'192.0.2.10':'protocol-simulator';
+    if('meterAddress' in parameters)parameters.meterAddress='000000000001';
     if('commandHost' in parameters)parameters.commandHost='protocol-simulator';
     if('url' in parameters)parameters.url='http://protocol-simulator:18080/data';
     if('endpoint' in parameters)parameters.endpoint='opc.tcp://protocol-simulator:4840';if('topic' in parameters)parameters.topic='devices/plc-1/telemetry';

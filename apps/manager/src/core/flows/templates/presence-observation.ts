@@ -1,5 +1,5 @@
 /** Only native transport observations belong here; decoding and Manager delivery errors are excluded by wiring. */
-export type ObservedProtocol = 's7' | 'modbus' | 'http-poll' | 'tcp-client' | 'tcp-server' | 'push' | 'opcua' | 'opcua-secure' | 'snmp' | 'plc-poll' | 'bacnet';
+export type ObservedProtocol = 's7' | 'modbus' | 'http-poll' | 'tcp-client' | 'tcp-server' | 'push' | 'opcua' | 'opcua-secure' | 'snmp' | 'plc-poll' | 'bacnet' | 'dlt645';
 
 const PREFIX = `const status=msg.status;
 const text=typeof status==='string'?status:status&&typeof status.text==='string'?status.text:'';
@@ -57,6 +57,9 @@ if(/^PLC_(?:TIMEOUT|RESPONSE|CONNECT_FAILED): /.test(detail))return {unavailable
   // BACnet read state machine (bacnet-poll.ts): Error/Reject/Abort answers prove the device is there.
   bacnet: `if(/^BACNET_ERROR: /.test(detail))return {reachable:true};
 if(/^BACNET_(?:TIMEOUT|RESPONSE|SEND_FAILED): /.test(detail))return {unavailable:'candidate',consecutive:true};`,
+  // DL/T 645 read state machine (dlt645-poll.ts): a meter's abnormal answer proves it is on the bus; transport faults count toward offline.
+  dlt645: `if(/^DLT645_ERROR: /.test(detail))return {reachable:true};
+if(/^DLT645_(?:TIMEOUT|RESPONSE|CONNECT_FAILED): /.test(detail))return {unavailable:'candidate',consecutive:true};`,
   opcua: `${CONNECTION_ERROR}
 if(['session closed','disconnected','closed','invalid session'].includes(text)||/^reconnect(?:\\s|$)/.test(text))return {unavailable:'candidate'};
 if(['session active','connected','keepalive','subscribed','active reading','active multiple reading','active subscribed'].includes(text))return {ready:true};`,

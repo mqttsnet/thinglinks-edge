@@ -14,6 +14,7 @@ import { s7Recipe } from './builtin/s7.ts';
 import { snmpRecipe } from './builtin/snmp.ts';
 import { finsRecipe, mcRecipe } from './builtin/plc.ts';
 import { bacnetRecipe } from './builtin/bacnet.ts';
+import { dlt645Recipe } from './builtin/dlt645.ts';
 import { binaryTypes, scalarTypes } from './builtin/common.ts';
 import type { TemplateRecipe } from './types.ts';
 import { controlParameters, attachControlFlow, controlRequirements } from './control-flow.ts';
@@ -33,6 +34,7 @@ const recipes: TemplateRecipe[] = [
   finsRecipe,
   snmpRecipe,
   bacnetRecipe,
+  dlt645Recipe,
   controlledOpcuaRecipe,
 ].map((recipe) => {
   const controls = controlParameters(recipe.protocols[0]!, recipe.controlSupported);

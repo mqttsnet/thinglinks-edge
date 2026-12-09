@@ -6,7 +6,7 @@ export const ONBOARDING_STEPS: ReadonlyArray<{ readonly number: OnboardingStep; 
   { number: 1, label: 'templates.deploy.steps.connect' }, { number: 2, label: 'templates.deploy.steps.points' },
   { number: 3, label: 'templates.deploy.steps.mapping' }, { number: 4, label: 'templates.deploy.steps.deploy' },
 ];
-const protocols = new Set(['builtin:modbus-tcp', 'builtin:modbus-points', 'builtin:tcp', 'builtin:udp', 'builtin:http-poll', 'builtin:http-receive', 'builtin:mqtt', 'builtin:s7', 'builtin:mc', 'builtin:fins', 'builtin:snmp', 'builtin:bacnet', 'builtin:opcua', 'builtin:opcua-controlled']);
+const protocols = new Set(['builtin:modbus-tcp', 'builtin:modbus-points', 'builtin:tcp', 'builtin:udp', 'builtin:http-poll', 'builtin:http-receive', 'builtin:mqtt', 'builtin:s7', 'builtin:mc', 'builtin:fins', 'builtin:snmp', 'builtin:bacnet', 'builtin:dlt645', 'builtin:opcua', 'builtin:opcua-controlled']);
 export function onboardingEnabled(source: string | undefined, editable: boolean): boolean { return editable && Boolean(source && protocols.has(source)); }
 export function onboardingGroups(step: OnboardingStep): string[] {
   return step === 1 ? ['device'] : step === 2 ? ['points'] : step === 3 ? ['cloud', 'points', 'commands'] : ['advanced'];
