@@ -295,8 +295,9 @@ const SUMMARIZE_HISTORY: ToolDefinition = {
 const LIST_ALARM_RULES: ToolDefinition = {
   name: 'list_alarm_rules',
   title: '点位告警规则',
-  description: '列出此令牌可访问实例上的点位告警规则及当前状态：作用点位、类型（threshold 阈值 / rate 变化率 / stale 失联）、比较符与阈值、回差、'
-    + '每分钟变化上限、失联秒数、触发与恢复延时、严重程度、是否启用，以及 normal / pending / active 状态、是否已确认、抑制到何时。可按实例筛选。',
+  description: '列出此令牌可访问实例上的点位告警规则及当前状态：作用点位、类型（threshold 阈值 / rate 变化率 / stale 失联 / anomaly 异常检测）、比较符与阈值、回差、'
+    + '每分钟变化上限、失联秒数、触发与恢复延时、严重程度、是否启用，以及 normal / pending / active 状态、是否已确认、抑制到何时。'
+    + '异常检测规则另有灵敏度、启用的检测器（spike 突变 / stuck 卡死 / profile 时段偏离）和学习状态（learning 字段）；学到的正常范围用 get_point_baseline 查。可按实例筛选。',
   scope: 'alerts:read',
   inputSchema: { type: 'object', properties: { instanceId: ID }, additionalProperties: false },
   async run(args, access, deps) {
@@ -314,9 +315,38 @@ const LIST_ALARM_RULES: ToolDefinition = {
         delaySec: r.delaySec, recoverySec: r.recoverySec, severity: r.severity, updatedAt: r.updatedAt,
         status: state?.status ?? 'normal', triggeredAt: state?.triggeredAt ?? null,
         acknowledged: Boolean(state?.acknowledgedAt), suppressedUntil: state?.suppressedUntil ?? null,
+        ...(r.kind === 'anomaly' ? { sensitivity: r.sensitivity, detectors: r.detectors, learning: state?.anomaly ?? null } : {}),
       };
     });
     return { data: { enabled: true, rules }, summary: { rules: rules.length }, ...(instanceId ? { instanceId } : {}) };
+  },
+};
+
+const GET_POINT_BASELINE: ToolDefinition = {
+  name: 'get_point_baseline',
+  title: '点位学到的正常范围',
+  description: '查看异常检测规则为某个点位学到的基线：点位类别（learning 学习中 / analog 模拟量 / counter 累计量 / discrete 开关或枚举 / constant 恒定，'
+    + '后两类不做检测）、学了多久、各检测器是否已可用，以及最近 24 个钟点每小时的正常范围（hours，按本地钟点 0–23；时段偏离学满 7 天后才有）。'
+    + '累计量的范围是每分钟增量。用来判断一条异常告警是真实偏离还是基线还没学好。点位上没有异常检测规则时 items 为空。',
+  scope: 'field:read',
+  inputSchema: {
+    type: 'object',
+    properties: { instanceId: ID, nodeId: ID, tagId: ID, serviceCode: { ...ID, minLength: 0, description: '服务编码；不填匹配任何服务' } },
+    required: ['instanceId', 'nodeId', 'tagId'], additionalProperties: false,
+  },
+  async run(args, access, deps) {
+    onlyKeys(args, ['instanceId', 'nodeId', 'tagId', 'serviceCode']);
+    const instanceId = str(args, 'instanceId', true), nodeId = str(args, 'nodeId', true), tagId = str(args, 'tagId', true);
+    const serviceCode = str(args, 'serviceCode');
+    inScope(access, instanceId);
+    if (!deps.pointAlarms) return { data: { enabled: false, items: [] }, summary: { enabled: false }, instanceId };
+    const items = deps.pointAlarms.rules()
+      .filter((r) => r.kind === 'anomaly' && r.instanceId === instanceId && r.nodeId === nodeId && r.tagId === tagId && (serviceCode === undefined || r.serviceCode === serviceCode))
+      .map((r) => ({
+        rule: { id: r.id, name: r.name, enabled: r.enabled, serviceCode: r.serviceCode, sensitivity: r.sensitivity, detectors: r.detectors },
+        baseline: deps.pointAlarms!.baselineSummary(r),
+      }));
+    return { data: { enabled: true, items }, summary: { rules: items.length, learned: items.filter((i) => i.baseline !== null).length }, instanceId };
   },
 };
 
@@ -488,6 +518,7 @@ export const TOOLS: ToolDefinition[] = [
     },
   },
   SUMMARIZE_HISTORY,
+  GET_POINT_BASELINE,
   {
     name: 'list_alerts',
     title: '告警',
@@ -508,6 +539,7 @@ export const TOOLS: ToolDefinition[] = [
         events: deps.pointAlarms.events({ limit: limit as number, visible }).items.map((e) => ({
           id: e.id, incidentId: e.incidentId, ruleName: e.ruleName, instanceId: e.instanceId, nodeId: e.nodeId, tagId: e.tagId,
           severity: e.severity, phase: e.phase, message: e.message, value: e.value, occurredAt: e.occurredAt,
+          ...(e.anomaly ? { anomaly: e.anomaly } : {}),
         })),
       } : undefined;
       if (!deps.alerts) {

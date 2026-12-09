@@ -146,6 +146,7 @@ const REVIEW_ALARMS: PromptDefinition = {
         steps([
           'Call list_alerts for the point alarms and operations alerts that have not recovered, and the recent alarm records.',
           `For each active point alarm, call list_alarm_rules${instanceId ? ` with instanceId "${instanceId}"` : ''} for its condition (threshold, deadband, delays).`,
+          field && 'For anomaly-detection alarms (kind anomaly), call get_point_baseline on the point to see the learned normal range and whether learning is complete.',
           field && 'Call summarize_history on the alarmed points for the last 24 hours to tell a real excursion from a threshold set too tight or from missing data.',
           'Look for alarms that keep triggering and recovering (chattering) and say whether the deadband or delay should change.',
         ]),
@@ -158,6 +159,7 @@ const REVIEW_ALARMS: PromptDefinition = {
       steps([
         '用 list_alerts 列出仍未恢复的点位告警和运维告警，以及最近的告警记录。',
         `对每条活动的点位告警，用 list_alarm_rules${instanceId ? `（instanceId 为 ${instanceId}）` : ''}找到对应规则的条件（阈值、回差、延时）。`,
+        field && '异常检测告警（kind 为 anomaly）用 get_point_baseline 查看该点位学到的正常范围、是否已学满。',
         field && '对告警点位调用 summarize_history 看最近 24 小时的走势，判断是真实越限、阈值设置过紧，还是数据缺失。',
         '留意反复触发又恢复的告警（抖动），说明是否需要调整回差或延时。',
       ]),

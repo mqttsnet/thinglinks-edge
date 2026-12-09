@@ -207,7 +207,7 @@ test('MCP tools follow token scopes and instances, and every call is audited as 
   const { token } = f.issue({ name: 'field-only', scopes: ['field:read'], instanceIds: ['a'] });
 
   const names = (await f.rpc(token, 'tools/list')).json().result.tools.map((tool: { name: string }) => tool.name);
-  assert.deepEqual(names, ['get_site_overview', 'list_instances', 'list_devices', 'list_points', 'find_points', 'read_points', 'query_history', 'summarize_history']);
+  assert.deepEqual(names, ['get_site_overview', 'list_instances', 'list_devices', 'list_points', 'find_points', 'read_points', 'query_history', 'summarize_history', 'get_point_baseline']);
   const listed = (await f.rpc(token, 'tools/list')).json().result.tools;
   assert.ok(listed.every((tool: { annotations: { readOnlyHint: boolean } }) => tool.annotations.readOnlyHint));
 
@@ -317,7 +317,7 @@ test('MCP 2026-07-28: stateless discover, per-request metadata, result envelope 
   // No initialize: the first real call works directly.
   const list = (await f.modern(token, 'tools/list')).json().result;
   assert.equal(list.resultType, 'complete'); assert.equal(list.cacheScope, 'private');
-  assert.equal(list.tools.length, 8);
+  assert.equal(list.tools.length, 9);
   const read = (await f.modern(token, 'tools/call', { name: 'read_points', arguments: { points: [{ instanceId: 'a', nodeId: 'pump-1', tagId: 'pressure' }] } })).json().result;
   assert.equal(read.resultType, 'complete');
   assert.equal(read.structuredContent.points[0].value, 1.7);
@@ -393,7 +393,7 @@ async function alarmFixture() {
   }
   registry.upsertTag('a', { nodeId: 'pump-1', serviceCode: 'main', tagId: 'temperature', name: '出水温度', unit: '°C' });
   registry.recordValues('a', [{ nodeId: 'pump-1', serviceCode: 'main', tagId: 'temperature', value: 0, quality: 'bad' }]);
-  return { ...f, registry };
+  return { ...f, registry, alarms: alarms! };
 }
 
 const call = async (f: { rpc: (token: string, method: string, params?: unknown) => Promise<{ json(): any }> }, token: string, name: string, args: Record<string, unknown> = {}) =>
@@ -467,6 +467,30 @@ test('list_alarm_rules shows rule conditions and current status only for the tok
   assert.equal((await call(f, token, 'list_alarm_rules', { instanceId: 'b' })).isError, true);
   const field = f.issue({ name: 'no-alerts', scopes: ['field:read'], instanceIds: ['a'] });
   assert.equal((await call(f, field.token, 'list_alarm_rules')).isError, true);
+});
+
+test('anomaly rules show their learning state, and get_point_baseline reads the learned range within the token scope', async t => {
+  const f = await alarmFixture(); t.after(f.close);
+  const rule = f.alarms.createRule({ name: '出水温度异常', enabled: true, instanceId: 'a', nodeId: 'pump-1', serviceCode: 'main', tagId: 'temperature', kind: 'anomaly', sensitivity: 'high', severity: 'warning' }, 'admin');
+  f.alarms.createRule({ name: 'b 温度异常', enabled: true, instanceId: 'b', nodeId: 'pump-1', serviceCode: 'main', tagId: 'temperature', kind: 'anomaly', severity: 'warning' }, 'admin');
+  f.registry.recordValues('a', [{ nodeId: 'pump-1', serviceCode: 'main', tagId: 'temperature', value: 21.5 }]);
+
+  const alerts = f.issue({ name: 'rules-a', scopes: ['alerts:read'], instanceIds: ['a'] });
+  const rules = (await call(f, alerts.token, 'list_alarm_rules')).structuredContent.rules;
+  const anomaly = rules.find((r: { kind: string }) => r.kind === 'anomaly');
+  assert.deepEqual([anomaly.sensitivity, anomaly.detectors, anomaly.learning.pointClass], ['high', ['spike', 'stuck', 'profile'], 'learning']);
+  assert.equal(rules.find((r: { kind: string }) => r.kind === 'threshold').learning, undefined, '阈值规则的输出不变');
+  assert.equal((await call(f, alerts.token, 'get_point_baseline', { instanceId: 'a', nodeId: 'pump-1', tagId: 'temperature' })).isError, true, '要 field:read');
+
+  const field = f.issue({ name: 'field-a', scopes: ['field:read'], instanceIds: ['a'] });
+  const baseline = (await call(f, field.token, 'get_point_baseline', { instanceId: 'a', nodeId: 'pump-1', tagId: 'temperature' })).structuredContent;
+  assert.equal(baseline.items.length, 1);
+  assert.equal(baseline.items[0].rule.id, rule.id);
+  assert.deepEqual([baseline.items[0].baseline.pointClass, baseline.items[0].baseline.samples, baseline.items[0].baseline.hours.length], ['learning', 1, 24]);
+  assert.deepEqual((await call(f, field.token, 'get_point_baseline', { instanceId: 'a', nodeId: 'pump-1', tagId: 'pressure' })).structuredContent.items, []);
+  assert.equal((await call(f, field.token, 'get_point_baseline', { instanceId: 'b', nodeId: 'pump-1', tagId: 'temperature' })).isError, true);
+  assert.equal((await call(f, field.token, 'get_point_baseline', { instanceId: 'a', nodeId: 'pump-1' })).isError, true);
+  assert.equal((await call(f, field.token, 'get_point_baseline', { instanceId: 'a', nodeId: 'pump-1', tagId: 'temperature', extra: 1 })).isError, true);
 });
 
 test('prompt templates follow token scope, validate arguments and are audited', async t => {
