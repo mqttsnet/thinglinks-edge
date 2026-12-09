@@ -14,6 +14,11 @@
  *
  * 规则一旦修改、停用或删除，正在进行的告警以 cleared 事件关闭，按新定义从头判定 ——
  * 拿旧阈值触发的告警挂在新规则下面，谁也说不清它到底意味着什么。
+ *
+ * 异常检测（anomaly）规则没有阈值，每条规则一个 PointModel（anomaly.ts）：
+ *   - 告警中、待触发、抑制期间不学习，免得把故障学成常态；
+ *   - 学到的基线每小时最多写一次库，关停时补写；重启后突变窗口用点位历史补齐；
+ *   - 只改名称、级别、灵敏度、检测器时保留基线；换了点位或类型就从头学；也可手动「重新学习」。
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
@@ -22,10 +27,11 @@ import { decryptSecret, encryptSecret } from '../auth/crypto.ts';
 import { VERSION } from '../version.ts';
 import type { RecordedValue } from '../edge/registry.ts';
 import { conditionText, numeric, ratePerMinute, thresholdBad, validateRule } from './rules.ts';
+import { ANOMALY_DETECTORS, PointModel, WINDOW, parseBaseline, systemClock, type AnomalyVerdict, type LocalClock } from './anomaly.ts';
 import { defaultAddressPolicy, deliver, redactUrl, validateWebhookUrl, type AddressPolicy, type DeliveryResult } from './webhook.ts';
 import {
   PointAlarmError,
-  type AlarmPhase, type PointAlarmEvent, type PointAlarmView, type PointRule, type WebhookView,
+  type AlarmPhase, type AnomalyDetail, type AnomalyStatus, type PointAlarmEvent, type PointAlarmView, type PointRule, type WebhookView,
 } from './types.ts';
 
 export type { RecordedValue } from '../edge/registry.ts';
@@ -39,6 +45,10 @@ export interface PointAlarmDeps {
   send?: typeof deliver;
   intervalMs?: number;
   maxRules?: number;
+  /** 异常检测规则另计上限：每条都常驻一个模型 */
+  maxAnomalyRules?: number;
+  /** 分日、分钟点用的本地时钟；默认进程时区 */
+  clock?: LocalClock;
   maxEvents?: number;
   retentionDays?: number;
 }
@@ -46,7 +56,7 @@ export interface PointAlarmDeps {
 interface RuleRow {
   id: string; name: string; enabled: number; instance_id: string; node_id: string; service_code: string; tag_id: string;
   kind: PointRule['kind']; operator: PointRule['operator']; threshold: number | null; deadband: number;
-  rate_per_min: number | null; stale_sec: number | null; delay_sec: number; recovery_sec: number; severity: PointRule['severity'];
+  rate_per_min: number | null; stale_sec: number | null; sensitivity: PointRule['sensitivity']; detectors: string | null; delay_sec: number; recovery_sec: number; severity: PointRule['severity'];
   revision: number; created_by: string; created_at: number; updated_by: string; updated_at: number;
 }
 interface StateRow {
@@ -57,25 +67,48 @@ interface EventRow {
   seq: number; id: string; incident_id: string; rule_id: string; rule_name: string; instance_id: string; node_id: string;
   service_code: string; tag_id: string; severity: PointRule['severity']; phase: AlarmPhase; message: string; value: string | null;
   actor: string; occurred_at: number; webhook: PointAlarmEvent['webhook']; attempts: number; next_attempt: number;
-  last_error: string; delivered_at: number | null;
+  last_error: string; delivered_at: number | null; anomaly: string | null;
 }
 interface WebhookRow { enabled: number; url: string; secret_enc: string; revision: number; updated_by: string; updated_at: number | null }
 interface Memory {
   candidate?: { bad: boolean; since: number } | undefined;
   previous?: { value: number; at: number } | undefined;
   last?: { value: unknown; quality: string; bad: boolean | null } | undefined;
+  /** 异常检测最近一次判为异常时的说明，触发事件用 */
+  verdict?: AnomalyVerdict | undefined;
+}
+interface ModelEntry {
+  model: PointModel;
+  savedAt: number;
+  /** 本次加载后收到的第一个样本时刻：卡死计时不往前算到 Manager 停机期间 */
+  since: number | null;
 }
 
 const iso = (ms: number | null | undefined) => (ms === null || ms === undefined ? null : new Date(ms).toISOString());
 const pointKey = (instanceId: string, nodeId: string, serviceCode: string, tagId: string) => `${instanceId}\u0000${nodeId}\u0000${serviceCode}\u0000${tagId}`;
 const WEBHOOK_GIVE_UP_MS = 24 * 3600_000;
+const BASELINE_SAVE_MS = 3600_000;
+/** 单次「为设备开启异常检测」最多建多少条 */
+export const BULK_ANOMALY_MAX = 200;
 const SECRET_MIN = 16;
 const SECRET_MAX = 256;
 
+function parseDetectors(text: string | null): PointRule['detectors'] {
+  if (text === null) return null;
+  try {
+    const list = JSON.parse(text) as unknown;
+    return Array.isArray(list) ? ANOMALY_DETECTORS.filter((d) => list.includes(d)) : null;
+  } catch { return null; }
+}
+function parseAnomaly(text: string | null): AnomalyDetail | null {
+  if (text === null) return null;
+  try { return JSON.parse(text) as AnomalyDetail; } catch { return null; }
+}
 function mapRule(r: RuleRow): PointRule {
   return {
     id: r.id, name: r.name, enabled: r.enabled === 1, instanceId: r.instance_id, nodeId: r.node_id, serviceCode: r.service_code, tagId: r.tag_id,
     kind: r.kind, operator: r.operator, threshold: r.threshold, deadband: r.deadband, ratePerMinute: r.rate_per_min, staleSec: r.stale_sec,
+    sensitivity: r.sensitivity ?? null, detectors: parseDetectors(r.detectors),
     delaySec: r.delay_sec, recoverySec: r.recovery_sec, severity: r.severity, revision: r.revision,
     createdBy: r.created_by, createdAt: iso(r.created_at)!, updatedBy: r.updated_by, updatedAt: iso(r.updated_at)!,
   };
@@ -88,7 +121,7 @@ function mapEvent(r: EventRow): PointAlarmEvent {
   return {
     id: r.id, seq: r.seq, incidentId: r.incident_id, ruleId: r.rule_id, ruleName: r.rule_name, instanceId: r.instance_id, nodeId: r.node_id,
     serviceCode: r.service_code, tagId: r.tag_id, severity: r.severity, phase: r.phase, message: r.message, value: parseValue(r.value),
-    actor: r.actor, occurredAt: iso(r.occurred_at)!, webhook: r.webhook, attempts: r.attempts, lastError: r.last_error, deliveredAt: iso(r.delivered_at),
+    actor: r.actor, occurredAt: iso(r.occurred_at)!, anomaly: parseAnomaly(r.anomaly), webhook: r.webhook, attempts: r.attempts, lastError: r.last_error, deliveredAt: iso(r.delivered_at),
   };
 }
 /** 事件里只留值的一个小摘要：超长字符串、大对象进事件表和 Webhook 都没有意义 */
@@ -105,6 +138,7 @@ export class PointAlarmService {
   readonly #startedAt: number;
   #index = new Map<string, PointRule[]>();
   #memory = new Map<string, Memory>();
+  #models = new Map<string, ModelEntry>();
   #timer: NodeJS.Timeout | undefined;
   #ticking: Promise<void> | undefined;
   #draining: Promise<void> | undefined;
@@ -129,6 +163,11 @@ export class PointAlarmService {
     }
     const live = new Set([...this.#index.values()].flat().map((r) => r.id));
     for (const id of this.#memory.keys()) if (!live.has(id)) this.#memory.delete(id);
+    for (const [id, entry] of this.#models) {
+      if (live.has(id)) continue;
+      this.#saveBaseline(id, entry);
+      this.#models.delete(id);
+    }
   }
   #mem(ruleId: string): Memory {
     let memory = this.#memory.get(ruleId);
@@ -146,12 +185,12 @@ export class PointAlarmService {
         acked_at = excluded.acked_at, acked_by = excluded.acked_by, suppressed_until = excluded.suppressed_until, suppressed_by = excluded.suppressed_by`).run(state);
   }
   #webhookRow(): WebhookRow { return this.#db.prepare('SELECT * FROM alarm_webhook WHERE id = 1').get() as WebhookRow; }
-  #event(rule: PointRule, phase: AlarmPhase, incidentId: string, message: string, value: unknown, actor = ''): PointAlarmEvent {
+  #event(rule: PointRule, phase: AlarmPhase, incidentId: string, message: string, value: unknown, actor = '', anomaly: AnomalyDetail | null = null): PointAlarmEvent {
     const now = this.#now(), id = randomUUID(), webhook = this.#webhookRow().enabled === 1 ? 'pending' : 'none';
     const info = this.#db.prepare(`INSERT INTO point_alarm_event(id, incident_id, rule_id, rule_name, instance_id, node_id, service_code, tag_id,
-      severity, phase, message, value, actor, occurred_at, webhook) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      severity, phase, message, value, actor, occurred_at, webhook, anomaly) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       id, incidentId, rule.id, rule.name, rule.instanceId, rule.nodeId, rule.serviceCode, rule.tagId, rule.severity, phase,
-      message.slice(0, 300), valueText(value), actor, now, webhook);
+      message.slice(0, 300), valueText(value), actor, now, webhook, anomaly ? JSON.stringify(anomaly) : null);
     if (webhook === 'pending') queueMicrotask(() => { void this.drain(); });
     return mapEvent(this.#db.prepare('SELECT * FROM point_alarm_event WHERE seq = ?').get(info.lastInsertRowid) as EventRow);
   }
@@ -167,24 +206,93 @@ export class PointAlarmService {
   #assertInstance(instanceId: string): void {
     if (!this.#db.prepare('SELECT 1 FROM instance WHERE id = ?').get(instanceId)) throw new PointAlarmError('实例不存在', 404);
   }
+  /** 阈值类规则与异常检测规则分开计数：后者每条常驻一个模型，上限单独控制 */
+  #assertRoom(kind: PointRule['kind'], adding = 1): void {
+    const anomaly = kind === 'anomaly';
+    const max = anomaly ? this.#deps.maxAnomalyRules ?? 1000 : this.#deps.maxRules ?? 1000;
+    const count = (this.#db.prepare(`SELECT COUNT(*) AS n FROM point_rule WHERE kind ${anomaly ? '=' : '!='} 'anomaly'`).get() as { n: number }).n;
+    if (count + adding > max) throw new PointAlarmError(`${anomaly ? '异常检测规则' : '规则'}数量已达上限（${max}）`, 409);
+  }
+  #insertRule(rule: ReturnType<typeof validateRule>, actor: string): PointRule {
+    const id = randomBytes(8).toString('hex'), now = this.#now();
+    this.#db.prepare(`INSERT INTO point_rule(id, name, enabled, instance_id, node_id, service_code, tag_id, kind, operator, threshold, deadband,
+      rate_per_min, stale_sec, sensitivity, detectors, delay_sec, recovery_sec, severity, revision, created_by, created_at, updated_by, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`).run(
+      id, rule.name, rule.enabled ? 1 : 0, rule.instanceId, rule.nodeId, rule.serviceCode, rule.tagId, rule.kind, rule.operator, rule.threshold,
+      rule.deadband, rule.ratePerMinute, rule.staleSec, rule.sensitivity, rule.detectors ? JSON.stringify(rule.detectors) : null,
+      rule.delaySec, rule.recoverySec, rule.severity, actor, now, actor, now);
+    return this.rule(id)!;
+  }
   createRule(input: unknown, actor: string): PointRule {
     const rule = validateRule(input);
     this.#assertInstance(rule.instanceId);
     const created = this.#db.transaction(() => {
-      const count = (this.#db.prepare('SELECT COUNT(*) AS n FROM point_rule').get() as { n: number }).n;
-      if (count >= (this.#deps.maxRules ?? 1000)) throw new PointAlarmError(`规则数量已达上限（${this.#deps.maxRules ?? 1000}）`, 409);
-      const id = randomBytes(8).toString('hex'), now = this.#now();
-      this.#db.prepare(`INSERT INTO point_rule(id, name, enabled, instance_id, node_id, service_code, tag_id, kind, operator, threshold, deadband,
-        rate_per_min, stale_sec, delay_sec, recovery_sec, severity, revision, created_by, created_at, updated_by, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`).run(
-        id, rule.name, rule.enabled ? 1 : 0, rule.instanceId, rule.nodeId, rule.serviceCode, rule.tagId, rule.kind, rule.operator, rule.threshold,
-        rule.deadband, rule.ratePerMinute, rule.staleSec, rule.delaySec, rule.recoverySec, rule.severity, actor, now, actor, now);
-      const saved = this.rule(id)!;
+      this.#assertRoom(rule.kind);
+      const saved = this.#insertRule(rule, actor);
       recordAudit(this.#db, { actor, action: 'point-rule-create', target: saved.name, instanceId: saved.instanceId, detail: JSON.stringify({ rule: saved }), result: 'ok' });
       return saved;
     })();
     this.#reindex();
     return created;
+  }
+
+  /**
+   * 为一台设备的数值点位批量开启异常检测：每个点位一条规则，已有异常检测规则的点位跳过。
+   * 只认当前值是数字的点位 —— 开关量、字符串学不出东西，建了也只会一直显示「不适用」。
+   */
+  enableAnomaly(input: unknown, actor: string): { created: PointRule[]; skipped: Array<{ tagId: string; serviceCode: string; reason: string }> } {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new PointAlarmError('请求体必须是对象');
+    const body = input as Record<string, unknown>;
+    const allowed = ['instanceId', 'nodeId', 'serviceCode', 'tagIds', 'sensitivity', 'detectors', 'severity', 'delaySec', 'recoverySec'];
+    if (Object.keys(body).some((key) => !allowed.includes(key))) throw new PointAlarmError('批量开启包含未知字段');
+    const tagIds = body['tagIds'];
+    if (tagIds !== undefined && (!Array.isArray(tagIds) || tagIds.length === 0 || tagIds.length > BULK_ANOMALY_MAX || tagIds.some((t) => typeof t !== 'string'))) {
+      throw new PointAlarmError(`tagIds 须为 1—${BULK_ANOMALY_MAX} 个点位编号`);
+    }
+    const serviceCode = body['serviceCode'];
+    if (serviceCode !== undefined && typeof serviceCode !== 'string') throw new PointAlarmError('服务编码无效');
+    // 借规则校验把设备、灵敏度、检测器、级别一次验完；点位编号逐个再验
+    const template = validateRule({
+      name: '异常检测', enabled: true, instanceId: body['instanceId'], nodeId: body['nodeId'], serviceCode: serviceCode ?? '', tagId: 'x',
+      kind: 'anomaly', sensitivity: body['sensitivity'], detectors: body['detectors'], severity: body['severity'] ?? 'warning',
+      delaySec: body['delaySec'], recoverySec: body['recoverySec'],
+    });
+    this.#assertInstance(template.instanceId);
+    const tags = this.#db.prepare(`SELECT service_code, tag_id, name, last_value FROM field_tag WHERE instance_id = ? AND node_id = ?
+      ${serviceCode === undefined ? '' : 'AND service_code = ?'} ORDER BY service_code, tag_id`)
+      .all(...[template.instanceId, template.nodeId, ...(serviceCode === undefined ? [] : [serviceCode])]) as Array<{ service_code: string; tag_id: string; name: string; last_value: string | null }>;
+    const wanted = tagIds === undefined ? null : new Set(tagIds as string[]);
+    const picked = wanted ? tags.filter((t) => wanted.has(t.tag_id)) : tags;
+    const skipped: Array<{ tagId: string; serviceCode: string; reason: string }> = [];
+    if (wanted) for (const id of wanted) if (!tags.some((t) => t.tag_id === id)) skipped.push({ tagId: id, serviceCode: serviceCode ?? '', reason: '设备上没有这个点位' });
+    const result = this.#db.transaction(() => {
+      const existing = new Set((this.#db.prepare("SELECT service_code, tag_id FROM point_rule WHERE kind = 'anomaly' AND instance_id = ? AND node_id = ?")
+        .all(template.instanceId, template.nodeId) as Array<{ service_code: string; tag_id: string }>).map((r) => `${r.service_code}\u0000${r.tag_id}`));
+      const todo: Array<ReturnType<typeof validateRule>> = [];
+      for (const tag of picked) {
+        const value = parseValue(tag.last_value);
+        if (existing.has(`${tag.service_code}\u0000${tag.tag_id}`)) { skipped.push({ tagId: tag.tag_id, serviceCode: tag.service_code, reason: '已有异常检测规则' }); continue; }
+        if (typeof value !== 'number' || !Number.isFinite(value)) { skipped.push({ tagId: tag.tag_id, serviceCode: tag.service_code, reason: '不是数值点位' }); continue; }
+        todo.push(validateRule({
+          name: `${(tag.name || tag.tag_id).slice(0, 50)} 异常检测`, enabled: true, instanceId: template.instanceId, nodeId: template.nodeId,
+          serviceCode: tag.service_code, tagId: tag.tag_id, kind: 'anomaly', sensitivity: template.sensitivity, detectors: template.detectors,
+          severity: template.severity, delaySec: template.delaySec, recoverySec: template.recoverySec,
+        }));
+      }
+      if (todo.length > BULK_ANOMALY_MAX) throw new PointAlarmError(`一次最多开启 ${BULK_ANOMALY_MAX} 个点位，请用 tagIds 分批`);
+      if (todo.length) this.#assertRoom('anomaly', todo.length);
+      const created = todo.map((rule) => this.#insertRule(rule, actor));
+      if (created.length) {
+        recordAudit(this.#db, {
+          actor, action: 'point-rule-anomaly-bulk', target: template.nodeId, instanceId: template.instanceId,
+          detail: JSON.stringify({ created: created.map((r) => ({ id: r.id, serviceCode: r.serviceCode, tagId: r.tagId })), sensitivity: template.sensitivity, detectors: template.detectors, skipped: skipped.length }),
+          result: 'ok',
+        });
+      }
+      return { created, skipped };
+    })();
+    this.#reindex();
+    return result;
   }
   updateRule(id: string, input: unknown, actor: string): PointRule {
     const body = input && typeof input === 'object' && !Array.isArray(input) ? { ...(input as Record<string, unknown>) } : input;
@@ -192,24 +300,48 @@ export class PointAlarmService {
     if (body && typeof body === 'object') delete (body as Record<string, unknown>)['revision'];
     const next = validateRule(body);
     this.#assertInstance(next.instanceId);
+    let keepBaseline = false;
     const updated = this.#db.transaction(() => {
       const before = this.rule(id);
       if (!before) throw new PointAlarmError('规则不存在', 404);
       if (revision !== before.revision) throw new PointAlarmError('规则已被其他人修改，请刷新后重试', 409);
+      if ((before.kind === 'anomaly') !== (next.kind === 'anomaly')) this.#assertRoom(next.kind);
       this.#closeIncident(before, '规则已修改，原告警关闭，按新条件重新判定', actor);
       this.#db.prepare(`UPDATE point_rule SET name = ?, enabled = ?, instance_id = ?, node_id = ?, service_code = ?, tag_id = ?, kind = ?, operator = ?,
-        threshold = ?, deadband = ?, rate_per_min = ?, stale_sec = ?, delay_sec = ?, recovery_sec = ?, severity = ?, revision = revision + 1,
-        updated_by = ?, updated_at = ? WHERE id = ?`).run(
+        threshold = ?, deadband = ?, rate_per_min = ?, stale_sec = ?, sensitivity = ?, detectors = ?, delay_sec = ?, recovery_sec = ?, severity = ?,
+        revision = revision + 1, updated_by = ?, updated_at = ? WHERE id = ?`).run(
         next.name, next.enabled ? 1 : 0, next.instanceId, next.nodeId, next.serviceCode, next.tagId, next.kind, next.operator, next.threshold,
-        next.deadband, next.ratePerMinute, next.staleSec, next.delaySec, next.recoverySec, next.severity, actor, this.#now(), id);
+        next.deadband, next.ratePerMinute, next.staleSec, next.sensitivity, next.detectors ? JSON.stringify(next.detectors) : null,
+        next.delaySec, next.recoverySec, next.severity, actor, this.#now(), id);
       this.#db.prepare('DELETE FROM point_alarm_state WHERE rule_id = ?').run(id);
+      // 学到的是点位本身的样子，与灵敏度、检测器、名称无关；换了点位或不再是异常检测才丢
+      keepBaseline = before.kind === 'anomaly' && next.kind === 'anomaly' && before.instanceId === next.instanceId
+        && before.nodeId === next.nodeId && before.serviceCode === next.serviceCode && before.tagId === next.tagId;
+      if (!keepBaseline) this.#db.prepare('DELETE FROM point_baseline WHERE rule_id = ?').run(id);
       const after = this.rule(id)!;
-      recordAudit(this.#db, { actor, action: 'point-rule-update', target: after.name, instanceId: after.instanceId, detail: JSON.stringify({ before, after }), result: 'ok' });
+      recordAudit(this.#db, { actor, action: 'point-rule-update', target: after.name, instanceId: after.instanceId, detail: JSON.stringify({ before, after, baselineKept: keepBaseline }), result: 'ok' });
       return after;
     })();
     this.#memory.delete(id);
+    if (!keepBaseline) this.#models.delete(id);
     this.#reindex();
     return updated;
+  }
+  /** 工艺、量程、安装位置变了之后丢掉学到的基线从头学；正在进行的告警以 cleared 关闭 */
+  relearn(id: string, actor: string): PointRule {
+    const rule = this.#db.transaction(() => {
+      const before = this.rule(id);
+      if (!before) throw new PointAlarmError('规则不存在', 404);
+      if (before.kind !== 'anomaly') throw new PointAlarmError('只有异常检测规则需要学习', 409);
+      this.#closeIncident(before, '已重新学习，原告警关闭', actor);
+      this.#db.prepare('DELETE FROM point_baseline WHERE rule_id = ?').run(id);
+      this.#db.prepare('UPDATE point_alarm_state SET active = 0, triggered_at = NULL, acked_at = NULL, acked_by = NULL WHERE rule_id = ?').run(id);
+      recordAudit(this.#db, { actor, action: 'point-rule-relearn', target: before.name, instanceId: before.instanceId, detail: JSON.stringify({ ruleId: id }), result: 'ok' });
+      return before;
+    })();
+    this.#models.delete(id);
+    this.#memory.delete(id);
+    return rule;
   }
   deleteRule(id: string, actor: string): void {
     this.#db.transaction(() => {
@@ -220,6 +352,7 @@ export class PointAlarmService {
       recordAudit(this.#db, { actor, action: 'point-rule-delete', target: before.name, instanceId: before.instanceId, detail: JSON.stringify({ rule: before }), result: 'ok' });
     })();
     this.#memory.delete(id);
+    this.#models.delete(id);
     this.#reindex();
   }
   #closeIncident(rule: PointRule, message: string, actor: string): void {
@@ -242,7 +375,19 @@ export class PointAlarmService {
     const memory = this.#mem(rule.id);
     let bad: boolean | null;
     if (rule.kind === 'stale') bad = false;
-    else {
+    else if (rule.kind === 'anomaly') {
+      const value = sample.quality === 'good' ? numeric(sample.value) : null;
+      const at = Number.isFinite(Date.parse(sample.at)) ? Date.parse(sample.at) : now;
+      const state = this.#state(rule.id);
+      const learn = state.active !== 1 && memory.candidate?.bad !== true && !(state.suppressed_until !== null && state.suppressed_until > now);
+      const entry = this.#model(rule, at);
+      if (value !== null && entry.since === null) entry.since = at;
+      const verdict = entry.model.observe(at, value, {
+        learn, detectors: rule.detectors ?? ANOMALY_DETECTORS, sensitivity: rule.sensitivity ?? 'medium', since: entry.since ?? at,
+      });
+      bad = verdict.bad;
+      if (verdict.bad) memory.verdict = verdict;
+    } else {
       const value = sample.quality === 'good' ? numeric(sample.value) : null;
       if (rule.kind === 'threshold') bad = value === null ? null : thresholdBad(rule, value, this.#state(rule.id).active === 1);
       else {
@@ -268,14 +413,82 @@ export class PointAlarmService {
     memory.candidate = undefined;
     this.#db.transaction(() => {
       if (bad) {
-        const incidentId = randomUUID();
-        this.#event(rule, 'triggered', incidentId, `${rule.name}：${conditionText(rule)}`, value);
+        const incidentId = randomUUID(), verdict = rule.kind === 'anomaly' ? memory.verdict : undefined;
+        const detail: AnomalyDetail | null = verdict?.detector
+          ? { detector: verdict.detector, expected: verdict.expected ?? null, score: verdict.score ?? null } : null;
+        this.#event(rule, 'triggered', incidentId, `${rule.name}：${verdict?.message ?? conditionText(rule)}`, value, '', detail);
         this.#saveState({ ...state, active: 1, incident_id: incidentId, triggered_at: now, acked_at: null, acked_by: null });
       } else {
         this.#event(rule, 'recovered', state.incident_id, `${rule.name}：已恢复正常`, value);
         this.#saveState({ ...state, active: 0, triggered_at: null, acked_at: null, acked_by: null });
+        memory.verdict = undefined;
       }
     })();
+  }
+
+  /** 取（必要时加载）规则的模型。突变窗口用点位历史里这一刻之前的最近样本补齐 */
+  #model(rule: PointRule, at: number): ModelEntry {
+    let entry = this.#models.get(rule.id);
+    if (entry) return entry;
+    const row = this.#db.prepare('SELECT baseline FROM point_baseline WHERE rule_id = ?').get(rule.id) as { baseline: string } | undefined;
+    const model = new PointModel(parseBaseline(row?.baseline, at), this.#deps.clock ?? systemClock);
+    const history = this.#db.prepare(`SELECT at, value FROM field_value_history WHERE instance_id = ? AND node_id = ? AND service_code = ? AND tag_id = ?
+      AND quality = 'good' AND at < ? ORDER BY at DESC LIMIT ?`).all(rule.instanceId, rule.nodeId, rule.serviceCode, rule.tagId, new Date(at).toISOString(), WINDOW + 1) as Array<{ at: string; value: string | null }>;
+    model.warm(history.reverse().map((h) => ({ at: Date.parse(h.at), value: numeric(parseValue(h.value)) ?? Number.NaN })));
+    entry = { model, savedAt: this.#now(), since: null };
+    this.#models.set(rule.id, entry);
+    return entry;
+  }
+  #saveBaseline(ruleId: string, entry: ModelEntry): void {
+    if (!entry.model.dirty) return;
+    const now = this.#now();
+    // 规则可能已被删除：INSERT … SELECT 让外键不满足时什么也不写，而不是抛错
+    this.#db.prepare(`INSERT INTO point_baseline(rule_id, baseline, updated_at) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM point_rule WHERE id = ?)
+      ON CONFLICT(rule_id) DO UPDATE SET baseline = excluded.baseline, updated_at = excluded.updated_at`).run(ruleId, JSON.stringify(entry.model.baseline), now, ruleId);
+    entry.model.dirty = false;
+    entry.savedAt = now;
+  }
+  /** 把学到的基线写回库。force 用于关停；平时每条规则每小时最多写一次 */
+  saveBaselines(force = false): void {
+    const now = this.#now();
+    const due = [...this.#models].filter(([, entry]) => entry.model.dirty && (force || now - entry.savedAt >= BASELINE_SAVE_MS));
+    if (due.length) this.#db.transaction(() => { for (const [id, entry] of due) this.#saveBaseline(id, entry); })();
+  }
+  /** 异常检测规则此刻的学习状态；没学过任何样本时为 null */
+  anomalyStatus(rule: PointRule): AnomalyStatus | null {
+    if (rule.kind !== 'anomaly') return null;
+    let model = this.#models.get(rule.id)?.model;
+    if (!model) {
+      const row = this.#db.prepare('SELECT baseline FROM point_baseline WHERE rule_id = ?').get(rule.id) as { baseline: string } | undefined;
+      if (!row) return null;
+      model = new PointModel(parseBaseline(row.baseline, this.#now()), this.#deps.clock ?? systemClock);
+    }
+    const b = model.baseline;
+    if (b.samples === 0 && b.lastAt === null) return null;
+    // 按最近一个样本的时刻看：回放、补传的数据也能看到「学到哪儿了」
+    const at = b.lastAt ?? this.#now();
+    const ready = model.readiness(at), band = model.envelope(at, rule.sensitivity ?? 'medium');
+    return {
+      pointClass: ready.pointClass, learnedSince: iso(b.startedAt)!, learnedDays: ready.learnedDays,
+      ready: { spike: ready.spike, stuck: ready.stuck, profile: ready.profile },
+      band: band && rule.detectors?.includes('profile') ? { low: band.low, high: band.high } : null,
+    };
+  }
+  /** 只读的基线摘要（MCP 等用）：不暴露原始 JSON，给人和 Agent 能直接读懂的几项 */
+  baselineSummary(rule: PointRule): (AnomalyStatus & { samples: number; lastAt: string | null; hours: Array<{ hour: number; low: number; high: number } | null> }) | null {
+    const status = this.anomalyStatus(rule);
+    if (!status) return null;
+    const clock = this.#deps.clock ?? systemClock;
+    const model = this.#models.get(rule.id)?.model ?? new PointModel(parseBaseline(
+      (this.#db.prepare('SELECT baseline FROM point_baseline WHERE rule_id = ?').get(rule.id) as { baseline: string }).baseline, this.#now()), clock);
+    const b = model.baseline, at = b.lastAt ?? this.#now();
+    // 往回数 24 个钟点，各取一次正常范围，按本地钟点排好
+    const hours: Array<{ hour: number; low: number; high: number } | null> = new Array(24).fill(null);
+    for (let k = 0; k < 24; k++) {
+      const t = at - k * 3600_000, band = model.envelope(t, rule.sensitivity ?? 'medium');
+      if (band) hours[clock(t).hour] = { hour: clock(t).hour, low: band.low, high: band.high };
+    }
+    return { ...status, samples: b.samples, lastAt: iso(b.lastAt), hours };
   }
 
   start(): void {
@@ -289,6 +502,7 @@ export class PointAlarmService {
     if (this.#timer) clearInterval(this.#timer);
     this.#timer = undefined;
     await Promise.all([this.#ticking, this.#draining]);
+    try { this.saveBaselines(true); } catch (error) { console.warn(`[alarms] 保存异常检测基线失败：${(error as Error).message}`); }
   }
   tick(): Promise<void> {
     if (this.#closed) return Promise.resolve();
@@ -309,7 +523,7 @@ export class PointAlarmService {
           this.#saveState({ ...state, suppressed_until: null, suppressed_by: null });
           const last = this.#memory.get(rule.id)?.last;
           if (last && rule.kind === 'threshold') this.#assess(rule, { nodeId: rule.nodeId, serviceCode: rule.serviceCode, tagId: rule.tagId, value: last.value, quality: last.quality, at: iso(now)! }, now);
-          else if (last && rule.kind === 'rate') this.#step(rule, last.bad, now, last.value);
+          else if (last && (rule.kind === 'rate' || rule.kind === 'anomaly')) this.#step(rule, last.bad, now, last.value);
         }
         if (rule.kind === 'stale') {
           if (!instances.has(rule.instanceId)) continue;
@@ -324,6 +538,7 @@ export class PointAlarmService {
         if (memory?.candidate) this.#step(rule, memory.candidate.bad, now, memory.last?.value);
       }
     }
+    this.saveBaselines();
     if (now - this.#lastPrune > 3600_000) { this.#lastPrune = now; this.#prune(now); }
   }
   #prune(now: number): void {
@@ -376,7 +591,7 @@ export class PointAlarmService {
       // 取消抑制立即按最近的值判定，而不是等下一次采样
       const rule = this.rule(ruleId)!, last = this.#memory.get(ruleId)?.last, now = this.#now();
       if (last && rule.enabled && rule.kind === 'threshold') this.#assess(rule, { nodeId: rule.nodeId, serviceCode: rule.serviceCode, tagId: rule.tagId, value: last.value, quality: last.quality, at: iso(now)! }, now);
-      else if (last && rule.enabled && rule.kind === 'rate') this.#step(rule, last.bad, now, last.value);
+      else if (last && rule.enabled && (rule.kind === 'rate' || rule.kind === 'anomaly')) this.#step(rule, last.bad, now, last.value);
     }
     return result;
   }
@@ -399,6 +614,7 @@ export class PointAlarmService {
         acknowledgedAt: active ? iso(r.acked_at) : null, acknowledgedBy: active ? r.acked_by ?? null : null,
         suppressedUntil: r.suppressed_until && r.suppressed_until > now ? iso(r.suppressed_until) : null,
         lastValue: parseValue(r.tag_value), lastAt: r.tag_at,
+        ...(r.kind === 'anomaly' ? { anomaly: this.anomalyStatus(mapRule(r)) } : {}),
       } satisfies PointAlarmView;
     });
   }
@@ -508,6 +724,8 @@ export class PointAlarmService {
         rule: { id: event.ruleId, name: event.ruleName },
         point: { instanceId: event.instanceId, nodeId: event.nodeId, serviceCode: event.serviceCode, tagId: event.tagId },
         value: event.value, message: event.message, actor: event.actor || undefined, occurredAt: event.occurredAt,
+        // 只有异常检测的触发事件带：哪种异常、正常范围、超出程度。原有字段不变，老接收方不受影响
+        ...(event.anomaly ? { anomaly: event.anomaly } : {}),
       };
       const result = await (this.#deps.send ?? deliver)(config.url, decryptSecret(config.secret_enc, this.#deps.key), payload,
         { policy: this.#policy, eventId: event.id, userAgent: `ThingLinks-Edge/${VERSION}` });

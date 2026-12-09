@@ -430,6 +430,8 @@ export class PointModel {
     const b = this.baseline;
     if (!Number.isFinite(at) || (b.lastAt !== null && at < b.lastAt)) return { bad: null };
     if (value === null || !Number.isFinite(value)) return { bad: null };
+    // 学习时长按样本自己的时间算：补传、回放的历史数据也能学满，不必等墙上时钟走完一天
+    if (b.samples === 0 && b.lastAt === null) b.startedAt = at;
     const cls = classify(b, at), supported = cls === 'analog' || cls === 'counter';
     const basis = basisOf(b, cls);
     const signal = this.#signal(basis, at, value);

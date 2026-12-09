@@ -1,7 +1,10 @@
-export type RuleKind = 'threshold' | 'rate' | 'stale';
+import type { AnomalyDetector, AnomalySensitivity, PointClass } from './anomaly.ts';
+
+export type { AnomalyDetector, AnomalySensitivity, PointClass } from './anomaly.ts';
+export type RuleKind = 'threshold' | 'rate' | 'stale' | 'anomaly';
 export type RuleOperator = '>' | '>=' | '<' | '<=' | '==' | '!=';
 export type Severity = 'critical' | 'warning' | 'info';
-export const RULE_KINDS: readonly RuleKind[] = ['threshold', 'rate', 'stale'];
+export const RULE_KINDS: readonly RuleKind[] = ['threshold', 'rate', 'stale', 'anomaly'];
 export const RULE_OPERATORS: readonly RuleOperator[] = ['>', '>=', '<', '<=', '==', '!='];
 export const SEVERITIES: readonly Severity[] = ['critical', 'warning', 'info'];
 
@@ -23,6 +26,9 @@ export interface PointRuleInput {
   ratePerMinute: number | null;
   /** stale 专用：多少秒没有新值算失联 */
   staleSec: number | null;
+  /** anomaly 专用：灵敏度与启用的检测器；其他类型为 null */
+  sensitivity: AnomalySensitivity | null;
+  detectors: AnomalyDetector[] | null;
   /** 条件持续满足多少秒才触发；0 表示立即 */
   delaySec: number;
   /** 条件持续不满足多少秒才恢复；0 表示立即 */
@@ -37,6 +43,23 @@ export interface PointRule extends PointRuleInput {
   createdAt: string;
   updatedBy: string;
   updatedAt: string;
+}
+
+/** 异常检测触发时的结构化说明：哪种异常、正常范围、超出程度（1 表示刚好在边上） */
+export interface AnomalyDetail {
+  detector: AnomalyDetector;
+  expected: { low: number; high: number } | null;
+  score: number | null;
+}
+
+/** 异常检测规则此刻的学习状态 */
+export interface AnomalyStatus {
+  pointClass: PointClass;
+  learnedSince: string;
+  learnedDays: number;
+  ready: { spike: boolean; stuck: boolean; profile: boolean };
+  /** 当前钟点的正常范围（时段偏离学满后才有） */
+  band: { low: number; high: number } | null;
 }
 
 export type AlarmPhase = 'triggered' | 'recovered' | 'acknowledged' | 'suppressed' | 'unsuppressed' | 'cleared';
@@ -58,6 +81,8 @@ export interface PointAlarmEvent {
   value: unknown;
   actor: string;
   occurredAt: string;
+  /** 只有异常检测规则的 triggered 事件有 */
+  anomaly: AnomalyDetail | null;
   webhook: WebhookDelivery;
   attempts: number;
   lastError: string;
@@ -84,6 +109,8 @@ export interface PointAlarmView {
   suppressedUntil: string | null;
   lastValue: unknown;
   lastAt: string | null;
+  /** 异常检测规则的学习状态；还没收到过样本时为 null；其他类型不带 */
+  anomaly?: AnomalyStatus | null;
 }
 
 export interface WebhookView {

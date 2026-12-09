@@ -6,13 +6,14 @@
  * 只打断正在进行的持续计时 —— 与运维告警同一个原则：测不到不等于正常。
  */
 import { fieldServiceCode, RegistryError } from '../edge/registry.ts';
+import { ANOMALY_DETECTORS, ANOMALY_SENSITIVITIES, type AnomalyDetector, type AnomalySensitivity } from './anomaly.ts';
 import {
   PointAlarmError, RULE_KINDS, RULE_OPERATORS, SEVERITIES,
   type PointRule, type PointRuleInput, type RuleKind, type RuleOperator, type Severity,
 } from './types.ts';
 
 const KEYS = ['name', 'enabled', 'instanceId', 'nodeId', 'serviceCode', 'tagId', 'kind', 'operator', 'threshold', 'deadband',
-  'ratePerMinute', 'staleSec', 'delaySec', 'recoverySec', 'severity'] as const;
+  'ratePerMinute', 'staleSec', 'sensitivity', 'detectors', 'delaySec', 'recoverySec', 'severity'] as const;
 const MAX_ABS = 1e15;
 
 function object(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
@@ -42,12 +43,15 @@ export function validateRule(input: unknown): PointRuleInput {
     throw new PointAlarmError(error instanceof RegistryError ? error.message : '服务编码格式无效');
   }
   if (!(RULE_KINDS as readonly unknown[]).includes(input.kind)) throw new PointAlarmError('规则类型无效');
+  if (input.kind !== 'anomaly' && ((input.sensitivity ?? null) !== null || (input.detectors ?? null) !== null)) {
+    throw new PointAlarmError('只有异常检测规则使用灵敏度和检测器');
+  }
   if (!(SEVERITIES as readonly unknown[]).includes(input.severity)) throw new PointAlarmError('严重级别无效');
   const kind = input.kind as RuleKind;
   const rule: PointRuleInput = {
     name, enabled: input.enabled, instanceId: input.instanceId,
     nodeId: id(input.nodeId, '设备编号'), serviceCode, tagId: id(input.tagId, '点位编号'),
-    kind, operator: null, threshold: null, deadband: 0, ratePerMinute: null, staleSec: null,
+    kind, operator: null, threshold: null, deadband: 0, ratePerMinute: null, staleSec: null, sensitivity: null, detectors: null,
     delaySec: integer(input.delaySec ?? 0, '触发持续时间（秒）', 0, 86_400),
     recoverySec: integer(input.recoverySec ?? 0, '恢复持续时间（秒）', 0, 86_400),
     severity: input.severity as Severity,
@@ -61,6 +65,24 @@ export function validateRule(input: unknown): PointRuleInput {
   } else if (kind === 'rate') {
     rule.ratePerMinute = finite(input.ratePerMinute, '每分钟变化量上限', 0);
     if (rule.ratePerMinute === 0) throw new PointAlarmError('每分钟变化量上限必须大于 0');
+  } else if (kind === 'anomaly') {
+    /*
+     * 异常检测不吃阈值：它学的是点位自己的正常样子。带了阈值类字段多半是表单切换类型时残留的，
+     * 悄悄忽略会让人以为阈值也在生效。
+     */
+    if ((['operator', 'threshold', 'ratePerMinute', 'staleSec'] as const).some((key) => input[key] !== undefined && input[key] !== null)
+      || (input.deadband !== undefined && input.deadband !== 0)) {
+      throw new PointAlarmError('异常检测规则不使用阈值、回差、变化率或失联时间');
+    }
+    const sensitivity = input.sensitivity ?? 'medium';
+    if (!(ANOMALY_SENSITIVITIES as readonly unknown[]).includes(sensitivity)) throw new PointAlarmError('灵敏度无效');
+    const detectors = input.detectors ?? [...ANOMALY_DETECTORS];
+    if (!Array.isArray(detectors) || detectors.length === 0 || detectors.some((d) => !(ANOMALY_DETECTORS as readonly unknown[]).includes(d))
+      || new Set(detectors).size !== detectors.length) {
+      throw new PointAlarmError('检测器须为 spike / stuck / profile 中不重复的一项或几项');
+    }
+    rule.sensitivity = sensitivity as AnomalySensitivity;
+    rule.detectors = ANOMALY_DETECTORS.filter((d) => (detectors as unknown[]).includes(d)) as AnomalyDetector[];
   } else {
     rule.staleSec = integer(input.staleSec, '失联判定时间（秒）', 5, 7 * 86_400);
     // 失联本身就是「持续多久没值」，再叠一层触发延时只会让人算不清什么时候报
@@ -103,8 +125,12 @@ export function ratePerMinute(previous: { value: number; at: number }, value: nu
 const OPERATOR_TEXT: Record<RuleOperator, string> = { '>': '高于', '>=': '不低于', '<': '低于', '<=': '不高于', '==': '等于', '!=': '不等于' };
 
 /** 事件里的一句话。界面按结构化字段自己组织文案，这句主要给 Webhook 接收方和审计看 */
-export function conditionText(rule: Pick<PointRule, 'kind' | 'operator' | 'threshold' | 'ratePerMinute' | 'staleSec'>): string {
+const DETECTOR_TEXT: Record<AnomalyDetector, string> = { spike: '突变', stuck: '卡死', profile: '时段偏离' };
+const SENSITIVITY_TEXT: Record<AnomalySensitivity, string> = { high: '高灵敏度', medium: '中灵敏度', low: '低灵敏度' };
+
+export function conditionText(rule: Pick<PointRule, 'kind' | 'operator' | 'threshold' | 'ratePerMinute' | 'staleSec'> & Partial<Pick<PointRule, 'sensitivity' | 'detectors'>>): string {
   if (rule.kind === 'threshold') return `${OPERATOR_TEXT[rule.operator!]} ${rule.threshold}`;
+  if (rule.kind === 'anomaly') return `异常检测（${(rule.detectors ?? []).map((d) => DETECTOR_TEXT[d]).join('、')}，${SENSITIVITY_TEXT[rule.sensitivity ?? 'medium']}）`;
   if (rule.kind === 'rate') return `每分钟变化超过 ${rule.ratePerMinute}`;
   return `${rule.staleSec} 秒无新值`;
 }

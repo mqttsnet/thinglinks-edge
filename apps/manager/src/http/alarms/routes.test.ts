@@ -103,3 +103,39 @@ test('alarm views follow instance grants and operating needs an operate grant on
   const audit = f.db.prepare("SELECT actor, action, module FROM audit WHERE action LIKE 'point-alarm-%' ORDER BY id").all();
   assert.deepEqual(audit, [{ actor: 'oper', action: 'point-alarm-ack', module: 'alarms' }, { actor: 'oper', action: 'point-alarm-suppress', module: 'alarms' }]);
 });
+
+test('anomaly rules: bulk enable and relearn are admin actions, the learned baseline follows instance grants', async (t) => {
+  const f = await fixture(); t.after(f.close);
+  for (const id of ['a', 'b']) f.registry.recordValues(id, [{ nodeId: 'ahu-1', serviceCode: 'main', tagId: 'temp', value: 21.5 }, { nodeId: 'ahu-1', serviceCode: 'main', tagId: 'mode', value: 'auto' }]);
+  const enable = { instanceId: 'a', nodeId: 'ahu-1', sensitivity: 'low' };
+  assert.equal((await f.call('POST', '/api/alarms/anomaly/enable', f.operator, enable)).statusCode, 403);
+  assert.equal((await f.call('POST', '/api/alarms/anomaly/enable', { cookie: f.admin.cookie }, enable)).statusCode, 403, 'missing CSRF header');
+  assert.equal((await f.call('POST', '/api/alarms/anomaly/enable', f.admin, { ...enable, extra: 1 })).statusCode, 400);
+  const enabled = await f.call('POST', '/api/alarms/anomaly/enable', f.admin, enable);
+  assert.equal(enabled.statusCode, 201);
+  assert.deepEqual(enabled.json().created.map((r: { tagId: string; sensitivity: string }) => [r.tagId, r.sensitivity]), [['temp', 'low']]);
+  assert.deepEqual(enabled.json().skipped, [{ tagId: 'mode', serviceCode: 'main', reason: '不是数值点位' }]);
+  const id = enabled.json().created[0].id as string;
+  const other = f.alarms.createRule({ ...rule, name: 'B temp', instanceId: 'b', nodeId: 'ahu-1', tagId: 'temp', kind: 'anomaly', operator: undefined, threshold: undefined }, 'admin');
+
+  f.registry.recordValues('a', [{ nodeId: 'ahu-1', serviceCode: 'main', tagId: 'temp', value: 21.6 }]);
+  const listed = (await f.call('GET', '/api/alarms', f.viewer)).json().items;
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].anomaly.pointClass, 'learning');
+  const baseline = await f.call('GET', `/api/alarms/rules/${id}/baseline`, f.viewer);
+  assert.equal(baseline.statusCode, 200);
+  assert.equal(baseline.json().baseline.samples, 1);
+  assert.equal(baseline.json().baseline.hours.length, 24);
+  assert.equal((await f.call('GET', `/api/alarms/rules/${other.id}/baseline`, f.viewer)).statusCode, 403);
+  assert.equal((await f.call('GET', '/api/alarms/rules/0000000000000000/baseline', f.viewer)).statusCode, 404);
+  assert.equal((await f.call('GET', '/api/alarms/rules/0000000000000000/baseline', {})).statusCode, 401);
+  const plain = f.alarms.createRule(rule, 'admin');
+  assert.equal((await f.call('GET', `/api/alarms/rules/${plain.id}/baseline`, f.admin)).statusCode, 409);
+
+  assert.equal((await f.call('POST', `/api/alarms/rules/${id}/relearn`, f.operator, {})).statusCode, 403);
+  assert.equal((await f.call('POST', `/api/alarms/rules/${plain.id}/relearn`, f.admin, {})).statusCode, 409);
+  assert.equal((await f.call('POST', `/api/alarms/rules/${id}/relearn`, f.admin, {})).statusCode, 200);
+  assert.equal((await f.call('GET', `/api/alarms/rules/${id}/baseline`, f.admin)).json().baseline, null);
+  const audit = f.db.prepare("SELECT action, module FROM audit WHERE action IN ('point-rule-anomaly-bulk', 'point-rule-relearn') ORDER BY id").all();
+  assert.deepEqual(audit, [{ action: 'point-rule-anomaly-bulk', module: 'alarms' }, { action: 'point-rule-relearn', module: 'alarms' }]);
+});

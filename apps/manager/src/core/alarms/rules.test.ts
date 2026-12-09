@@ -6,7 +6,7 @@ const base = { name: '出口压力过高', enabled: true, instanceId: 'line-a', 
 
 test('threshold rules keep only the fields their kind uses', () => {
   const rule = validateRule({ ...base, kind: 'threshold', operator: '>', threshold: 1.6, deadband: 0.1, delaySec: 10, recoverySec: 5 });
-  assert.deepEqual(rule, { ...base, kind: 'threshold', operator: '>', threshold: 1.6, deadband: 0.1, ratePerMinute: null, staleSec: null, delaySec: 10, recoverySec: 5 });
+  assert.deepEqual(rule, { ...base, kind: 'threshold', operator: '>', threshold: 1.6, deadband: 0.1, ratePerMinute: null, staleSec: null, sensitivity: null, detectors: null, delaySec: 10, recoverySec: 5 });
   const rate = validateRule({ ...base, kind: 'rate', ratePerMinute: 0.5 });
   assert.equal(rate.operator, null);
   assert.equal(rate.threshold, null);
@@ -14,6 +14,18 @@ test('threshold rules keep only the fields their kind uses', () => {
   const stale = validateRule({ ...base, kind: 'stale', staleSec: 60, serviceCode: undefined });
   assert.equal(stale.serviceCode, '');
   assert.equal(stale.staleSec, 60);
+});
+
+test('anomaly rules default to all detectors at medium sensitivity and keep them in a fixed order', () => {
+  const rule = validateRule({ ...base, kind: 'anomaly' });
+  assert.equal(rule.sensitivity, 'medium');
+  assert.deepEqual(rule.detectors, ['spike', 'stuck', 'profile']);
+  assert.equal(rule.operator, null);
+  assert.equal(rule.threshold, null);
+  const picked = validateRule({ ...base, kind: 'anomaly', sensitivity: 'high', detectors: ['profile', 'spike'], delaySec: 60 });
+  assert.equal(picked.sensitivity, 'high');
+  assert.deepEqual(picked.detectors, ['spike', 'profile']);
+  assert.equal(picked.delaySec, 60);
 });
 
 test('rule validation rejects unknown fields, bad identities and impossible combinations', () => {
@@ -33,6 +45,17 @@ test('rule validation rejects unknown fields, bad identities and impossible comb
     [{ ...base, kind: 'threshold', operator: '>', threshold: 1, delaySec: 1.5 }, /整数/],
     [{ ...base, kind: 'threshold', operator: '>', threshold: 1, severity: 'fatal' }, /严重级别/],
     [{ ...base, kind: 'counter' }, /规则类型/],
+    [{ ...base, kind: 'anomaly', threshold: 1 }, /不使用阈值/],
+    [{ ...base, kind: 'anomaly', operator: '>' }, /不使用阈值/],
+    [{ ...base, kind: 'anomaly', deadband: 0.5 }, /不使用阈值/],
+    [{ ...base, kind: 'anomaly', staleSec: 60 }, /不使用阈值/],
+    [{ ...base, kind: 'anomaly', sensitivity: 'max' }, /灵敏度/],
+    [{ ...base, kind: 'anomaly', detectors: [] }, /检测器/],
+    [{ ...base, kind: 'anomaly', detectors: ['spike', 'spike'] }, /检测器/],
+    [{ ...base, kind: 'anomaly', detectors: ['drift'] }, /检测器/],
+    [{ ...base, kind: 'anomaly', detectors: 'spike' }, /检测器/],
+    [{ ...base, kind: 'threshold', operator: '>', threshold: 1, sensitivity: 'high' }, /只有异常检测/],
+    [{ ...base, kind: 'stale', staleSec: 60, detectors: ['stuck'] }, /只有异常检测/],
   ];
   for (const [input, error] of cases) assert.throws(() => validateRule(input), error, JSON.stringify(input));
   assert.throws(() => validateRule([]), /对象/);
@@ -70,4 +93,5 @@ test('condition text describes each kind', () => {
   assert.equal(conditionText({ kind: 'threshold', operator: '>=', threshold: 3, ratePerMinute: null, staleSec: null }), '不低于 3');
   assert.equal(conditionText({ kind: 'rate', operator: null, threshold: null, ratePerMinute: 0.5, staleSec: null }), '每分钟变化超过 0.5');
   assert.equal(conditionText({ kind: 'stale', operator: null, threshold: null, ratePerMinute: null, staleSec: 90 }), '90 秒无新值');
+  assert.equal(conditionText({ kind: 'anomaly', operator: null, threshold: null, ratePerMinute: null, staleSec: null, sensitivity: 'high', detectors: ['spike', 'stuck'] }), '异常检测（突变、卡死，高灵敏度）');
 });

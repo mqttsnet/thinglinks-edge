@@ -4,6 +4,8 @@
  * - 查看（活动告警、事件、规则）：field:view，并按实例授权过滤 —— 告警里有实例名和读数。
  * - 确认、抑制：落在单台实例上的运行动作，要 instance:operate 且对该实例有 operate 授权。
  * - 规则与 Webhook：system:manage。Webhook 把现场事件送出本机，规则决定什么算异常，都是治理动作。
+ *   异常检测的批量开启、重新学习同属规则管理。
+ * - 学到的基线（每小时正常范围）：与规则同样按实例授权查看。
  */
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { HttpContext } from '../context.ts';
@@ -96,6 +98,26 @@ export function registerPointAlarms(api: FastifyInstance, ctx: HttpContext, serv
     const user = ctx.guard(req, reply, { csrf: true, need: 'system:manage' });
     if (!user) return;
     try { return reply.send(service.updateRule((req.params as { id: string }).id, req.body, user.username)); } catch (error) { return fail(reply, error); }
+  });
+  api.post(`${base}/rules/:id/relearn`, (req, reply) => {
+    const user = ctx.guard(req, reply, { csrf: true, need: 'system:manage' });
+    if (!user) return;
+    try { return reply.send(service.relearn((req.params as { id: string }).id, user.username)); } catch (error) { return fail(reply, error); }
+  });
+  api.get(`${base}/rules/:id/baseline`, (req, reply) => {
+    const rule = service.rule((req.params as { id: string }).id);
+    if (!rule) {
+      if (!ctx.guard(req, reply, { csrf: false, need: 'field:view' })) return;
+      return reply.code(404).send({ error: '规则不存在' });
+    }
+    if (!ctx.guard(req, reply, { csrf: false, need: 'instance:view', instance: rule.instanceId })) return;
+    if (rule.kind !== 'anomaly') return reply.code(409).send({ error: '只有异常检测规则有学到的基线' });
+    return reply.send({ ruleId: rule.id, baseline: service.baselineSummary(rule) });
+  });
+  api.post(`${base}/anomaly/enable`, (req, reply) => {
+    const user = ctx.guard(req, reply, { csrf: true, need: 'system:manage' });
+    if (!user) return;
+    try { return reply.code(201).send(service.enableAnomaly(req.body, user.username)); } catch (error) { return fail(reply, error); }
   });
   api.delete(`${base}/rules/:id`, (req, reply) => {
     const user = ctx.guard(req, reply, { csrf: true, need: 'system:manage' });

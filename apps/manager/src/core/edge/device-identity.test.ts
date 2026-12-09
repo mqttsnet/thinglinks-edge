@@ -92,7 +92,7 @@ test('升级时已在用的 (编码, 实例) 组合全部授权，现有的多�
   db.prepare("INSERT INTO cloud_command_binding(instance_id,consumer_id,node_id,service_code,commands_json,last_seen) VALUES('line-b','c','valve-b','default','[]',0)").run();
   db.prepare("INSERT INTO cloud_presence(gateway_id,instance_id,device_id) VALUES('gw','line-b','pump-b')").run();
   db.prepare("INSERT INTO cloud_presence(gateway_id,instance_id,device_id) VALUES('gw','removed','orphan')").run();
-  assert.equal(migrate(db), 29);
+  assert.equal(migrate(db), 30);
   const ids = new DeviceIdentities(db as unknown as Db);
   assert.deepEqual(ids.list().map(item => [item.nodeId, item.instances.map(grant => `${grant.instanceId}:${grant.source}`)]), [
     ['only-a', ['line-a:migration']],

@@ -19,7 +19,7 @@ import { ALERTS_SCHEMA } from './system/alerts/schema.ts';
 import { AUDIT_SCHEMA } from './audit/schema.ts';
 import { PLATFORM_TENANT_SCHEMA } from './cloud/platform-tenant-schema.ts';
 import { AGENT_SCHEMA } from './agent/schema.ts';
-import { POINT_ALARM_SCHEMA } from './alarms/schema.ts';
+import { ANOMALY_SCHEMA, POINT_ALARM_SCHEMA } from './alarms/schema.ts';
 import { writeAudit, type AuditEntry } from './audit/write.ts';
 import { VERSION } from './version.ts';
 
@@ -491,6 +491,8 @@ const MIGRATIONS: string[] = [
   POINT_ALARM_SCHEMA,
   // v29 — 设备编码归属：上云的数据、在线状态与命令声明只认获授权的实例
   DEVICE_IDENTITY_SCHEMA,
+  // v30 — 点位异常检测：规则类型 anomaly、学到的基线、事件里的异常说明
+  ANOMALY_SCHEMA,
 ];
 /** 本程序认识的最高数据库结构版本 */
 export const SCHEMA_VERSION = MIGRATIONS.length;
