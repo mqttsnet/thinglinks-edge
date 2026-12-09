@@ -11,6 +11,8 @@ node --experimental-strip-types scripts/prepare-protocol-seed.mjs --verify-only
 
 The output is `dist-nodes/protocols/`: original upstream tarballs plus a manifest recording each package digest and the lock digest. A partial or corrupt download does not replace the preceding seed directory. Keep the archives out of Git.
 
+Downloads go through `dist-nodes/.protocol-cache/`, filled by `scripts/protocol-seed/archives.mjs` from this lock alone. An archive already there is reused when it matches its lock digest. The Manager image build runs that download in its own stage, which reads only `archives.mjs` and this lock, so source changes reuse the cached archives and only a lock change downloads again. The catalogue pin check, the `https://` source rule and packaging still run in `prepare-protocol-seed.mjs`.
+
 Use the existing offline distribution entry point:
 
 ```sh
