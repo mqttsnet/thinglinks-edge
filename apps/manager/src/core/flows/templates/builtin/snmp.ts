@@ -65,6 +65,10 @@ export const snmpRecipe: TemplateRecipe = {
   previewParameters: { host: '192.0.2.1' },
   controlSupported: false,
   requirements: requirements('snmp'),
+  // One GET with one retry; the component names each OID the agent rejected in its own error.
+  trial: { mode: 'chain', entry: 'input', nodes: ['input', 'snmp-values'], output: 'snmp-values', errors: ['snmp-values'],
+    pointError: '^(NoSuchObject|NoSuchInstance|EndOfMibView): ([0-9]+(?:\\.[0-9]+)+)$', missing: '设备应答中没有这个 OID 的值',
+    budgetMs: p => integer(p.timeout, '请求超时') * 2000 },
   parameters: [
     ...identityFields,
     { ...hostField, required: true, description: '设备的 IP 或主机名。组件固定使用 UDP 161 端口，不能修改；Edge 主动查询，不需要实例入站端口映射。' },

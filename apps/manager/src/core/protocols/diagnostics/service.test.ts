@@ -465,3 +465,26 @@ test('a template trial failure keeps the state machine text; a shared UDP port n
     assert.deepEqual([f.service.get('a', blocked.id).state, f.service.get('a', blocked.id).error?.code, f.added], ['failed', 'UDP_PORT_IN_USE', 1]);
   } finally { await f.service.close(); f.db.close(); }
 });
+
+const snmpTemplate = { templateId: 'builtin:snmp', parameters: { nodeId: 'ups-01', serviceCode: 'telemetry', host: '192.0.2.90',
+  points: [{ source: '1.3.6.1.2.1.1.3.0', property: 'uptime', dataType: 'number', scale: 0.01, offset: 0 }] } };
+test('an SNMP template trial needs the installed SNMP component and nothing from the platform package', async () => {
+  const missing = fixture([sampleModule('node-red-contrib-s7', '3.1.3', ['s7 endpoint', 's7 in', 's7 control'])]);
+  try {
+    const task = await missing.service.startProtocol('a', 'template', snmpTemplate, 'actor');
+    await until(() => missing.service.get('a', task.id).cleanup === 'done');
+    assert.equal(missing.service.get('a', task.id).error?.code, 'COMPONENT_UNAVAILABLE'); assert.equal(missing.added, 0);
+  } finally { await missing.service.close(); missing.db.close(); }
+  const f = fixture([sampleModule('node-red-node-snmp', '2.1.0', ['snmp'])]);
+  try {
+    const task = await f.service.startProtocol('a', 'template', snmpTemplate, 'actor');
+    await until(() => f.service.get('a', task.id).state === 'connecting');
+    assert.equal(f.added, 1);
+    const readerId = f.store.get(task.id)!.readerId, lease = f.service.claim('a', task.id, { readerId });
+    f.service.complete('a', task.id, { readerId, leaseToken: lease.leaseToken, durationMs: 8, values: { raw_0: 4711 }, failures: [] });
+    await until(() => f.service.get('a', task.id).cleanup === 'done');
+    const done = f.service.get('a', task.id);
+    if (done.protocol !== 'template') assert.fail('protocol mismatch');
+    assert.deepEqual(done.result?.points, [{ source: '1.3.6.1.2.1.1.3.0', dataType: 'number', pointIndex: 0, raw: 4711, quality: 'good' }]);
+  } finally { await f.service.close(); f.db.close(); }
+});

@@ -7,7 +7,7 @@ import { validateSampleConnection, validateSampleResult } from './sample-validat
 import { buildSampleDiagnosticFlow, sampleReadDurationMs } from './sample-flow.ts';
 import { buildPointsDiagnosticFlow, pointsReadDurationMs, pointsTaskDurationMs, validatePointsConnection, validatePointsResult } from './points-flow.ts';
 import { parseS7Rejection, pointSummary, s7RejectedPoints } from './point-status.ts';
-import { buildTemplateDiagnosticFlow, templateDiagnosticResult, templateReadDurationMs, validateTemplateConnection } from './template-flow.ts';
+import { buildTemplateDiagnosticFlow, templateDiagnosticResult, templateReadDurationMs, templateTrialRequirements, validateTemplateConnection } from './template-flow.ts';
 import { DiagnosticError, diagnosticFailure, type AnyDiagnosticResult, type DiagnosticConnection, type DiagnosticProtocol, type ModbusDiagnosticConnection, type ModbusPointsDiagnosticConnection, type OpcuaDiagnosticConnection, type S7DiagnosticConnection, type TemplateDiagnosticConnection } from './types.ts';
 
 export function diagnosticReadDurationMs(protocol: DiagnosticProtocol, connection: DiagnosticConnection): number {
@@ -34,19 +34,21 @@ export function prepareDiagnostic(protocol: DiagnosticProtocol, input: unknown, 
   return { connection, deadline, built };
 }
 export function assertDiagnosticModules(modules: InstalledModule[], protocol: DiagnosticProtocol, connection: DiagnosticConnection): void {
-  // Native templates run on Node-RED core nodes only.
-  if (protocol === 'template') return;
-  const requirement = protocol === 's7' ? { module: 'node-red-contrib-s7', version: '3.1.3', types: ['s7 endpoint', 's7 in', 's7 control'] }
-    : protocol === 'opcua' ? (connection as OpcuaDiagnosticConnection).driver === 'tier0'
-      ? { module: '@tier0/opcua-client', version: '0.6.0', types: ['tier0-opcua-connection', 'tier0-opcua-read'] }
-      : { module: 'node-red-contrib-opcua', version: '0.2.355', types: ['OpcUa-Endpoint', 'OpcUa-Client'] }
-      : { module: 'node-red-contrib-modbus', version: '5.60.2', types: ['modbus-client', 'modbus-flex-getter'] };
+  // Templates need only the components their copied nodes come from; most run on core nodes.
+  const requirements = protocol === 'template' ? templateTrialRequirements(connection as TemplateDiagnosticConnection)
+    : [protocol === 's7' ? { module: 'node-red-contrib-s7', version: '3.1.3', types: ['s7 endpoint', 's7 in', 's7 control'] }
+      : protocol === 'opcua' ? (connection as OpcuaDiagnosticConnection).driver === 'tier0'
+        ? { module: '@tier0/opcua-client', version: '0.6.0', types: ['tier0-opcua-connection', 'tier0-opcua-read'] }
+        : { module: 'node-red-contrib-opcua', version: '0.2.355', types: ['OpcUa-Endpoint', 'OpcUa-Client'] }
+        : { module: 'node-red-contrib-modbus', version: '5.60.2', types: ['modbus-client', 'modbus-flex-getter'] }];
   const fail = () => { throw new DiagnosticError('COMPONENT_UNAVAILABLE', diagnosticFailure('COMPONENT_UNAVAILABLE').message, 409); };
-  const module = modules.find(item => item.module === requirement.module);
-  if (!module || module.version !== requirement.version || module.health !== 'healthy' || module.enabled === false || module.errors.length || module.observedVersions.length !== 1 || module.observedVersions[0] !== requirement.version) return fail();
-  for (const type of requirement.types) {
-    const sets = modules.flatMap(item => item.nodeSets).filter(set => set.types.includes(type));
-    if (sets.length !== 1 || sets[0]!.module !== module.module || sets[0]!.version !== requirement.version || !sets[0]!.enabled || sets[0]!.enabledKnown === false || sets[0]!.err) fail();
+  for (const requirement of requirements) {
+    const module = modules.find(item => item.module === requirement.module);
+    if (!module || module.version !== requirement.version || module.health !== 'healthy' || module.enabled === false || module.errors.length || module.observedVersions.length !== 1 || module.observedVersions[0] !== requirement.version) return fail();
+    for (const type of requirement.types) {
+      const sets = modules.flatMap(item => item.nodeSets).filter(set => set.types.includes(type));
+      if (sets.length !== 1 || sets[0]!.module !== module.module || sets[0]!.version !== requirement.version || !sets[0]!.enabled || sets[0]!.enabledKnown === false || sets[0]!.err) fail();
+    }
   }
 }
 export function diagnosticResult(protocol: DiagnosticProtocol, connection: DiagnosticConnection, body: Record<string, unknown>): AnyDiagnosticResult {

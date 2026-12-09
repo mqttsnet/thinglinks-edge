@@ -25,6 +25,9 @@ export const httpPollRecipe: TemplateRecipe = {
   revision: '1.3.0',
   previewParameters: { url: 'http://192.0.2.10:8080/data' },
   requirements: requirements('http'),
+  // The native request's errors also reach the status check with their code, which reports them once.
+  trial: { mode: 'chain', entry: 'http-start', nodes: ['http-start', 'request', 'http-status'], output: 'http-status', errors: ['http-status'],
+    missing: '响应 JSON 中没有这个字段', budgetMs: p => Number(p.requestTimeout ?? 10000) },
   parameters: [
     ...identityFields,
     {

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import type { FlowNode } from '../../flows/types.ts';
-import { buildTemplateDiagnosticFlow, templateDiagnosticResult, templateReadDurationMs, validateTemplateConnection, TEMPLATE_READ_CAP_MS } from './template-flow.ts';
+import { buildTemplateDiagnosticFlow, templateDiagnosticResult, templateReadDurationMs, templateTrialRequirements, validateTemplateConnection, TEMPLATE_READ_CAP_MS } from './template-flow.ts';
 import { DiagnosticError } from './types.ts';
 import { modbusDiagnosticFingerprint } from './modbus-flow.ts';
 
@@ -164,4 +164,113 @@ test('a trial never shares a local UDP port or a device TCP connection with depl
   tcp.preflight([{ id: 'a', type: 'tcp request', z: 'f', server: 'serial-gw', port: '502' }]);
   conflict(tcp, [{ id: 'a', type: 'tcp request', z: 'f', server: 'Serial-GW ', port: '8899' }], 'DEVICE_CONNECTED');
   conflict(tcp, [{ id: 'a', type: 'tcp in', z: 'f', server: 'client', host: 'serial-gw', port: 8899 }], 'DEVICE_CONNECTED');
+});
+
+const chains: Record<string, Record<string, unknown>> = {
+  'builtin:snmp': { ...identity, host: '192.0.2.90', points: [point('1.3.6.1.2.1.1.3.0', 'uptime', 'number', 0.01), point('1.3.6.1.2.1.1.5.0', 'name', 'string'),
+    point('1.3.6.1.2.1.1.9.0', 'missing'), point('1.3.6.1.2.1.1.7.0', 'services')] },
+  'builtin:http-poll': { ...identity, url: 'http://192.0.2.100:8080/data', points: [point('data.temperature', 'temp'), point('data.nested', 'nested'),
+    point('data.missing', 'gone'), point('ok', 'ok', 'boolean')] },
+};
+const buildChain = (templateId: string, parameters = chains[templateId]) => buildTemplateDiagnosticFlow({ taskId: 'task1', readerId: 'reader1', expiresAt: 400000,
+  connection: validateTemplateConnection({ templateId, parameters }) });
+function chainController(templateId: string) {
+  const built = buildChain(templateId);
+  const fn = (built.flow.nodes as FlowNode[]).find(node => node.id === 'tld-task1-control')!;
+  const config = JSON.parse(/^const config=(\{.*?\}),readDurationMs=/.exec(String(fn.func))![1]!) as { aliases: string[] };
+  let now = 1000;
+  const sandbox = vm.createContext({ Date: { now: () => now }, Buffer, env: { get: (key: string) => key === 'TLE_MANAGER_URL' ? 'http://manager:9100' : 'fixture-ingest' }, msg: {} });
+  vm.runInContext(String(fn.initialize), sandbox);
+  const run = (msg: Record<string, unknown>) => { sandbox.msg = msg; return vm.runInContext(`(function(){${String(fn.func)}})()`, sandbox) as (Record<string, unknown> | null)[] | null; };
+  const request = run({ _tleDiagnosticTick: true })![0]!;
+  const started = run({ ...request, statusCode: 200, payload: { leaseToken: 'a'.repeat(43), deadline: 300000 } });
+  const body = (out: (Record<string, unknown> | null)[] | null) => plain(out![2]!.payload) as Record<string, unknown>;
+  return { built, config, started, run, body, advance: (ms: number) => { now += ms; } };
+}
+
+test('SNMP and HTTP polling trial-read through a copy of their request chain', () => {
+  for (const templateId of Object.keys(chains)) assert.equal(validateTemplateConnection({ templateId, parameters: chains[templateId] }).templateId, templateId);
+  // SNMP: 5 s timeout and one retry; HTTP: the 10 s request timeout. Both doubled plus 5 s.
+  assert.equal(templateReadDurationMs(validateTemplateConnection({ templateId: 'builtin:snmp', parameters: chains['builtin:snmp'] })), 2 * 10000 + 5000);
+  assert.equal(templateReadDurationMs(validateTemplateConnection({ templateId: 'builtin:http-poll', parameters: chains['builtin:http-poll'] })), 2 * 10000 + 5000);
+
+  const snmp = buildChain('builtin:snmp').flow.nodes as FlowNode[];
+  const get = snmp.find(node => node.id === 'reader1')!;
+  assert.equal(get.type, 'snmp');
+  assert.equal(get.oids, '1.3.6.1.2.1.1.3.0,1.3.6.1.2.1.1.5.0,1.3.6.1.2.1.1.9.0,1.3.6.1.2.1.1.7.0');
+  assert.deepEqual(get.wires, [['tld-task1-snmp-values']]);
+  assert.deepEqual(snmp.find(node => node.id === 'tld-task1-snmp-values')!.wires, [['tld-task1-control']]);
+  assert.deepEqual(snmp.find(node => node.type === 'catch')!.scope, ['reader1', 'tld-task1-snmp-values', 'tld-task1-claim', 'tld-task1-result']);
+
+  const http = buildChain('builtin:http-poll').flow.nodes as FlowNode[];
+  const ids = new Set(http.map(node => node.id));
+  assert.deepEqual(http.find(node => node.id === 'reader1')!.wires, [['tld-task1-request']]);
+  assert.equal(http.find(node => node.id === 'tld-task1-request')!.type, 'http request');
+  assert.deepEqual(http.find(node => node.id === 'tld-task1-http-status')!.wires, [['tld-task1-control'], []], 'presence output dropped');
+  // The native request reports its own error in the runtime's language; the status check repeats it with the error code.
+  assert.deepEqual(http.find(node => node.type === 'catch')!.scope, ['reader1', 'tld-task1-http-status', 'tld-task1-claim', 'tld-task1-result']);
+  for (const nodes of [snmp, http]) {
+    assert.ok(!nodes.some(node => ['tl-device', 'tl-uplink', 'tl-presence', 'status'].includes(node.type) || (node.type === 'inject' && node.id !== 'tld-task1-tick')));
+    for (const node of nodes) for (const port of (node.wires as string[][] | undefined) ?? []) for (const target of port) assert.ok(new Set(nodes.map(n => n.id)).has(target), `${node.id} → ${target}`);
+  }
+  assert.ok(ids.has('tld-task1-control'));
+});
+
+test('an SNMP trial names each OID the agent rejected and fails on a timeout', () => {
+  const c = chainController('builtin:snmp');
+  assert.deepEqual(plain(c.started![1]), { _tleTrialRead: true }, 'one trigger into the GET');
+  assert.equal(c.run({ error: { message: 'NoSuchObject: 1.3.6.1.2.1.1.9.0', source: { id: 'reader1' } } }), null);
+  const [uptime, name, , services] = c.config.aliases;
+  assert.equal(c.run({ payload: { [uptime!]: 4711, [name!]: 'edge-sw', [services!]: 72 } }), null);
+  c.advance(499);
+  assert.equal(c.run({ _tleDiagnosticTick: true }), null);
+  c.advance(1);
+  const body = c.body(c.run({ _tleDiagnosticTick: true }));
+  assert.deepEqual(body.failures, ['1.3.6.1.2.1.1.9.0（NoSuchObject）']);
+  assert.deepEqual(body.values, { [uptime!]: 4711, [name!]: 'edge-sw', [services!]: 72 });
+  const connection = validateTemplateConnection({ templateId: 'builtin:snmp', parameters: chains['builtin:snmp'] });
+  const result = templateDiagnosticResult(connection, { ...body, durationMs: 40 });
+  assert.deepEqual(plain(result.points.map(p => [p.source, p.quality, p.raw ?? p.error?.detail])), [
+    ['1.3.6.1.2.1.1.3.0', 'good', 4711], ['1.3.6.1.2.1.1.5.0', 'good', 'edge-sw'],
+    ['1.3.6.1.2.1.1.9.0', 'bad', '1.3.6.1.2.1.1.9.0（NoSuchObject）'], ['1.3.6.1.2.1.1.7.0', 'good', 72]]);
+  assert.equal(result.points[2]!.error!.code, 'device');
+  const quiet = templateDiagnosticResult(connection, { values: { [uptime!]: 1, [name!]: 'x', [services!]: 2 }, durationMs: 40 });
+  assert.deepEqual(plain(quiet.points[2]!.error), { code: 'address', detail: '设备应答中没有这个 OID 的值' });
+
+  const timeout = chainController('builtin:snmp');
+  const failed = timeout.body(timeout.run({ error: { message: 'RequestTimedOutError: Request timed out', source: { id: 'reader1' } } }));
+  assert.equal(failed.errorCode, 'READ_TIMEOUT');
+  assert.equal(failed.errorDetail, 'RequestTimedOutError: Request timed out');
+  const other = chainController('builtin:snmp');
+  assert.equal(other.body(other.run({ error: { message: 'RequestFailedError: NoSuchName', source: { id: 'reader1' } } })).errorCode, 'READ_FAILED');
+});
+
+test('an HTTP trial maps socket codes and status codes, and picks values by path', () => {
+  const failure = (statusCode: unknown) => {
+    const c = chainController('builtin:http-poll');
+    return c.body(c.run({ statusCode, error: { message: '设备接口未返回成功状态', source: { id: 'tld-task1-http-status' } } }));
+  };
+  assert.deepEqual(plain(failure('ECONNREFUSED')), { ...failure('ECONNREFUSED'), errorCode: 'CONNECT_FAILED', errorDetail: '设备接口未返回成功状态（ECONNREFUSED）' });
+  assert.equal(failure('ETIMEDOUT').errorCode, 'READ_TIMEOUT');
+  assert.equal(failure('ENOTFOUND').errorCode, 'CONNECT_FAILED');
+  assert.deepEqual([failure(404).errorCode, failure(404).errorDetail], ['READ_FAILED', '设备接口未返回成功状态（HTTP 404）']);
+  const text = chainController('builtin:http-poll');
+  assert.deepEqual([text.body(text.run({ statusCode: 200, payload: '<html>' })).errorCode], ['INVALID_RESPONSE']);
+
+  const c = chainController('builtin:http-poll');
+  assert.deepEqual(c.config.aliases, ['data.temperature', 'data.nested', 'data.missing', 'ok']);
+  c.run({ statusCode: 200, payload: { data: { temperature: '21.5', nested: { deep: 'x'.repeat(10000) } }, ok: 1, extra: 'ignored' } });
+  c.advance(500);
+  const body = c.body(c.run({ _tleDiagnosticTick: true }));
+  assert.deepEqual(body.values, { 'data.temperature': '21.5', 'data.nested': {}, ok: 1 }, 'objects are not copied into the report');
+  const result = templateDiagnosticResult(validateTemplateConnection({ templateId: 'builtin:http-poll', parameters: chains['builtin:http-poll'] }), { ...body, durationMs: 12 });
+  assert.deepEqual(plain(result.points.map(p => [p.quality, p.raw ?? p.error?.code])), [['good', '21.5'], ['bad', 'type'], ['bad', 'address'], ['good', 1]]);
+  assert.equal(result.points[2]!.error!.detail, '响应 JSON 中没有这个字段');
+});
+
+test('a trial needs the components its own nodes come from, not the platform nodes', () => {
+  assert.deepEqual(templateTrialRequirements(validateTemplateConnection({ templateId: 'builtin:snmp', parameters: chains['builtin:snmp'] })),
+    [{ module: 'node-red-node-snmp', version: '2.1.0', types: ['snmp'] }]);
+  assert.deepEqual(templateTrialRequirements(validateTemplateConnection({ templateId: 'builtin:http-poll', parameters: chains['builtin:http-poll'] })), []);
+  assert.deepEqual(templateTrialRequirements(coap()), []);
 });

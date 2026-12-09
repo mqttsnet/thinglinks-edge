@@ -46,7 +46,7 @@ export interface TemplateRecipe {
  * function and its transport nodes, triggers one poll and collects the `{raw_N: value}` samples the
  * client would hand to the decode node.
  */
-export interface TemplateTrial {
+export interface TemplateClientTrial {
   /** Function node id of the read state machine. Its second output carries samples. */
   client: string;
   /** Boolean message property that starts one poll. */
@@ -59,3 +59,27 @@ export interface TemplateTrial {
   /** Longest one read can take with these validated parameters, from the plan the flow uses. */
   budgetMs(parameters: Record<string, unknown>): number;
 }
+
+/**
+ * A request that runs through a short chain of nodes (a component node and the function that tidies
+ * its answer). The trial copies the chain, sends one message into `entry` and reads the first message
+ * `output` would hand to the decode node; the decode node's source paths pick the values from it.
+ */
+export interface TemplateChainTrial {
+  mode: 'chain';
+  /** Node that receives the trigger message. */
+  entry: string;
+  /** Every node of the chain, entry included. Other wiring stays out of the trial. */
+  nodes: string[];
+  /** Node whose first output goes to the decode node. Its other outputs are dropped. */
+  output: string;
+  /** Up to two chain nodes besides entry whose errors end the read or name failed points. */
+  errors: string[];
+  /** Error text naming one failed point: group 1 is the reason, group 2 the point source. */
+  pointError?: string;
+  /** Shown for a point the complete answer does not contain. */
+  missing: string;
+  budgetMs(parameters: Record<string, unknown>): number;
+}
+
+export type TemplateTrial = TemplateClientTrial | TemplateChainTrial;

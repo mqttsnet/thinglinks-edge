@@ -7,12 +7,15 @@
  * - stream（IEC 104）：持续连接，总召唤结束时状态机置点，控制器再触发一次取当前快照。
  * 读取状态机交给解析节点的 `{raw_N: 值}` 改交控制器；状态机报出的「设备已应答但部分点位失败」
  * 记为点位错误，超时、连接失败和报文错误结束本次试读。别名按模板解析节点的映射还原到点表各行。
+ * - chain（SNMP、HTTP 定时采集）：复制「组件节点 → 整理应答」这一小段请求链，发一次触发消息，
+ *   原本交给解析节点的应答改交控制器，按解析节点的源字段路径取值；组件报出的单个 OID 错误记为点位错误。
  */
 import type { FlowNode } from '../../flows/types.ts';
 import type { SingleFlowConfig } from '../../flows/admin-client.ts';
 import { builtinTemplateTrial, renderBuiltinTemplate } from '../../flows/templates/catalog.ts';
 import { transformConfigOf } from '../../flows/templates/transform.ts';
-import type { TemplateTrial } from '../../flows/templates/types.ts';
+import type { TemplateChainTrial, TemplateTrial } from '../../flows/templates/types.ts';
+import type { NodeRequirement } from '../types.ts';
 import { modbusDiagnosticFingerprint } from './modbus-flow.ts';
 import { diagnosticControllerInitial, diagnosticControllerProgram } from './controller.ts';
 import { pointSummary } from './point-status.ts';
@@ -25,9 +28,11 @@ const MAX_FAILURES = 20;
 const MAX_FAILURE_TEXT = 300;
 /** Nodes a native template wires to its read state machine. Poll, decode, presence and cloud nodes stay out. */
 const TRANSPORT_IDS = ['transport', 'transport-errors', 'transport-status', 'receiver'];
+/** Message property that triggers one request through a chain. */
+const CHAIN_TRIGGER = '_tleTrialRead';
 
 interface TemplatePoint { source: string; dataType: string; alias: string }
-interface Rendered { name: string; trial: TemplateTrial; nodes: FlowNode[]; points: TemplatePoint[] }
+interface Rendered { name: string; trial: TemplateTrial; nodes: FlowNode[]; points: TemplatePoint[]; requirements: NodeRequirement[] }
 
 const plain = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -43,7 +48,27 @@ function render(connection: TemplateDiagnosticConnection): Rendered {
     if (mapped.property !== point.property || typeof mapped.source !== 'string') throw new Error('模板点位映射与点表不一致');
     return { source: String(point.source), dataType: String(point.dataType), alias: mapped.source };
   });
-  return { name: rendered.name, trial, nodes: rendered.flows, points };
+  return { name: rendered.name, trial, nodes: rendered.flows, points, requirements: rendered.requirements ?? [] };
+}
+
+/** Template nodes the trial copies: the state machine and its transport, or the request chain. */
+function trialNodes({ trial, nodes }: Rendered): FlowNode[] {
+  if (trial.mode !== 'chain') return nodes.filter(node => node.id === trial.client || TRANSPORT_IDS.includes(node.id));
+  return trial.nodes.map(nodeId => {
+    const node = nodes.find(item => item.id === nodeId);
+    if (!node) throw new Error(`模板缺少试读请求链节点：${nodeId}`);
+    return node;
+  });
+}
+
+/** Installed components the copied nodes come from. Platform nodes stay out of the trial, so they are not needed. */
+export function templateTrialRequirements(connection: TemplateDiagnosticConnection): { module: string; version: string; types: string[] }[] {
+  const rendered = render(connection);
+  const types = new Set(trialNodes(rendered).map(node => node.type));
+  return rendered.requirements.flatMap(requirement => {
+    const used = requirement.nodeTypes.filter(type => types.has(type));
+    return used.length ? [{ module: requirement.module, version: requirement.version, types: used }] : [];
+  });
 }
 
 export function validateTemplateConnection(input: unknown): TemplateDiagnosticConnection {
@@ -96,42 +121,89 @@ const READ = String.raw`if(marker||msg.error||!msg.payload||typeof msg.payload!=
 for(const alias of config.aliases)if(Object.prototype.hasOwnProperty.call(msg.payload,alias))state.values[alias]=msg.payload[alias];
 if(config.mode==='round'&&!state.endAt)state.endAt=now;
 return null;`;
+// Chains: the component's own error text, plus the socket or HTTP status code the request carried.
+const CHAIN_ON_ERROR = String.raw`const code=msg.statusCode;
+let text=String(msg.error.message||'');
+if(typeof code==='string'&&/^E[A-Z]{2,}$/.test(code))text+='（'+code+'）';else if(Number.isInteger(code))text+='（HTTP '+code+'）';
+text=text.replace(/[ -]/g,' ').slice(0,${MAX_FAILURE_TEXT});
+const point=config.pointError?new RegExp(config.pointError).exec(text):null;
+if(point){if(state.failures.length<${MAX_FAILURES})state.failures.push((point[2]+'（'+point[1]+'）').slice(0,${MAX_FAILURE_TEXT}));return null;}
+return report({errorCode:/ETIMEDOUT|ESOCKETTIMEDOUT|RequestTimedOutError|timed out/i.test(text)?'READ_TIMEOUT'
+ :/ECONNREFUSED|ECONNRESET|ECONNABORTED|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|EPIPE|socket hang up/i.test(text)?'CONNECT_FAILED':'READ_FAILED',errorDetail:text});`;
+// The first answer ends the read. Values follow the decode node's dotted source paths; nested objects are not copied.
+const CHAIN_READ = String.raw`if(marker||msg.error||state.endAt)return null;
+const answer=msg.payload;
+if(answer===null||typeof answer!=='object'||ArrayBuffer.isView(answer))return report({errorCode:'INVALID_RESPONSE',errorDetail:'应答内容不是 JSON 对象，无法按源字段读取'});
+for(const alias of config.aliases){
+ let value=answer,found=true;
+ for(const key of alias.split('.')){if(['__proto__','prototype','constructor'].includes(key)||value==null||!Object.prototype.hasOwnProperty.call(value,key)){found=false;break;}value=value[key];}
+ if(found)state.values[alias]=value!==null&&typeof value==='object'?{}:typeof value==='string'&&value.length>4096?value.slice(0,4097):value;
+}
+state.endAt=now;
+return null;`;
+
+/** Copies of the chain nodes; the output's first port goes to the controller and its other ports are dropped. */
+function copyChain(trial: TemplateChainTrial, nodes: FlowNode[], id: string, readerId: string, controller: string): FlowNode[] {
+  const rename = (nodeId: string) => {
+    if (!trial.nodes.includes(nodeId)) throw new Error(`模板请求链连接了试读流程之外的节点：${nodeId}`);
+    return nodeId === trial.entry ? readerId : `${id}-${nodeId}`;
+  };
+  return nodes.map(node => {
+    const copy: FlowNode = { ...structuredClone(node), id: rename(node.id), z: id };
+    if (Array.isArray(node.wires)) {
+      copy.wires = (node.wires as string[][]).map((port, index) => node.id === trial.output ? (index === 0 ? [controller] : []) : port.map(rename));
+    }
+    return copy;
+  });
+}
 
 export interface TemplateFlowInput { taskId: string; readerId: string; expiresAt: number; connection: TemplateDiagnosticConnection }
 export function buildTemplateDiagnosticFlow(input: TemplateFlowInput): {
   flow: SingleFlowConfig & { id: string }; nodeIds: string[]; fingerprint: string; preflight(existing: FlowNode[]): void;
 } {
-  const { name, trial, nodes, points } = render(input.connection);
+  const rendered = render(input.connection);
+  const { name, trial, points } = rendered;
   const id = `tld-${input.taskId}`, controller = `${id}-control`, claim = `${id}-claim`, result = `${id}-result`;
-  const kept = nodes.filter(node => node.id === trial.client || TRANSPORT_IDS.includes(node.id));
-  const keptIds = new Set(kept.map(node => node.id));
-  const rename = (nodeId: string) => {
-    if (!keptIds.has(nodeId)) throw new Error(`模板读取状态机连接了试读流程之外的节点：${nodeId}`);
-    return nodeId === trial.client ? input.readerId : `${id}-${nodeId}`;
-  };
-  const copied = kept.map(node => {
-    const copy: FlowNode = { ...structuredClone(node), id: rename(node.id), z: id };
-    if (Array.isArray(node.wires)) copy.wires = (node.wires as string[][]).map((port, index) => node.id === trial.client && index === 1 ? [controller] : port.map(rename));
-    if (Array.isArray(node.scope)) copy.scope = (node.scope as string[]).map(rename);
-    return copy;
-  });
-  const client = copied.find(node => node.id === input.readerId);
-  if (client?.type !== 'function' || (client.wires as string[][]).length !== 2) throw new Error('模板读取状态机结构无效');
+  const kept = trialNodes(rendered);
+  let copied: FlowNode[], watched: string[];
+  if (trial.mode === 'chain') {
+    copied = copyChain(trial, kept, id, input.readerId, controller);
+    if (trial.errors.length > 2 || trial.errors.some(nodeId => !trial.nodes.includes(nodeId))) throw new Error('模板请求链结构无效');
+    watched = trial.errors.map(nodeId => nodeId === trial.entry ? input.readerId : `${id}-${nodeId}`);
+  } else {
+    const keptIds = new Set(kept.map(node => node.id));
+    const rename = (nodeId: string) => {
+      if (!keptIds.has(nodeId)) throw new Error(`模板读取状态机连接了试读流程之外的节点：${nodeId}`);
+      return nodeId === trial.client ? input.readerId : `${id}-${nodeId}`;
+    };
+    copied = kept.map(node => {
+      const copy: FlowNode = { ...structuredClone(node), id: rename(node.id), z: id };
+      if (Array.isArray(node.wires)) copy.wires = (node.wires as string[][]).map((port, index) => node.id === trial.client && index === 1 ? [controller] : port.map(rename));
+      if (Array.isArray(node.scope)) copy.scope = (node.scope as string[]).map(rename);
+      return copy;
+    });
+    const client = copied.find(node => node.id === input.readerId);
+    if (client?.type !== 'function' || (client.wires as string[][]).length !== 2) throw new Error('模板读取状态机结构无效');
+    watched = [];
+  }
 
-  const config = { taskId: input.taskId, readerId: input.readerId, expiresAt: input.expiresAt, connectionId: input.readerId, triggerId: input.readerId,
-    poll: trial.poll, mode: trial.mode, aliases: [...new Set(points.map(point => point.alias))], settleMs: SETTLE_MS,
-    softMs: trial.budgetMs(input.connection.parameters) + 2000 };
+  const chain = trial.mode === 'chain';
+  const config = { taskId: input.taskId, readerId: input.readerId, expiresAt: input.expiresAt,
+    connectionId: watched[0] ?? input.readerId, triggerId: watched[1] ?? input.readerId,
+    poll: chain ? CHAIN_TRIGGER : trial.poll, mode: trial.mode, aliases: [...new Set(points.map(point => point.alias))], settleMs: SETTLE_MS,
+    softMs: trial.budgetMs(input.connection.parameters) + 2000, pointError: chain ? trial.pointError ?? '' : '' };
   const script = diagnosticControllerProgram({ config, readDurationMs: templateReadDurationMs(input.connection), readyInitially: true,
-    prelude: PRELUDE, onStatus: ON_STATUS, start: START, read: READ, tick: TICK, onError: ON_ERROR });
+    prelude: PRELUDE, onStatus: chain ? '' : ON_STATUS, start: START, read: chain ? CHAIN_READ : READ, tick: TICK, onError: chain ? CHAIN_ON_ERROR : ON_ERROR });
   const http = (nodeId: string): FlowNode => ({ id: nodeId, z: id, type: 'http request', name: '试读回报', method: 'use', ret: 'obj', paytoqs: 'ignore', url: '', tls: '',
     persist: false, proxy: '', authType: '', senderr: true, headers: [], x: 1000, y: nodeId === claim ? 300 : 370, wires: [[controller]] });
   const flowNodes: FlowNode[] = [...copied,
     { id: `${id}-tick`, z: id, type: 'inject', name: '检查试读租约', props: [{ p: '_tleDiagnosticTick', v: 'true', vt: 'bool' }], repeat: '0.25', crontab: '', once: true, onceDelay: 0.1, x: 800, y: 100, wires: [[controller]] },
-    { id: `${id}-status`, z: id, type: 'status', name: '读取结束状态', scope: [input.readerId], x: 800, y: 180, wires: [[controller]] },
+    // Only a state machine marks the end of its read with a status dot.
+    ...(chain ? [] : [{ id: `${id}-status`, z: id, type: 'status', name: '读取结束状态', scope: [input.readerId], x: 800, y: 180, wires: [[controller]] }]),
     { id: controller, z: id, type: 'function', name: '模板单次试读', func: script, outputs: 3, timeout: 1, noerr: 0, initialize: diagnosticControllerInitial(true),
       finalize: 'delete globalThis.__tleDiagnosticState;', libs: [], x: 1000, y: 140, wires: [[claim], [input.readerId], [result]] },
     http(claim), http(result),
-    { id: `${id}-errors`, z: id, type: 'catch', name: '读取与回报异常', scope: [input.readerId, claim, result], uncaught: false, x: 800, y: 440, wires: [[controller]] }];
+    { id: `${id}-errors`, z: id, type: 'catch', name: '读取与回报异常', scope: [input.readerId, ...watched, claim, result], uncaught: false, x: 800, y: 440, wires: [[controller]] }];
   const flow = { id, label: `${name} 临时单次试读`, disabled: false, info: `ThingLinks diagnostic ${input.taskId}. 截止后不再读取；Manager 负责清理专属连接。`, env: [], nodes: flowNodes, configs: [] };
 
   const target = (host: unknown, port: unknown) => `${String(host ?? '').trim().toLowerCase()}:${String(port ?? '').trim()}`;
@@ -166,7 +238,7 @@ const scalar = (value: unknown): value is string | number | boolean => typeof va
 
 export function templateDiagnosticResult(connection: TemplateDiagnosticConnection, body: Record<string, unknown>): SampleDiagnosticResult {
   const invalid = () => new DiagnosticError('INVALID_CALLBACK', '试读回报格式无效。');
-  const { points } = render(connection);
+  const { points, trial } = render(connection);
   const values = body.values, failures = body.failures ?? [];
   if (!plain(values) || Object.keys(values).some(key => !points.some(point => point.alias === key))) throw invalid();
   if (!Array.isArray(failures) || failures.length > MAX_FAILURES || failures.some(text => typeof text !== 'string' || text.length > MAX_FAILURE_TEXT)) throw invalid();
@@ -182,6 +254,11 @@ export function templateDiagnosticResult(connection: TemplateDiagnosticConnectio
     if (Object.hasOwn(values, point.alias)) {
       const raw = values[point.alias];
       return scalar(raw) ? { ...base, raw, quality: 'good' } : { ...base, quality: 'bad', error: { code: 'type', detail: '返回值不是数值、布尔或文本' } };
+    }
+    if (trial.mode === 'chain') {
+      // The chain's answer is complete: a point it lacks is missing on the device unless an error names it.
+      const own = items.filter(item => names(item, point.source));
+      return { ...base, quality: 'bad', error: own.length ? { code: 'device', detail: own.join('；').slice(0, MAX_FAILURE_TEXT) } : { code: 'address', detail: trial.missing } };
     }
     return failures.length ? { ...base, quality: 'bad', error: { code: 'device', detail: detail(point.source) } } : { ...base, quality: 'unread' };
   });
