@@ -33,6 +33,7 @@ test('缓存损坏后不沿用之前成功补传的速率和预计时间', async
   const progress = drainer.progress(3);
   assert.equal(progress.etaSec, null); assert.equal(progress.ratePerSec, null);
   assert.match(progress.reason, /损坏/);
+  assert.equal(progress.reasonCode, 'storage-error');
 });
 
 test('热改限速只影响下一轮，不改变当前已经开始的轮次', async () => {
@@ -261,6 +262,7 @@ test('没有待补传数据时不给 eta，并说明原因', async () => {
   const p = drainer.progress(0);
   assert.equal(p.etaSec, null);
   assert.match(p.reason, /没有待补传/);
+  assert.equal(p.reasonCode, 'nothing-pending');
   await spool.close();
 });
 
@@ -271,6 +273,7 @@ test('链路没恢复时不给 eta —— 补传根本没开始', async () => {
   assert.equal(p.etaSec, null);
   assert.equal(p.ratePerSec, null);
   assert.match(p.reason, /链路未恢复/);
+  assert.equal(p.reasonCode, 'link-down');
   await spool.close();
 });
 
@@ -281,6 +284,7 @@ test('还没补过时不给 eta，不拿配置里的限速冒充实测速率', a
   const p = drainer.progress(100);
   assert.equal(p.etaSec, null);
   assert.match(p.reason, /还没有补传样本/);
+  assert.equal(p.reasonCode, 'no-samples');
   await spool.close();
 });
 
@@ -299,6 +303,7 @@ test('补过之后按实测速率给出 eta', async () => {
   assert.ok(p.ratePerSec !== null && p.ratePerSec > 0, `应有实测速率，实际 ${p.ratePerSec}`);
   assert.ok(p.etaSec !== null && p.etaSec > 0, `应给出 eta，实际 ${p.etaSec}`);
   assert.equal(p.reason, '', '有 eta 时不该再带原因');
+  assert.equal(p.reasonCode, '');
   assert.equal(p.pending, pending);
   await spool.close();
 });
@@ -311,5 +316,6 @@ test('空轮不计入速率 —— 否则速率会被算到天上', async () => 
   const p = drainer.progress(50);
   assert.equal(p.ratePerSec, null, '空轮不该产生速率样本');
   assert.match(p.reason, /还没有补传样本/);
+  assert.equal(p.reasonCode, 'no-samples');
   await spool.close();
 });

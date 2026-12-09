@@ -1,6 +1,7 @@
 import type { HostStats } from '../health/host-stats.ts';
 import type { CloudState } from '../cloud/runtime.ts';
 import type { AlertEvent } from '../system/alerts/types.ts';
+import type { DrainReasonCode } from '../spool/drainer.ts';
 
 export interface DashboardSection<T> {
   state: 'ok' | 'unavailable' | 'forbidden';
@@ -51,7 +52,7 @@ export interface DashboardSpool {
   droppedOldest: number;
   droppedNewest: number;
   rejected: number;
-  replay: { running: boolean; ratePerSec: number | null; etaSec: number | null; reason: string } | null;
+  replay: { running: boolean; ratePerSec: number | null; etaSec: number | null; reason: string; reasonCode: DrainReasonCode } | null;
 }
 export interface DashboardAlerts {
   enabled: boolean;

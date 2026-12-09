@@ -73,7 +73,12 @@ export interface DrainRound {
  * 下次就再也不信这个读数了 —— 一个不可信的估计比没有估计更糟。
  * 所以速率样本不足、链路没通、根本没在补的时候，`etaSec` 一律是 null，
  * 并由 `reason` 说清为什么没有。
+ *
+ * `reason` 是给人看的中文句子，保留给已有的接口调用方；界面按 `reasonCode`
+ * 翻译成当前语言。`storage-error` 的具体内容只在 `reason` 里。
  */
+export type DrainReasonCode = 'storage-error' | 'nothing-pending' | 'link-down' | 'no-samples' | 'zero-rate' | '';
+
 export interface DrainProgress {
   /** 待补传条数 */
   pending: number;
@@ -85,6 +90,8 @@ export interface DrainProgress {
   running: boolean;
   /** 没有 eta 时说明原因；有 eta 时为空串 */
   reason: string;
+  /** 与 `reason` 对应的稳定原因码；有 eta 时为空串 */
+  reasonCode: DrainReasonCode;
 }
 
 export class SpoolDrainer {
@@ -191,24 +198,24 @@ export class SpoolDrainer {
   progress(pending: number): DrainProgress {
     const base = { pending, running: this.#running };
     if (this.#o.spool.storageError) {
-      return { ...base, ratePerSec: null, etaSec: null, reason: this.#o.spool.storageError };
+      return { ...base, ratePerSec: null, etaSec: null, reason: this.#o.spool.storageError, reasonCode: 'storage-error' };
     }
     if (pending <= 0) {
-      return { ...base, ratePerSec: null, etaSec: null, reason: '没有待补传数据' };
+      return { ...base, ratePerSec: null, etaSec: null, reason: '没有待补传数据', reasonCode: 'nothing-pending' };
     }
     if (!this.#o.ready()) {
-      return { ...base, ratePerSec: null, etaSec: null, reason: '链路未恢复，补传尚未开始' };
+      return { ...base, ratePerSec: null, etaSec: null, reason: '链路未恢复，补传尚未开始', reasonCode: 'link-down' };
     }
     if (this.#samples.length === 0) {
-      return { ...base, ratePerSec: null, etaSec: null, reason: '还没有补传样本，无法估计' };
+      return { ...base, ratePerSec: null, etaSec: null, reason: '还没有补传样本，无法估计', reasonCode: 'no-samples' };
     }
     const sent = this.#samples.reduce((a, s) => a + s.sent, 0);
     const ms = this.#samples.reduce((a, s) => a + s.elapsedMs, 0);
     const rate = ms > 0 ? (sent * 1000) / ms : 0;
     if (rate <= 0) {
-      return { ...base, ratePerSec: null, etaSec: null, reason: '补传速率为零，无法估计' };
+      return { ...base, ratePerSec: null, etaSec: null, reason: '补传速率为零，无法估计', reasonCode: 'zero-rate' };
     }
     return { ...base, ratePerSec: Math.round(rate * 10) / 10,
-             etaSec: Math.ceil(pending / rate), reason: '' };
+             etaSec: Math.ceil(pending / rate), reason: '', reasonCode: '' };
   }
 }
