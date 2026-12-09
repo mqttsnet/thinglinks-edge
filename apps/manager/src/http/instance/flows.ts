@@ -25,6 +25,7 @@ import type { HttpContext } from '../context.ts';
 import { targetFor, failTemplate as fail } from './flows-target.ts';
 import { registerAcquisitions } from './acquisitions.ts';
 import { attachAcquisition } from '../../core/flows/acquisition/graph.ts';
+import { retireDeployedObservers } from './presence-retirement.ts';
 
 /** Reconfigure server-owned recipe copies; ordinary uploaded flows never reach this path. */
 function reconfigureCopy(saved: FlowTemplateWithContent, input: unknown): FlowTemplateWithContent {
@@ -146,11 +147,12 @@ export function registerFlows(api: FastifyInstance, ctx: HttpContext): void {
             prepared.flowsToDeploy = [...prepared.flowsToDeploy.slice(0, -flows.length), ...attachAcquisition(id, ctx.repo.key, template, assigned)];
             prepared.note += '已登记可单独维护的采集配置，部署后可在现场设备中更新。';
           }
-          const { flowsToDeploy: _flows, ...preview } = prepared;
+          const { flowsToDeploy: _flows, previousFlows: _previous, ...preview } = prepared;
           if (dryRun) return reply.send({ dryRun: true, ...preview, modelChecked });
           if (!prepared.deployable) return reply.code(409).send({ error: prepared.note, ...preview, modelChecked });
 
           const { status } = await deployPreparedFlows(t, prepared);
+          retireDeployedObservers(ctx, id, prepared.previousFlows, prepared.flowsToDeploy);
           recordAudit(db, {
             actor: user.username, action: 'template-apply', target: id,
             detail: `${prepared.mode === 'append' ? '追加' : '替换'}「${label}」：${prepared.nodeCount} 节点 / ${prepared.tabCount} 标签页`

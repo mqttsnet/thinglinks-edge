@@ -229,6 +229,35 @@ export class PresenceObservers {
   retireObserver(scope: ObserverScope, expectedGeneration?: number): ObserverAggregate {
     return this.db.transaction(() => this.fence(scope, 'retired', expectedGeneration))();
   }
+  /**
+   * Retire collectors a completed deploy proved gone, then compact retired rows. The caller decides
+   * from the deployed graph; `live` reports an active lease. A device that still has a collector drops
+   * its retired rows (an offline row never changes that aggregate). A device left without one keeps a
+   * single offline witness instead of reverting to unobserved, so removing a flow reports it offline
+   * at once and repeated redeploys no longer accumulate toward capacity. A dropped row loses only
+   * fences of runs whose node is no longer deployed; a restored node starts with a fresh nonce anyway.
+   */
+  retireObservers(instanceId: string, select: (observer: { nodeId: string; observerId: string; live: boolean }) => boolean): ObserverAggregate[] {
+    assertObserverId(instanceId);
+    return this.db.transaction(() => {
+      const now = this.now(), touched = new Set<string>();
+      const rows = this.db.prepare("SELECT * FROM presence_observer WHERE instance_id=? AND lifecycle!='retired'").all(instanceId) as ObserverRow[];
+      for (const row of rows) {
+        if (!select({ nodeId: row.node_id, observerId: row.observer_id, live: row.lifecycle === 'active' && row.lease_expires_at > now })) continue;
+        this.fence({ instanceId, nodeId: row.node_id, observerId: row.observer_id }, 'retired');
+        touched.add(row.node_id);
+      }
+      const devices = this.db.prepare("SELECT node_id, sum(lifecycle!='retired') remaining FROM presence_observer WHERE instance_id=? GROUP BY node_id HAVING sum(lifecycle='retired')>0")
+        .all(instanceId) as { node_id: string; remaining: number }[];
+      const drop = this.db.prepare("DELETE FROM presence_observer WHERE instance_id=? AND node_id=? AND lifecycle='retired' AND rowid!=?");
+      for (const device of devices) {
+        const witness = device.remaining > 0 ? -1 : (this.db.prepare("SELECT max(rowid) id FROM presence_observer WHERE instance_id=? AND node_id=? AND lifecycle='retired'")
+          .get(instanceId, device.node_id) as { id: number }).id;
+        if (drop.run(instanceId, device.node_id, witness).changes > 0) touched.add(device.node_id);
+      }
+      return [...touched].map(nodeId => ({ instanceId, nodeId, state: this.aggregate(instanceId, nodeId) }));
+    })();
+  }
   stopInstance(instanceId: string): ObserverAggregate[] {
     assertObserverId(instanceId);
     return this.db.transaction(() => {

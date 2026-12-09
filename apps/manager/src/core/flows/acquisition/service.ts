@@ -84,7 +84,8 @@ export class AcquisitionService {
   }
   async apply(instanceId: string, target: AdminTarget, id: string,
     input: { action: 'update' | 'rollback'; parameters?: unknown; expectedRevision: unknown },
-    getModel?: (product: string, version: string) => ProductModel | undefined) {
+    getModel?: (product: string, version: string) => ProductModel | undefined,
+    onApplied?: (before: FlowNode[], after: FlowNode[]) => void) {
     if (typeof input.expectedRevision !== 'string' || !input.expectedRevision) throw new AcquisitionConflictError('请先预览，再确认更新当前采集');
     const plan = await this.prepare(instanceId, target, id, input, getModel);
     if (!plan.preview.deployable) throw new AcquisitionConflictError(plan.preview.note);
@@ -96,6 +97,7 @@ export class AcquisitionService {
       writeError = error;
     }
     // POST may have committed before its response was lost. Read back, never blindly retry or overwrite.
+    let confirmed: FlowNode[] | undefined;
     try {
       const actual = await getFlowSnapshot(target, this.fetch);
       const found = findRecord(readAcquisitions(instanceId, this.key, actual.flows), id);
@@ -103,14 +105,17 @@ export class AcquisitionService {
         && flowFingerprint(found.current.nodes) === flowFingerprint(plan.record.current.nodes)
         && JSON.stringify(found.current.parameters) === JSON.stringify(plan.record.current.parameters)
         && found.updatedAt === plan.record.updatedAt) {
-        return { ...plan.preview, dryRun: false as const, applied: true as const, deployStatus: status,
-          responseRecovered: Boolean(writeError), note: `已核对流程配置写入。${plan.preview.note}请继续查看实际采集值。` };
-      }
-      if (flowFingerprint(actual.flows) === flowFingerprint(plan.before.flows)) {
+        confirmed = actual.flows;
+      } else if (flowFingerprint(actual.flows) === flowFingerprint(plan.before.flows)) {
         throw new AcquisitionConflictError('本次配置未写入，原采集配置保持不变；请重新预览后再试');
       }
     } catch (error) {
       if (error instanceof AcquisitionConflictError && error.message.includes('原采集配置保持不变')) throw error;
+    }
+    if (confirmed) {
+      onApplied?.(plan.before.flows, confirmed);
+      return { ...plan.preview, dryRun: false as const, applied: true as const, deployStatus: status,
+        responseRecovered: Boolean(writeError), note: `已核对流程配置写入。${plan.preview.note}请继续查看实际采集值。` };
     }
     throw new AcquisitionConflictError('部署结果尚未确认，已停止自动重试或回滚，避免覆盖其他修改。请刷新采集配置并核对实例流程');
   }

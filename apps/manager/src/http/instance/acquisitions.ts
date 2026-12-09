@@ -6,6 +6,7 @@ import { AcquisitionConflictError } from '../../core/flows/acquisition/graph.ts'
 import { AdminApiError } from '../../core/flows/admin-client.ts';
 import { TemplateError } from '../../core/flows/types.ts';
 import { targetFor, failTemplate } from './flows-target.ts';
+import { retireDeployedObservers } from './presence-retirement.ts';
 
 export function registerAcquisitions(api: FastifyInstance, ctx: HttpContext): void {
   const base = `${ctx.config.basePath}/api/instances/:id/acquisitions`;
@@ -37,7 +38,8 @@ export function registerAcquisitions(api: FastifyInstance, ctx: HttpContext): vo
         const input = { action: b.action, parameters: b.parameters, expectedRevision: b.expectedRevision } as const;
         const model = (product: string, version: string) => ctx.cloud?.getCachedModel(product, version);
         if (b.dryRun === true) return reply.send((await service().prepare(id, target, aid, input, model)).preview);
-        const result = await service().apply(id, target, aid, input, model);
+        const result = await service().apply(id, target, aid, input, model,
+          (before, after) => retireDeployedObservers(ctx, id, before, after));
         recordAudit(ctx.db, { actor: user.username, action: 'acquisition-update', target: id,
           detail: `${b.action} device=${result.nodeId} acquisition=${aid}；仅更新对应采集流程，已回读配置`, result: 'ok' });
         return reply.send(result);

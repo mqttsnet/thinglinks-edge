@@ -15,6 +15,8 @@ import type { HttpContext } from '../context.ts';
 import type { ProductModel } from '../../core/cloud/model-client.ts';
 import { registerFlows } from './flows.ts';
 import { registerTemplates } from './templates.ts';
+import { PresenceObservers } from '../../core/edge/presence-observers/index.ts';
+import { FieldRegistry } from '../../core/edge/registry.ts';
 
 const instance: InstanceRecord = {
   id: 'line-a',
@@ -146,7 +148,7 @@ async function deploymentApp(options: { stale?: boolean; cachedModel?: ProductMo
   } as unknown as HttpContext;
   registerFlows(app, ctx);
   registerTemplates(app, ctx);
-  return { app, db, writes, nodeRequests: () => nodeRequests, close: async () => {
+  return { app, db, ctx, writes, nodeRequests: () => nodeRequests, close: async () => {
     await app.close(); db.close();
     await new Promise<void>((resolve, reject) => upstream.close((error) => error ? reject(error) : resolve()));
   } };
@@ -171,6 +173,49 @@ test('flow route previews and appends without exposing internal flow body or rem
     assert.equal(fixture.writes[0]?.flows.length, 2);
     assert.equal(fixture.nodeRequests(), 2, 'apply rechecks the current node inventory');
   } finally { await fixture.close(); }
+});
+
+function observedDevice(fixture: Awaited<ReturnType<typeof deploymentApp>>) {
+  fixture.db.prepare("INSERT INTO instance(id,name,image_tag,mem_limit,cpu_limit,admin_root,cred_secret) VALUES('line-a','line-a','test',512,0.5,'/red/line-a/','test')").run();
+  const observers = new PresenceObservers(fixture.db);
+  const published: unknown[] = [];
+  Object.assign(fixture.ctx, { presenceObservers: observers, presence: { observeAggregate: (...args: unknown[]) => { published.push(args); } } });
+  const registry = new FieldRegistry(fixture.db);
+  registry.upsertDevice('line-a', { nodeId: 'meter', name: 'Meter' }); registry.setObservedOnline('line-a', 'meter', true);
+  const scope = { instanceId: 'line-a', nodeId: 'meter', observerId: 'keep' };
+  const run = observers.activate(scope, { runNonce: 'run', ticket: observers.challenge(scope, 'run').ticket });
+  observers.accept(scope, { kind: 'sample', runNonce: 'run', generation: run.generation, sequence: 1 });
+  return { observers, published, online: () => registry.devices('line-a')[0]?.online };
+}
+
+test('replacing flows retires collectors whose nodes were removed and publishes the device offline at once', async () => {
+  const fixture = await deploymentApp();
+  try {
+    const device = observedDevice(fixture);
+    const body = { flows: [{ id: 'a', type: 'tab' }], mode: 'replace' };
+    const preview = await fixture.app.inject({ method: 'POST', url: '/api/instances/line-a/flows', payload: { ...body, dryRun: true } });
+    assert.equal(preview.statusCode, 200);
+    assert.equal('previousFlows' in preview.json(), false);
+    assert.equal(device.observers.aggregate('line-a', 'meter'), true, 'a preview changes nothing');
+    const applied = await fixture.app.inject({ method: 'POST', url: '/api/instances/line-a/flows', payload: { ...body, expectedRevision: 'current' } });
+    assert.equal(applied.statusCode, 200);
+    assert.equal('previousFlows' in applied.json(), false);
+    assert.equal(device.observers.aggregate('line-a', 'meter'), false);
+    assert.deepEqual(device.published, [['line-a', 'meter', false, false]]);
+    assert.equal(device.online(), false);
+  } finally { await fixture.close(); }
+});
+
+test('append deploys keep current collectors and rejected writes retire nothing', async () => {
+  for (const stale of [false, true]) {
+    const fixture = await deploymentApp({ stale });
+    try {
+      const device = observedDevice(fixture);
+      await fixture.app.inject({ method: 'POST', url: '/api/instances/line-a/flows', payload: { flows: [{ id: 'a', type: 'tab' }], mode: stale ? 'replace' : 'append' } });
+      assert.equal(device.observers.aggregate('line-a', 'meter'), true);
+      assert.deepEqual(device.published, []);
+    } finally { await fixture.close(); }
+  }
 });
 
 test('flow route rejects stale writes with 409 and never retries', async () => {

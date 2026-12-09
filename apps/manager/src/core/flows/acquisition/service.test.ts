@@ -91,3 +91,16 @@ test('共享设备监听端口冲突必须阻断；列表和详情不暴露加�
   assert.equal(detail.nodeId, parameters.nodeId);
   assert.deepEqual(await f.service.list('a', target, 'different-device'), []);
 });
+
+test('只有回读确认写入后才把部署前后的流程交给采集观察者退役', async () => {
+  for (const mode of ['normal', 'lost', 'reject', 'unknown'] as const) {
+    const f = fixture(); const before = f.flows; f.response(mode);
+    const applied: [FlowNode[], FlowNode[]][] = [];
+    const request = f.service.apply('a', target, f.id, { action: 'update', parameters: { ...parameters, port: 16002 }, expectedRevision: f.revision },
+      undefined, (previous, current) => { applied.push([previous, current]); });
+    if (mode === 'normal' || mode === 'lost') await request; else await assert.rejects(request);
+    if (mode === 'normal' || mode === 'lost') {
+      assert.equal(applied.length, 1); assert.deepEqual(applied[0]![0], before); assert.deepEqual(applied[0]![1], f.flows);
+    } else assert.deepEqual(applied, []);
+  }
+});
