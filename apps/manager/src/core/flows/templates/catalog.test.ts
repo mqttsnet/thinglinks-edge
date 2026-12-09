@@ -13,11 +13,11 @@ test('disabled catalogue examples do not become configured device defaults', () 
 
 test('categorized recipes preserve existing templates and add independent controlled OPC UA and sparse Modbus templates', () => {
   const list = listBuiltinTemplates();
-  assert.equal(list.length, 15);
+  assert.equal(list.length, 16);
   assert.equal(new Set(list.map((t) => t.id)).size, list.length);
   assert.deepEqual(
     new Set(list.flatMap((t) => t.protocols ?? [])),
-    new Set(['tcp', 'udp', 'http', 'mqtt', 'modbus-tcp', 'opcua', 's7', 'mc', 'fins', 'snmp', 'bacnet', 'dlt645']),
+    new Set(['tcp', 'udp', 'http', 'mqtt', 'modbus-tcp', 'opcua', 's7', 'mc', 'fins', 'snmp', 'bacnet', 'dlt645', 'iec104']),
   );
   for (const template of list) {
     assert.equal(template.origin, 'builtin');

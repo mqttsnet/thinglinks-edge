@@ -82,12 +82,11 @@ export const PROTOCOL_COMPONENTS: readonly ProtocolDefinition[] = [
   { ...base('dlt645', 'DL/T 645-2007 电能表', ['tcp request']), category: 'power',
     description: 'Node-RED 内置 TCP 节点 + 模板内的 DL/T 645 读取状态机，经串口服务器访问 RS-485 电表，无需安装第三方组件',
     notes: ['只读数据项读取（控制码 11H）；串口服务器须工作在 TCP 服务器、透明传输模式。', '电表地址、串口参数和实际数据需现场验证。'] },
-  ...(['coap', 'iec104'] as const).map((id): ProtocolDefinition => ({
-    id, name: { coap: 'CoAP', iec104: 'IEC 60870-5-104' }[id],
-    category: id === 'iec104' ? 'power' : 'network',
-    status: 'extension', description: '扩展候选，尚未提供已验证的固定驱动',
-    notes: ['当前版本不提供可部署采集模板。'], requirements: [], builtinNodeTypes: [],
-  })),
+  { ...base('iec104', 'IEC 60870-5-104', ['tcp request']), category: 'power',
+    description: 'Node-RED 内置 TCP 节点 + 模板内的主站链路状态机，无需安装第三方组件',
+    notes: ['只读：启动数据传输、总召唤/累计量召唤与链路测试，不发送遥控和设点。', '子站地址、公共地址、主站 IP 登记和实际数据需现场验证。'] },
+  { id: 'coap', name: 'CoAP', category: 'network', status: 'extension', description: '扩展候选，尚未提供已验证的固定驱动',
+    notes: ['当前版本不提供可部署采集模板。'], requirements: [], builtinNodeTypes: [] },
 ];
 
 export function getProtocol(id: string): ProtocolDefinition | undefined {

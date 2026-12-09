@@ -79,6 +79,14 @@ test('DL/T 645 review shows the serial server port, meter address, read-only com
   assert.match(reviewProtocolConnection('builtin:dlt645', { host: 'gw', port: 4001 }).details.join(' '), /表地址 待填写.*2000 毫秒/);
 });
 
+test('IEC 104 review shows the station port, common address, interrogation period and master registration', () => {
+  const review = reviewProtocolConnection('builtin:iec104', { host: '192.0.2.80', port: 2404, commonAddress: 7, giInterval: 300 });
+  assert.match(review.details.join(' '), /192\.0\.2\.80:2404/);
+  assert.match(review.details.join(' '), /不发送遥控.*公共地址 7.*每 300 秒/);
+  assert.match(review.warnings.join(' '), /允许的主站地址/);
+  assert.match(reviewProtocolConnection('builtin:iec104', { host: 'rtu', port: 2404 }).details.join(' '), /公共地址 1.*每 600 秒/);
+});
+
 test('BACnet/IP review shows the device port, read-only services, batch size and where replies must arrive', () => {
   const review = reviewProtocolConnection('builtin:bacnet', { host: '192.0.2.60', port: 47808, localPort: 47810, batchSize: 8, timeoutMs: 2000 });
   assert.match(review.details.join(' '), /192\.0\.2\.60:47808/);

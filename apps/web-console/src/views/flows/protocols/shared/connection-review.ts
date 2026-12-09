@@ -66,6 +66,10 @@ export function reviewProtocolConnection(id: string, values: Record<string,unkno
       details.push(t('protocols.review.dlt645Read',{address:text(values.meterAddress)||t('protocols.review.notSet'),timeout:String(values.timeoutMs??2000)}));
       warnings.push(t('protocols.review.dlt645SerialServer'));
     }
+    if(id==='builtin:iec104') {
+      details.push(t('protocols.review.iec104Read',{address:String(values.commonAddress??1),gi:String(values.giInterval??600)}));
+      warnings.push(t('protocols.review.iec104Master'));
+    }
     if(id==='builtin:mqtt') {
       details.push(t('protocols.review.mqttTopic',{topic:text(values.topic)||t('protocols.review.notSet')}));
       details.push(values.acceptRetained===true?t('protocols.review.mqttRetainedKept'):t('protocols.review.mqttRetainedDropped'));
