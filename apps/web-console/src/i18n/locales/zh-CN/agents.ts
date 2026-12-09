@@ -11,7 +11,7 @@ const agents = {
     auth: '认证',
     authValue: '请求头 Authorization: Bearer 加令牌',
     copyEndpoint: '复制端点',
-    readOnly: '只读：Agent 能列出实例、设备和点位，读当前值、历史和运维告警；没有写设备、改流程、启停实例的工具。',
+    readOnly: '只读：Agent 能看现场总览，列出和查找实例、设备与点位，读当前值、历史及区间概况、运维告警与点位告警规则，并可使用内置的排查提示词；没有写设备、改流程、启停实例的工具。',
     boundary: '令牌实际可见范围是签发时选的实例与读取范围，再与签发人当前权限取交集；签发人被停用，令牌立即失效。设备地址和原始错误文本不会交给 Agent。',
     network: 'Agent 所在的机器必须能访问上面的地址。网关在内网时，请在同一网络里运行客户端，或经你们的反向代理开放。',
   },
@@ -21,7 +21,7 @@ const agents = {
     healthRead: '实例健康',
     healthReadHint: '实例运行状态和健康结论',
     alertsRead: '运维告警',
-    alertsReadHint: '云端断连、缓存将满、磁盘不足等全站运维告警',
+    alertsReadHint: '云端断连、缓存将满、磁盘不足等全站运维告警，以及点位告警与规则',
   },
   tokens: {
     title: '令牌',

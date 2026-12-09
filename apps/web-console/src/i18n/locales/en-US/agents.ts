@@ -13,7 +13,7 @@ const agents: SameShape<typeof zh> = {
     auth: 'Authentication',
     authValue: 'Authorization: Bearer header with the token',
     copyEndpoint: 'Copy endpoint',
-    readOnly: 'Read-only: agents can list instances, devices and points, and read current values, history and operations alerts. There are no tools that write to devices, change flows, or start or stop instances.',
+    readOnly: 'Read-only: agents can see a site overview; list and search instances, devices and points; read current values, history and history summaries, operations alerts and point alarm rules; and use the built-in troubleshooting prompts. There are no tools that write to devices, change flows, or start or stop instances.',
     boundary: 'A token sees the instances and scopes chosen when it was issued, narrowed to what its issuer can see now. Disabling the issuer invalidates the token at once. Device addresses and raw error text are never passed to agents.',
     network: 'The agent’s machine must be able to reach the address above. If the gateway is on a private network, run the client on that network or expose it through your reverse proxy.',
   },
@@ -23,7 +23,7 @@ const agents: SameShape<typeof zh> = {
     healthRead: 'Instance health',
     healthReadHint: 'Instance run state and health verdict',
     alertsRead: 'Operations alerts',
-    alertsReadHint: 'Site-wide alerts such as cloud disconnects, spool nearly full and low disk',
+    alertsReadHint: 'Site-wide alerts such as cloud disconnects, spool nearly full and low disk, plus point alarms and their rules',
   },
   tokens: {
     title: 'Tokens',

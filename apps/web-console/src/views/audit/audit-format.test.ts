@@ -21,10 +21,12 @@ test('labels follow the interface language and unknown codes stay as-is',()=>{
 test('agent calls have their own source, module and action labels in both languages',()=>{
  assert.equal(sourceLabel('agent'),'AI Agent（MCP）');assert.equal(moduleLabel('agents'),'Agent 接入');
  assert.equal(actionLabel('mcp.tools/call'),'Agent 调用只读工具');assert.equal(actionLabel('agent-token-revoke'),'吊销 Agent 令牌');
+ assert.equal(actionLabel('mcp.prompts/get'),'Agent 读取提示词模板');assert.equal(actionLabel('mcp.completion/complete'),'Agent 补全提示词参数');
  assert.ok(sourceOptions().some(o=>o.value==='agent'));assert.ok(moduleOptions().some(o=>o.value==='agents'));
  try {
   setLocale('en-US');
   assert.equal(sourceLabel('agent'),'AI agent (MCP)');assert.equal(actionLabel('mcp.auth-rejected'),'Agent token rejected');
+  assert.equal(actionLabel('mcp.prompts/get'),'Agent fetched a prompt template');assert.equal(actionLabel('mcp.completion/complete'),'Agent completed a prompt argument');
  } finally { setLocale('zh-CN'); }
 });
 test('point alarm records have their own module and action labels in both languages',()=>{

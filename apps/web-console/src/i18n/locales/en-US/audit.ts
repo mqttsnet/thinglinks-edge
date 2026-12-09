@@ -78,6 +78,8 @@ const audit: SameShape<typeof zh> = {
     mcpDiscover: 'Agent discovered the server',
     mcpToolCall: 'Agent called a read-only tool',
     mcpResourceRead: 'Agent read a resource',
+    mcpPromptGet: 'Agent fetched a prompt template',
+    mcpCompletion: 'Agent completed a prompt argument',
     mcpAuthRejected: 'Agent token rejected',
     pointRuleCreate: 'Create alarm rule',
     pointRuleUpdate: 'Change alarm rule',

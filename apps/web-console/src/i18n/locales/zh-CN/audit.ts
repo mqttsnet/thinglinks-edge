@@ -76,6 +76,8 @@ const audit = {
     mcpDiscover: 'Agent 查询服务能力',
     mcpToolCall: 'Agent 调用只读工具',
     mcpResourceRead: 'Agent 读取资源',
+    mcpPromptGet: 'Agent 读取提示词模板',
+    mcpCompletion: 'Agent 补全提示词参数',
     mcpAuthRejected: 'Agent 令牌被拒',
     pointRuleCreate: '新建告警规则',
     pointRuleUpdate: '修改告警规则',

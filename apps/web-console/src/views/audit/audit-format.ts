@@ -32,6 +32,7 @@ const actions: Record<string, Key> = {
   'agent-token-create': 'audit.actions.agentTokenCreate', 'agent-token-revoke': 'audit.actions.agentTokenRevoke',
   'mcp.initialize': 'audit.actions.mcpInitialize', 'mcp.discover': 'audit.actions.mcpDiscover', 'mcp.tools/call': 'audit.actions.mcpToolCall',
   'mcp.resources/read': 'audit.actions.mcpResourceRead', 'mcp.auth-rejected': 'audit.actions.mcpAuthRejected',
+  'mcp.prompts/get': 'audit.actions.mcpPromptGet', 'mcp.completion/complete': 'audit.actions.mcpCompletion',
   'point-rule-create': 'audit.actions.pointRuleCreate', 'point-rule-update': 'audit.actions.pointRuleUpdate', 'point-rule-delete': 'audit.actions.pointRuleDelete',
   'point-alarm-ack': 'audit.actions.pointAlarmAck', 'point-alarm-suppress': 'audit.actions.pointAlarmSuppress',
   'alarm-webhook-update': 'audit.actions.alarmWebhookUpdate', 'alarm-webhook-test': 'audit.actions.alarmWebhookTest',
