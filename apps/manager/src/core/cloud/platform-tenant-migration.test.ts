@@ -16,11 +16,11 @@ function legacy(clientId?: string) {
 test('v26 preserves a disabled legacy tenant exactly and never rebinds after clearing Cloud', () => {
   const db = legacy('registered-client@9007199254740993');
   try {
-    assert.equal(migrate(db), 28);
+    assert.equal(migrate(db), 29);
     const tenant = new PlatformTenantStore(db);
     assert.deepEqual(tenant.settings(), { tenantId: '9007199254740993', bound: true, source: 'legacy' });
     db.prepare('DELETE FROM cloud_config').run();
-    assert.equal(migrate(db), 28);
+    assert.equal(migrate(db), 29);
     assert.throws(() => tenant.bind('2', 'admin'), /固定绑定/);
     assert.equal(tenant.requireTenantId(), '9007199254740993');
   } finally { db.close(); }

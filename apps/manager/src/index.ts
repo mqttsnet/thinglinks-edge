@@ -39,6 +39,7 @@ import { CloudConfigRepo } from './core/cloud/config-repo.ts';
 import { CloudRuntime } from './core/cloud/runtime.ts';
 import { CommandBridge } from './core/cloud/commands/bridge.ts';
 import { PresenceSynchronizer } from './core/cloud/presence/synchronizer.ts';
+import { DeviceIdentities } from './core/edge/device-identity.ts';
 import { PresenceObservers } from './core/edge/presence-observers/index.ts';
 import { PresenceObserverRuntime } from './core/edge/presence-observers/runtime.ts';
 import { FieldRegistry } from './core/edge/registry.ts';
@@ -883,9 +884,10 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
     sample: createAlertSampler({ cloud, cloudConfig, spool, docker, dataDir: config.dataDir }),
     cloud: new AlertCloudAdapter(cloud),
   });
-  const commandBridge = new CommandBridge({ db, cloud });
+  const deviceIdentities = new DeviceIdentities(db);
+  const commandBridge = new CommandBridge({ db, cloud, identities: deviceIdentities });
   const presence = new PresenceSynchronizer({
-    db, cloud, listInstances: signal => service.list(signal),
+    db, cloud, identities: deviceIdentities, listInstances: signal => service.list(signal),
     onError: message => { cloud.recordPresenceError(message); console.warn(`[presence] ${message}`); },
   });
   const presenceObservers = new PresenceObservers(db);
@@ -928,7 +930,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<vo
         upstreamFor: instanceUpstreamFor,
         spool, metrics, drainer, outages,
         dataPolicy, alerts, agentTokens, pointAlarms,
-        cloud, cloudConfig, commandBridge, presence, presenceObservers, protocolDiagnostics,
+        cloud, cloudConfig, commandBridge, presence, presenceObservers, protocolDiagnostics, deviceIdentities,
         cloudSink: (payload) => cloud.publish(payload),
         webRoot: process.env['WEB_ROOT']?.trim() || undefined,
         nodeStore, nodeCatalog, valueHistory, nodeUpstream, nodeSources,

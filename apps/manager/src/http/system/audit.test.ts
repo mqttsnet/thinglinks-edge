@@ -102,3 +102,10 @@ test('early security rejection is audited even before cookie hook with encoded s
  assert.equal((await app.inject({method:'POST',url:'/api/blocked',headers:{cookie:`tle_sid=${sid}`}})).statusCode,403);
  assert.equal(store.list({}).items.length,1);assert.equal(store.list({}).items[0]?.actor,'admin');assert.equal(store.list({}).items[0]?.state,'fail');
 });
+test('device-code grants are cloud operations naming the code and the instance',async t=>{
+ const f=await fixture();t.after(f.close);
+ f.app.put('/api/device-identities/:nodeId/instances/:instanceId',async(_req,reply)=>reply.code(204).send());
+ await f.app.inject({method:'PUT',url:'/api/device-identities/pump-1/instances/line-b',headers:await f.headers('admin')});
+ const row=f.store.list({}).items[0];
+ assert.deepEqual([row?.module,row?.target,row?.instanceId],['cloud','pump-1','line-b'],'不能因路径里有 nodeId 被归到「节点」');
+});

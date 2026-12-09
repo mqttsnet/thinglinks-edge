@@ -7,6 +7,7 @@ import type { DownlinkCommand } from '../cloud/gateway.ts';
 
 test('Cloud command audit follows accepted, leased and unknown outcomes without parameter values',async()=>{
  const db=openDb(':memory:');let now=1000;
+ db.prepare("INSERT INTO instance(id,name,image_tag,mem_limit,cpu_limit,admin_root,cred_secret) VALUES('line-a','line-a','test',512,0.5,'/red/line-a/','test')").run();
  const bridge=new CommandBridge({db,now:()=>now,cloud:{status:()=>({deviceIdentification:'gateway'}),onCommand:()=>()=>{},onStateChange:()=>()=>{},publishCommandResponse:async()=>{}}});
  const command:DownlinkCommand={topic:'/v1/devices/gateway/command',gatewayId:'gateway',mid:123,body:{deviceIdentification:'device',productIdentification:'product',versionNo:'v1',msgType:'cloudReq',serviceCode:'control',cmd:'set',params:{value:'private-field-value'}}};
  try {

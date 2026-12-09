@@ -13,16 +13,19 @@ function operation(req: FastifyRequest, base: string) {
   const editor = /^\/red\/([A-Za-z0-9._-]+)\/(.*)$/.exec(path);
   if (editor && (editor[2] === 'api' || editor[2]!.startsWith('api/'))) return null;
   if (!editor && !path.startsWith('/api/')) return null;
-  const instanceId = editor?.[1] ?? /^\/api\/instances\/([A-Za-z0-9._-]+)/.exec(path)?.[1] ?? '';
+  const params = req.params as Record<string, unknown> | undefined;
+  const safe = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9@._/-]{1,128}$/.test(value) ? value : '';
+  // 设备编码授权：目标是编码，实例取路径里的实例；路径里带 nodeId 不代表这是节点管理
+  const identity = path.startsWith('/api/device-identities/');
+  const instanceId = editor?.[1] ?? /^\/api\/instances\/([A-Za-z0-9._-]+)/.exec(path)?.[1] ?? (identity ? safe(params?.instanceId) : '');
   const segment = path.split('/')[2] ?? '';
   const modules: Record<string, string> = { instances: 'instances', users: 'users', nodes: 'nodes', cloud: 'cloud',
     templates: 'flows', settings: 'settings', system: 'settings', audit: 'settings', backup: 'backup', diag: 'diagnostics', agents: 'agents', alarms: 'alarms',
-    login: 'security', logout: 'security', me: 'security', setup: 'security', 'change-password': 'security' };
+    login: 'security', logout: 'security', me: 'security', setup: 'security', 'change-password': 'security', 'device-identities': 'cloud' };
   const module = editor ? 'editor' : path.includes('/flows') ? 'flows' : modules[segment] ?? 'other';
   const route = req.routeOptions.url ?? '/api/unknown';
-  const params = req.params as Record<string, unknown> | undefined;
   const resource = params?.username ?? params?.id;
-  const target = instanceId || (typeof resource === 'string' && /^[A-Za-z0-9@._/-]{1,128}$/.test(resource) ? resource : route);
+  const target = (identity && safe(params?.nodeId)) || instanceId || (typeof resource === 'string' && /^[A-Za-z0-9@._/-]{1,128}$/.test(resource) ? resource : route);
   const editorAction = editor?.[2]?.split('/')[0] ?? '';
   const action = editor ? `editor.${req.method.toLowerCase()}.${editorAction.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64)}` : `${req.method} ${route}`;
   return { module, instanceId, path: route, action, target, source: editor ? 'editor' as const : 'console' as const };

@@ -23,6 +23,8 @@ export function moduleOf(action: string): AuditModule {
   if (/^mcp\.|^agent-token/.test(action)) return 'agents';
   // Point alarm rules, operator acknowledgements and the alarm webhook; ops alert settings stay under settings.
   if (/^point-(rule|alarm)-|^alarm-webhook-/.test(action)) return 'alarms';
+  // Device-code ownership decides who may speak for a device on the cloud; the route contains `nodeId`, not node management.
+  if (/device-identit/.test(action)) return 'cloud';
   if (/login|logout|password|totp|setup/.test(action)) return 'security';
   if (/user|grant|revoke-instance|set-role/.test(action)) return 'users';
   if (/^editor\./.test(action)) return 'editor';

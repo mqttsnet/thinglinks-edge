@@ -4,8 +4,19 @@ import { openDb } from '../../db.ts';
 import { CommandBridge } from './bridge.ts';
 import type { DownlinkCommand } from '../gateway.ts';
 import type { ProtocolMid } from '../mid.ts';
+/**
+ * 实例行与设备编码归属。命令声明要求编码归属于声明它的实例（core/edge/device-identity.ts）；
+ * 这里把 device 同时授权给 a、b，保留对「多个活跃消费者」这条桥内防线的覆盖。
+ */
+function seedInstances(db: ReturnType<typeof openDb>) {
+    for (const id of ['a', 'b'])
+        db.prepare("INSERT OR IGNORE INTO instance(id,name,image_tag,mem_limit,cpu_limit,admin_root,cred_secret) VALUES(?,?,'test',512,0.5,?,'test')").run(id, id, `/red/${id}/`);
+    for (const id of ['a', 'b'])
+        db.prepare("INSERT OR IGNORE INTO device_identity(node_id,instance_id,source,granted_by) VALUES('device',?,'admin','fixture')").run(id);
+}
 function fixture(limits = {}) {
     const db = openDb(':memory:');
+    seedInstances(db);
     let now = 1000;
     let online = true;
     const replies: {
@@ -304,6 +315,7 @@ test('execution checks the explicitly addressed cached model, including models l
 
 test('the lease response exposes the exact persisted absolute deadline from a single clock calculation', async () => {
     const db = openDb(':memory:');
+    seedInstances(db);
     let now = 1000;
     const cloud = { status: () => ({ deviceIdentification: 'gateway' }), onCommand: () => () => {}, onStateChange: () => () => {}, publishCommandResponse: async () => {} };
     const bridge = new CommandBridge({ db, cloud, now: () => now++, limits: { leaseMs: 1000 } });
@@ -319,4 +331,21 @@ test('the lease response exposes the exact persisted absolute deadline from a si
         assert.equal(bridge.list()[0]?.status, 'unknown');
         assert.equal(bridge.next('a', { consumerId: 'consumer', nodeId: 'device', serviceCode: 'control' }), null);
     } finally { await bridge.close(); db.close(); }
+});
+
+test('a device code owned by another instance cannot be declared, so its commands never reach that instance', () => {
+    const db = openDb(':memory:');
+    seedInstances(db);
+    db.prepare("DELETE FROM device_identity WHERE instance_id='b'").run();
+    const cloud = { status: () => ({ deviceIdentification: 'gateway' }), onCommand: () => () => {}, onStateChange: () => () => {}, publishCommandResponse: async () => {} };
+    const bridge = new CommandBridge({ db, cloud });
+    try {
+        const binding = { consumerId: 'consumer', nodeId: 'device', serviceCode: 'control', commands: [{ cmd: 'set', param: 'value' }] };
+        assert.throws(() => bridge.registerBindings('b', binding), (e: unknown) => (e as { status?: number }).status === 409 && /已归属其他实例/.test((e as Error).message));
+        assert.equal((db.prepare("SELECT COUNT(*) AS n FROM cloud_command_binding WHERE instance_id='b'").get() as { n: number }).n, 0);
+        assert.deepEqual(bridge.registerBindings('a', binding), { accepted: 1 });
+        // 新编码第一次声明就归声明它的实例
+        assert.deepEqual(bridge.registerBindings('b', { ...binding, nodeId: 'valve' }), { accepted: 1 });
+        assert.throws(() => bridge.registerBindings('a', { ...binding, nodeId: 'valve' }), /已归属其他实例/);
+    } finally { db.close(); }
 });

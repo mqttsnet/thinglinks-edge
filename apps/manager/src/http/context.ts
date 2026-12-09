@@ -21,6 +21,7 @@ import type { OutageLog } from '../core/cloud/outage.ts';
 import type { CloudRuntime } from '../core/cloud/runtime.ts';
 import type { CommandBridge } from '../core/cloud/commands/bridge.ts';
 import type { PresenceSynchronizer } from '../core/cloud/presence/synchronizer.ts';
+import type { DeviceIdentities } from '../core/edge/device-identity.ts';
 import { PresenceObservers } from '../core/edge/presence-observers/index.ts';
 import type { CloudConfigRepo } from '../core/cloud/config-repo.ts';
 import { UserRepo } from '../core/auth/user-repo.ts';
@@ -84,6 +85,8 @@ export interface ServerDeps {
   protocolDiagnostics?: ProtocolDiagnosticService | undefined;
   presence?: PresenceSynchronizer | undefined;
   presenceObservers?: PresenceObservers | undefined;
+  /** 设备编码归属。上云的三条路（数据、在线状态、命令声明）共用一份，冲突记录才看得全 */
+  deviceIdentities?: DeviceIdentities | undefined;
   /** 云对接参数仓储。留空表示这个部署不提供云配置界面（如单测装配） */
   cloudConfig?: CloudConfigRepo | undefined;
   /**
@@ -138,6 +141,7 @@ export interface HttpContext {
   cloud: CloudRuntime | undefined;
   presence: PresenceSynchronizer | undefined;
   presenceObservers: PresenceObservers;
+  deviceIdentities: DeviceIdentities | undefined;
   protocolDiagnostics: ProtocolDiagnosticService | undefined;
   cloudConfig: CloudConfigRepo | undefined;
   spool: Spool | undefined;
@@ -236,6 +240,7 @@ export function createContext(deps: ServerDeps): HttpContext {
     cloud: deps.cloud,
     presence: deps.presence,
     presenceObservers: deps.presenceObservers ?? new PresenceObservers(deps.db),
+    deviceIdentities: deps.deviceIdentities,
     protocolDiagnostics: deps.protocolDiagnostics,
     cloudConfig: deps.cloudConfig,
     spool: deps.spool,

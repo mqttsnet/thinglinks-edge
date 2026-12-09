@@ -11,6 +11,7 @@ import { closeSync, constants, fsyncSync, mkdirSync, openSync, readdirSync, unli
 import { dirname, join } from 'node:path';
 import { COMMAND_SCHEMA } from './cloud/commands/schema.ts';
 import { PRESENCE_SCHEMA } from './cloud/presence/schema.ts';
+import { DEVICE_IDENTITY_SCHEMA } from './edge/device-identity.ts';
 import { PRESENCE_OBSERVERS_SCHEMA } from './edge/presence-observers/schema.ts';
 import { SERVICE_SCOPED_FIELDS_SCHEMA } from './edge/service-schema.ts';
 import { DATA_POLICY_SCHEMA } from './system/data-policy/schema.ts';
@@ -488,6 +489,8 @@ const MIGRATIONS: string[] = [
   AGENT_SCHEMA,
   // v28 — 点位告警：规则、状态、事件（含 Webhook 待发送队列）与 Webhook 设置
   POINT_ALARM_SCHEMA,
+  // v29 — 设备编码归属：上云的数据、在线状态与命令声明只认获授权的实例
+  DEVICE_IDENTITY_SCHEMA,
 ];
 /** 本程序认识的最高数据库结构版本 */
 export const SCHEMA_VERSION = MIGRATIONS.length;

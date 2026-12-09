@@ -1,3 +1,4 @@
+import { DeviceIdentities } from '../../edge/device-identity.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { recordAudit, type Db } from '../../db.ts';
 import type { DownlinkCommand } from '../gateway.ts';
@@ -54,6 +55,7 @@ export class CommandBridge {
     readonly #cloud: CommandCloud;
     readonly #now: () => number;
     readonly #limits: CommandLimits;
+    readonly #identities: DeviceIdentities;
     #timer: NodeJS.Timeout | undefined;
     #unsubscribers: (() => void)[] = [];
     #flushing: Promise<void> | undefined;
@@ -62,8 +64,11 @@ export class CommandBridge {
         cloud: CommandCloud;
         now?: () => number;
         limits?: Partial<CommandLimits>;
+        /** 设备编码归属；不传就按同一个库就地建一个 */
+        identities?: DeviceIdentities;
     }) {
         this.#db = options.db;
+        this.#identities = options.identities ?? new DeviceIdentities(options.db);
         this.#cloud = options.cloud;
         this.#now = options.now ?? Date.now;
         this.#limits = { ...DEFAULT_LIMITS, ...options.limits };
@@ -88,6 +93,10 @@ export class CommandBridge {
     } {
         const { bindings, replace } = validateBindingBatch(input), now = this.#now();
         this.#db.transaction(() => {
+            // 命令按编码路由：编码归别的实例时不能在这里声明，否则发给那台设备的命令（连同参数）会落到本实例
+            for (const nodeId of new Set(bindings.map(binding => binding.nodeId)))
+                if (!this.#identities.use(instanceId, nodeId, 'binding'))
+                    throw new CommandError(`设备编码 ${nodeId} 已归属其他实例，不能在本实例声明命令；确需改由本实例接收命令时，请管理员调整设备编码归属`, 409);
             this.#db.prepare('DELETE FROM cloud_command_binding WHERE last_seen < ?').run(now - this.#limits.bindingTtlMs);
             if (replace) {
                 const scope = bindings[0]!;

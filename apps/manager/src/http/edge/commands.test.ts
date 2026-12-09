@@ -7,6 +7,9 @@ import { registerEdgeCommands } from './commands.ts';
 import type { HttpContext } from '../context.ts';
 test('command HTTP uses current ingest-token identity, isolates consumers, and filters management records', async () => {
     const db = openDb(':memory:');
+    // 命令声明要求设备编码归属于实例，实例行必须存在（core/edge/device-identity.ts）
+    for (const id of ['a', 'b'])
+        db.prepare("INSERT INTO instance(id,name,image_tag,mem_limit,cpu_limit,admin_root,cred_secret) VALUES(?,?,'test',512,0.5,?,'test')").run(id, id, `/red/${id}/`);
     const app = Fastify();
     const tokens = new Map([['token-a', 'a'], ['token-b', 'b']]);
     const cloud = { status: () => ({ deviceIdentification: 'gateway' }), onCommand: () => () => { }, onStateChange: () => () => { }, publishCommandResponse: async () => { } };
@@ -19,6 +22,8 @@ test('command HTTP uses current ingest-token identity, isolates consumers, and f
         assert.equal(unauthorized.statusCode, 401);
         const registered = await app.inject({ method: 'POST', url: '/api/edge/command-bindings', headers: { authorization: 'Bearer token-a' }, payload: binding });
         assert.equal(registered.statusCode, 200);
+        const hijack = await app.inject({ method: 'POST', url: '/api/edge/command-bindings', headers: { authorization: 'Bearer token-b' }, payload: { ...binding, consumerId: 'flow-b' } });
+        assert.equal(hijack.statusCode, 409, '实例 b 不能声明归属实例 a 的设备的命令');
         await bridge.receive({ topic: '/v1/devices/gateway/command', gatewayId: 'gateway', mid: 100, body: { deviceIdentification: 'device', msgType: 'cloudReq', serviceCode: 'control', cmd: 'set', params: { value: 5 } } });
         const poll = { consumerId: 'flow-a', nodeId: 'device', serviceCode: 'control' };
         const other = await app.inject({ method: 'POST', url: '/api/edge/commands/next', headers: { authorization: 'Bearer token-b' }, payload: poll });
