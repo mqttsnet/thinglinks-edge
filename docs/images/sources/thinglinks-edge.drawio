@@ -1375,7 +1375,7 @@
         <mxCell id="present-protocols-title" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=26;fontColor=#087F79;fontStyle=1;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="现有采集模板">
           <mxGeometry as="geometry" x="140" y="1266" width="644" height="40" />
         </mxCell>
-        <mxCell id="present-protocols-body" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#19384A;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="TCP · UDP · HTTP · MQTT · CoAP&#10;Modbus TCP / RTU over TCP · S7 · MC · FINS&#10;OPC UA · BACnet/IP · SNMP&#10;DL/T 645-2007 电能表 · IEC 60870-5-104">
+        <mxCell id="present-protocols-body" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#19384A;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="TCP · UDP · HTTP · MQTT · CoAP&#10;Modbus TCP / RTU over TCP · S7 · MC · FINS&#10;OPC UA · BACnet/IP · SNMP&#10;DL/T 645 电能表 · IEC 60870-5-104">
           <mxGeometry as="geometry" x="82" y="1330" width="700" height="161" />
         </mxCell>
         <mxCell id="conditional-protocols" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#CDDEDf;strokeWidth=1.3;arcSize=6;" vertex="1" parent="1">
