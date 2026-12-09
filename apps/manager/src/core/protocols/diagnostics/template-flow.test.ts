@@ -449,3 +449,22 @@ test('a polled JSON value that the decode node would reject is a type error on i
   const numbers = templateDiagnosticResult(connection, { values: { 'data.temperature': ' 21.5 ', ok: 0 }, durationMs: 5 });
   assert.deepEqual(numbers.points.map(p => p.quality), ['good', 'bad', 'bad', 'good']);
 });
+
+test('a trial reads before the cloud mapping exists: identity, properties, services and commands are placeholders', () => {
+  // Step 2 of the wizard: no device identity, no properties, no services yet.
+  const step2 = { host: '192.0.2.110', topic: 'plant/meter01/telemetry', nodeId: '', serviceCode: '',
+    points: [{ source: 'data.voltage', dataType: 'number', scale: 0.1, offset: 0 }, { source: 'model', dataType: 'string', scale: 1, offset: 0, property: '', serviceCode: '' }] };
+  const connection = validateTemplateConnection({ templateId: 'builtin:mqtt', parameters: step2 });
+  assert.equal(connection.parameters.nodeId, 'example-device');
+  assert.deepEqual((connection.parameters.points as Record<string, unknown>[]).map(point => [point.source, point.property, point.serviceCode ?? '']), [['data.voltage', 'p1', ''], ['model', 'p2', '']]);
+  // A finished mapping, a different device and enabled commands change nothing the trial uses.
+  const mapped = validateTemplateConnection({ templateId: 'builtin:tcp', parameters: { ...pushes['builtin:tcp'], nodeId: 'meter-7', serviceCode: 'power', productIdentification: 'p', versionNo: 'v1',
+    downlinkEnabled: true, commands: [{ cmd: 'reset', param: 'x', property: 'missing' }] } });
+  assert.deepEqual(mapped.parameters, pushConnection('builtin:tcp').parameters);
+  assert.equal(mapped.parameters.downlinkEnabled, false);
+  // What reading uses is still validated as for deployment.
+  assert.throws(() => validateTemplateConnection({ templateId: 'builtin:mqtt', parameters: { ...step2, host: '' } }), (error: unknown) => error instanceof DiagnosticError && /Broker 地址不能为空/.test(error.message));
+  assert.throws(() => validateTemplateConnection({ templateId: 'builtin:mqtt', parameters: { ...step2, points: [{ source: '__proto__.x', dataType: 'number', scale: 1, offset: 0 }] } }), DiagnosticError);
+  const coapStep2 = validateTemplateConnection({ templateId: 'builtin:coap', parameters: { host: '192.0.2.70', points: [{ source: '/env#t', dataType: 'number', scale: 1, offset: 0 }] } });
+  assert.equal(coapStep2.parameters.serviceCode, 'telemetry');
+});

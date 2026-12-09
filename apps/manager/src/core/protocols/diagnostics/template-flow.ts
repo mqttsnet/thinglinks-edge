@@ -15,7 +15,7 @@
  */
 import type { FlowNode } from '../../flows/types.ts';
 import type { SingleFlowConfig } from '../../flows/admin-client.ts';
-import { builtinTemplateTrial, renderBuiltinTemplate } from '../../flows/templates/catalog.ts';
+import { builtinTemplateTrial, getBuiltinTemplate, renderBuiltinTemplate } from '../../flows/templates/catalog.ts';
 import { transformConfigOf } from '../../flows/templates/transform.ts';
 import { FLOAT32_DECIMAL } from '../../flows/templates/float32.ts';
 import type { TemplateChainTrial, TemplateListenTrial, TemplateTrial } from '../../flows/templates/types.ts';
@@ -80,6 +80,28 @@ export function templateTrialRequirements(connection: TemplateDiagnosticConnecti
   });
 }
 
+/** The placeholders the catalogue preview uses; a trial flow never contains a device or uplink node. */
+const TRIAL_IDENTITY: Record<string, string> = { nodeId: 'example-device', serviceCode: 'telemetry' };
+/**
+ * The wizard reads in step 2, before step 3 maps the device, services, properties and commands, and a trial
+ * never reaches the cloud. Its parameters keep what reading uses; the cloud mapping and downlink commands are
+ * replaced by placeholders, so a mapping that is still blank, or changed later, neither blocks nor alters it.
+ */
+export function trialParameters(templateId: string, parameters: Record<string, unknown>): Record<string, unknown> {
+  const fields = getBuiltinTemplate(templateId)?.parameters ?? [];
+  const mapping = new Set(fields.filter(field => field.group === 'cloud' || field.group === 'commands').map(field => field.key));
+  const kept = Object.fromEntries(Object.entries(parameters).filter(([key]) => !mapping.has(key)));
+  for (const [key, value] of Object.entries(TRIAL_IDENTITY)) if (fields.some(field => field.key === key)) kept[key] = value;
+  if (Array.isArray(kept.points)) {
+    kept.points = kept.points.map((point: unknown, index: number) => {
+      if (!plain(point)) return point;
+      const { property: _property, serviceCode: _serviceCode, ...reading } = point;
+      return { ...reading, property: `p${index + 1}` };
+    });
+  }
+  return kept;
+}
+
 export function validateTemplateConnection(input: unknown): TemplateDiagnosticConnection {
   let connection: TemplateDiagnosticConnection, budget: number;
   try {
@@ -88,8 +110,8 @@ export function validateTemplateConnection(input: unknown): TemplateDiagnosticCo
     const trial = builtinTemplateTrial(templateId);
     if (!trial) throw new Error('该模板暂不支持部署前试读');
     if (!plain(input.parameters)) throw new Error('模板参数格式无效');
-    // The same validation and normalization as deployment; the normalized values are what the task keeps.
-    const parameters = renderBuiltinTemplate(templateId, input.parameters)?.parameterValues;
+    // The same validation and normalization as deployment, minus the cloud mapping; the normalized values are what the task keeps.
+    const parameters = renderBuiltinTemplate(templateId, trialParameters(templateId, input.parameters))?.parameterValues;
     if (!parameters) throw new Error('模板参数格式无效');
     connection = { templateId, parameters };
     render(connection);
