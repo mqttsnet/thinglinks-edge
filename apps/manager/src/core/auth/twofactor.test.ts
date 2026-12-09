@@ -40,7 +40,7 @@ function enroll(auth: AuthService, username = 'admin') {
  */
 const nextCode = (secret: string) => codeAt(secret, stepAt() + 1);
 
-test('recovery code rotation works under required MFA and invalidates all previous codes', () => {
+test('recovery code rotation works under required MFA and invalidates all previous codes', async () => {
   const { auth, settings, db } = fresh();
   try {
     const { codes, secret } = enroll(auth);
@@ -59,7 +59,7 @@ test('recovery code rotation works under required MFA and invalidates all previo
   } finally { db.close(); }
 });
 
-test('failed recovery replacement rolls back consumed authorization code and audit', () => {
+test('failed recovery replacement rolls back consumed authorization code and audit', async () => {
   const { auth, db } = fresh();
   try {
     const { codes } = enroll(auth);
@@ -81,38 +81,38 @@ function hasEncryptedTotpSecret(row: unknown): row is { totp_secret_enc: string 
     && typeof row.totp_secret_enc === 'string';
 }
 
-test('没绑两步验证时，登录一步到位', () => {
+test('没绑两步验证时，登录一步到位', async () => {
   const { auth } = fresh();
-  const r = auth.login('admin', PW);
+  const r = await auth.login('admin', PW);
   assert.ok('sid' in r, '不该要求第二因子');
   assert.equal(r.user.totpEnabled, false);
 });
 
-test('绑定分两步：取密钥那一刻还没启用，验过码才启用', () => {
+test('绑定分两步：取密钥那一刻还没启用，验过码才启用', async () => {
   const { auth } = fresh();
   const { secret } = auth.beginTotpEnroll('admin');
 
   // 关键：还没确认之前，登录仍然一步到位 ——
   // 否则扫码失败的人当场把自己关在门外
-  const before = auth.login('admin', PW);
+  const before = await auth.login('admin', PW);
   assert.ok('sid' in before, '未确认的绑定不该拦住登录');
 
   auth.confirmTotpEnroll('admin', codeAt(secret, stepAt()));
-  const after = auth.login('admin', PW);
+  const after = await auth.login('admin', PW);
   assert.ok('mfa' in after, '确认之后就该要第二因子了');
 });
 
-test('确认绑定要验码，码不对不启用', () => {
+test('确认绑定要验码，码不对不启用', async () => {
   const { auth } = fresh();
   auth.beginTotpEnroll('admin');
   assert.throws(() => auth.confirmTotpEnroll('admin', '000000'), AuthError);
-  assert.ok('sid' in auth.login('admin', PW), '失败的确认不该启用');
+  assert.ok('sid' in (await auth.login('admin', PW)), '失败的确认不该启用');
 });
 
-test('开了两步验证后，口令这一步**不发会话**，只发票据', () => {
+test('开了两步验证后，口令这一步**不发会话**，只发票据', async () => {
   const { auth } = fresh();
   const { secret } = enroll(auth);
-  const r = auth.login('admin', PW);
+  const r = await auth.login('admin', PW);
   assert.ok('mfa' in r);
   // 票据不是会话：拿它当 sid 解析不出任何人
   assert.equal(auth.resolve((r as { ticket: string }).ticket), undefined);
@@ -122,10 +122,10 @@ test('开了两步验证后，口令这一步**不发会话**，只发票据', (
   assert.equal(done.user.totpEnabled, true);
 });
 
-test('票据一次性：换过会话就不能再换', () => {
+test('票据一次性：换过会话就不能再换', async () => {
   const { auth } = fresh();
   const { secret } = enroll(auth);
-  const r = auth.login('admin', PW);
+  const r = await auth.login('admin', PW);
   assert.ok('mfa' in r);
   auth.verifySecondFactor(r.ticket, nextCode(secret));
   assert.throws(
@@ -134,82 +134,82 @@ test('票据一次性：换过会话就不能再换', () => {
   );
 });
 
-test('同一个验证码不能用两次 —— 截到就重放的口子要堵上', () => {
+test('同一个验证码不能用两次 —— 截到就重放的口子要堵上', async () => {
   const { auth } = fresh();
   const { secret } = enroll(auth);
   const code = nextCode(secret);
 
-  const first = auth.login('admin', PW);
+  const first = await auth.login('admin', PW);
   assert.ok('mfa' in first);
   auth.verifySecondFactor(first.ticket, code);
 
-  const second = auth.login('admin', PW);
+  const second = await auth.login('admin', PW);
   assert.ok('mfa' in second);
   assert.throws(() => auth.verifySecondFactor(second.ticket, code), /验证码不正确/);
 });
 
-test('恢复码能顶替验证码，且用一条少一条', () => {
+test('恢复码能顶替验证码，且用一条少一条', async () => {
   const { auth } = fresh();
   const { codes } = enroll(auth);
   assert.equal(codes.length, 10);
   assert.equal(auth.recoveryCodesLeft('admin'), 10);
 
-  const r = auth.login('admin', PW);
+  const r = await auth.login('admin', PW);
   assert.ok('mfa' in r);
   const done = auth.verifySecondFactor(r.ticket, codes[0]!);
   assert.ok(auth.resolve(done.sid));
   assert.equal(auth.recoveryCodesLeft('admin'), 9);
 });
 
-test('用过的恢复码作废', () => {
+test('用过的恢复码作废', async () => {
   const { auth } = fresh();
   const { codes } = enroll(auth);
-  const r1 = auth.login('admin', PW);
+  const r1 = await auth.login('admin', PW);
   assert.ok('mfa' in r1);
   auth.verifySecondFactor(r1.ticket, codes[0]!);
 
-  const r2 = auth.login('admin', PW);
+  const r2 = await auth.login('admin', PW);
   assert.ok('mfa' in r2);
   assert.throws(() => auth.verifySecondFactor(r2.ticket, codes[0]!), /验证码不正确/);
 });
 
-test('第二因子失败计入登录限速 —— 六位数字不能给人无限次试', () => {
+test('第二因子失败计入登录限速 —— 六位数字不能给人无限次试', async () => {
   const { auth, settings } = fresh();
   enroll(auth);
   settings.save({ loginMaxFailures: 3 }, 'admin');
 
   for (let i = 0; i < 3; i += 1) {
-    const r = auth.login('admin', PW);
+    const r = await auth.login('admin', PW);
     assert.ok('mfa' in r);
     assert.throws(() => auth.verifySecondFactor(r.ticket, '000000', '1.2.3.4'), AuthError);
   }
-  assert.throws(() => auth.login('admin', PW, '1.2.3.4'), /已锁定/);
+  await assert.rejects(() => auth.login('admin', PW, '1.2.3.4'), /已锁定/);
 });
 
-test('解绑要口令，光有会话不够', () => {
+test('解绑要口令，光有会话不够', async () => {
   const { auth } = fresh();
   enroll(auth);
   assert.throws(() => auth.disableTotp('admin', 'wrong-password'), /口令不正确/);
   auth.disableTotp('admin', PW);
-  assert.ok('sid' in auth.login('admin', PW), '解绑后应恢复一步登录');
+  assert.ok('sid' in (await auth.login('admin', PW)), '解绑后应恢复一步登录');
   assert.equal(auth.recoveryCodesLeft('admin'), 0, '恢复码要一并清掉');
 });
 
-test('全站强制开启时不许自行解绑', () => {
+test('全站强制开启时不许自行解绑', async () => {
   const { auth, settings } = fresh();
   enroll(auth);
   settings.save({ require2fa: true }, 'admin');
   assert.throws(() => auth.disableTotp('admin', PW), /不能自行解绑/);
 });
 
-test('管理员强制解绑：手机丢了、恢复码也没了的唯一出路', () => {
+test('管理员强制解绑：手机丢了、恢复码也没了的唯一出路', async () => {
   const { auth } = fresh();
   enroll(auth);
   auth.clearTotp('admin');
-  assert.ok('sid' in auth.login('admin', PW));
+  assert.ok('sid' in (await auth.login('admin', PW)));
 });
 
-test('用户列表带出两步验证状态：管理员页据此决定要不要给“重置两步验证”', () => {
+test('用户列表带出两步验证状态：管理员页据此决定要不要给“重置两步验证”', async () => {
   const { auth, users } = fresh();
   const admin = () => users.list().find((u) => u.username === 'admin');
   assert.equal(admin()?.totpEnabled, false);
@@ -219,30 +219,30 @@ test('用户列表带出两步验证状态：管理员页据此决定要不要�
   assert.equal(admin()?.totpEnabled, false);
 });
 
-test('强制两步验证：没绑的人照样发会话，但被标记为待绑定', () => {
+test('强制两步验证：没绑的人照样发会话，但被标记为待绑定', async () => {
   const { auth, settings } = fresh();
   settings.save({ require2fa: true }, 'admin');
 
   // 不发会话是做不到的 —— 绑定本身就需要一个已登录的身份
-  const r = auth.login('admin', PW);
+  const r = await auth.login('admin', PW);
   assert.ok('sid' in r);
   assert.equal(r.user.mustEnroll2fa, true);
   assert.equal(auth.resolve(r.sid)?.mustEnroll2fa, true);
 });
 
-test('绑定完成后待绑定标记自动消失，无需重新登录', () => {
+test('绑定完成后待绑定标记自动消失，无需重新登录', async () => {
   const { auth, settings } = fresh();
   settings.save({ require2fa: true }, 'admin');
-  const r = auth.login('admin', PW);
+  const r = await auth.login('admin', PW);
   assert.ok('sid' in r);
 
   enroll(auth);
   assert.equal(auth.resolve(r.sid)?.mustEnroll2fa, false);
 });
 
-test('管理员打开强制开关后，在线且没绑的人下一个请求就被标记', () => {
+test('管理员打开强制开关后，在线且没绑的人下一个请求就被标记', async () => {
   const { auth, settings } = fresh();
-  const r = auth.login('admin', PW);
+  const r = await auth.login('admin', PW);
   assert.ok('sid' in r);
   assert.equal(auth.resolve(r.sid)?.mustEnroll2fa, false);
 
@@ -250,7 +250,7 @@ test('管理员打开强制开关后，在线且没绑的人下一个请求就�
   assert.equal(auth.resolve(r.sid)?.mustEnroll2fa, true, '设置要立刻生效，不能等重新登录');
 });
 
-test('密钥密文入库，直接读表看不到明文', () => {
+test('密钥密文入库，直接读表看不到明文', async () => {
   const { db, auth } = fresh();
   const { secret } = enroll(auth);
   const row = db.prepare('SELECT totp_secret_enc FROM app_user WHERE username = ?').get('admin');
@@ -259,7 +259,7 @@ test('密钥密文入库，直接读表看不到明文', () => {
   assert.ok(!row.totp_secret_enc.includes(secret), '表里出现了明文密钥');
 });
 
-test('恢复码只存哈希，表里搜不到明文', () => {
+test('恢复码只存哈希，表里搜不到明文', async () => {
   const { db, auth } = fresh();
   const { codes } = enroll(auth);
   const dump = JSON.stringify(db.prepare('SELECT * FROM recovery_code').all());
@@ -268,20 +268,20 @@ test('恢复码只存哈希，表里搜不到明文', () => {
   }
 });
 
-test('没有主密钥的装配一律拒绝启用两步验证，而不是明文存密钥', () => {
+test('没有主密钥的装配一律拒绝启用两步验证，而不是明文存密钥', async () => {
   const db = openDb(':memory:');
   const auth = new AuthService(db);      // 不给 key
   auth.ensureInitialUser('admin', PW);
   assert.throws(() => auth.beginTotpEnroll('admin'), /主密钥/);
 });
 
-test('停用的账号在第二步也进不来', () => {
+test('停用的账号在第二步也进不来', async () => {
   const { auth, users } = fresh();
   // 拿一个 operator 来试：admin 是最后一个管理员，仓储那边不许停用它（那条护栏是对的）
   const pw = users.create('lineop', 'operator', 'admin');
   const { secret } = enroll(auth, 'lineop');
 
-  const r = auth.login('lineop', pw);
+  const r = await auth.login('lineop', pw);
   assert.ok('mfa' in r);
   users.setDisabled('lineop', true);
   assert.throws(() => auth.verifySecondFactor(r.ticket, nextCode(secret)), AuthError);

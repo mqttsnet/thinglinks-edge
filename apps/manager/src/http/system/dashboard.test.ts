@@ -25,11 +25,11 @@ test('真实 Auth/SQLite 按实例授权裁剪；非管理员连全局告警仓�
   settings.save({ ...settings.get(), sessionIdleMin: 5 }, 'admin');
   let now = 1_000_000;
   t.mock.method(Date, 'now', () => now);
-  const login = (username: string) => {
-    const result = auth.login(username, password);
+  const login = async (username: string) => {
+    const result = await auth.login(username, password);
     assert.ok('sid' in result); return result.sid;
   };
-  const admin = login('admin'), viewer = login('viewer');
+  const admin = await login('admin'), viewer = await login('viewer');
   const views: InstanceView[] = [];
   const registry = new FieldRegistry(db);
   for (const id of ['public', 'private']) {

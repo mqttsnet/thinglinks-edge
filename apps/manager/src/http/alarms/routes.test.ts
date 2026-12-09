@@ -28,15 +28,15 @@ async function fixture() {
     editorPortRange: { min: 40100, max: 40101 } }, db, auth, proxySessions: new ProxySessionRegistry(), repo: {}, pointAlarms: alarms } as unknown as ServerDeps);
   registerPointAlarms(app, ctx, alarms);
   const users = new UserRepo(db);
-  const login = (username: string, role: 'operator' | 'viewer') => {
+  const login = async (username: string, role: 'operator' | 'viewer') => {
     auth.changePassword(username, users.create(username, role, 'admin'), `${username}-ready-password`);
-    const session = auth.login(username, `${username}-ready-password`); assert.ok('sid' in session);
+    const session = await auth.login(username, `${username}-ready-password`); assert.ok('sid' in session);
     return { cookie: `tle_sid=${session.sid}; tle_csrf=c`, 'x-csrf-token': 'c' };
   };
-  const adminSession = auth.login('admin', password); assert.ok('sid' in adminSession);
+  const adminSession = await auth.login('admin', password); assert.ok('sid' in adminSession);
   const admin = { cookie: `tle_sid=${adminSession.sid}; tle_csrf=c`, 'x-csrf-token': 'c' };
-  const operator = login('oper', 'operator');
-  const viewer = login('viewer', 'viewer');
+  const operator = await login('oper', 'operator');
+  const viewer = await login('viewer', 'viewer');
   users.grant('oper', 'a', 'operate', 'admin');
   users.grant('oper', 'b', 'view', 'admin');
   users.grant('viewer', 'a', 'view', 'admin');

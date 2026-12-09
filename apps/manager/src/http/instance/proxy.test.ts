@@ -172,8 +172,8 @@ async function activityFixture() {
   app.addHook('onRequest', (req, _reply, done) => { req.cookies = { tle_sid: sid }; done(); });
   registerProxy(app, ctx);
   return { app, auth, ctx, gate, db, upstream,
-    login() {
-      const result = auth.login('admin', 'editor-activity-test-password'); assert.ok('sid' in result);
+    async login() {
+      const result = await auth.login('admin', 'editor-activity-test-password'); assert.ok('sid' in result);
       sid = result.sid; ctx.editorAccess.grant({ sessionId: sid, username: 'admin', instanceId: 'line-a', scope: '*' });
       return sid;
     },
@@ -185,7 +185,7 @@ test('authorized editor deploy, inject and node-management writes renew the actu
   const f = await activityFixture(); t.after(f.close);
   let now = Date.now(); t.mock.method(Date, 'now', () => now);
   for (const path of ['flows', 'inject/test-node', 'nodes']) {
-    const sid = f.login(); now += 4 * 60_000;
+    const sid = await f.login(); now += 4 * 60_000;
     const write = await f.app.inject({ method: 'POST', url: `/red/line-a/${path}`,
       headers: { origin: 'http://127.0.0.1:19100' }, payload: '{}' });
     assert.equal(write.statusCode, 200, write.body);
@@ -198,7 +198,7 @@ test('editor polling, flow HTTP traffic and rejected writes never renew Manager 
   const f = await activityFixture(); t.after(f.close);
   let now = Date.now(); t.mock.method(Date, 'now', () => now);
   for (const kind of ['poll', 'flow', 'origin', 'lease', 'gate'] as const) {
-    const sid = f.login(); now += 4 * 60_000;
+    const sid = await f.login(); now += 4 * 60_000;
     if (kind === 'lease') f.ctx.editorAccess.revokeSession(sid, 'line-a');
     const send = () => f.app.inject({ method: kind === 'poll' ? 'GET' : 'POST',
       url: kind === 'flow' ? '/red/line-a/api/device' : '/red/line-a/flows',
@@ -216,7 +216,7 @@ test('active editor comms WebSocket traffic does not renew the Manager session',
   upstreamSockets.on('connection', socket => socket.on('message', data => socket.send(data)));
   const managerSockets = trackConnections(f.app); const upstreamRawSockets = trackServerConnections(f.upstream);
   let now = Date.now(); t.mock.method(Date, 'now', () => now);
-  const sid = f.login();
+  const sid = await f.login();
   const client = new WebSocket((await websocketUrl(f.app)).replace('/socket', '/comms'), { origin: 'http://127.0.0.1:19100' });
   try {
     await once(client, 'open'); now += 4 * 60_000;

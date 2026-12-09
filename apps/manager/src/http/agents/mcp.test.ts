@@ -22,7 +22,7 @@ const password = 'agent-test-password';
 async function fixture(tools: Partial<McpToolDeps> | ((db: Db) => Partial<McpToolDeps>) = {}) {
   const db = openDb(':memory:'); const auth = new AuthService(db, deriveKey('test-key', 'test-salt'));
   auth.createFirstAdmin('admin', password);
-  const session = auth.login('admin', password); assert.ok('sid' in session);
+  const session = await auth.login('admin', password); assert.ok('sid' in session);
   for (const id of ['a', 'b']) {
     db.prepare(`INSERT INTO instance(id,name,image_tag,mem_limit,cpu_limit,admin_root,cred_secret) VALUES(?,?,'test',512,0.5,?,'test')`)
       .run(id, `Line ${id.toUpperCase()}`, `/red/${id}/`);
@@ -86,7 +86,7 @@ test('token management is admin-only, CSRF-protected and never lists the secret'
   const f = await fixture(); t.after(f.close);
   const users = new UserRepo(f.db);
   f.auth.changePassword('viewer', users.create('viewer', 'viewer', 'admin'), 'viewer-ready-password');
-  const viewer = f.auth.login('viewer', 'viewer-ready-password'); assert.ok('sid' in viewer);
+  const viewer = await f.auth.login('viewer', 'viewer-ready-password'); assert.ok('sid' in viewer);
 
   assert.equal((await f.app.inject({ url: '/api/agents/tokens' })).statusCode, 401);
   assert.equal((await f.app.inject({ url: '/api/agents/tokens', headers: { cookie: `tle_sid=${viewer.sid}` } })).statusCode, 403);
@@ -295,7 +295,7 @@ test('list_alerts includes point alarms only for the token instances', async t =
   assert.ok(!JSON.stringify(result).includes('High b'));
 });
 
-test('the advertised endpoint keeps a sub-path mount exactly once', () => {
+test('the advertised endpoint keeps a sub-path mount exactly once', async () => {
   assert.equal(mcpEndpoint({ externalUrl: 'http://localhost:19100/', basePath: '' }), 'http://localhost:19100/api/mcp');
   assert.equal(mcpEndpoint({ externalUrl: 'https://gw.example.com/edge', basePath: '/edge' }), 'https://gw.example.com/edge/api/mcp');
   assert.equal(mcpEndpoint({ externalUrl: 'https://gw.example.com/edge/', basePath: '/edge' }), 'https://gw.example.com/edge/api/mcp');
@@ -370,7 +370,7 @@ test('MCP 2026-07-28: headers must mirror the body; unknown versions and removed
   assert.equal((await f.rpc(token, 'resources/read', { uri: 'thinglinks://nope' })).json().error.code, -32002);
 });
 
-test('header values outside printable ASCII must use the base64 sentinel', () => {
+test('header values outside printable ASCII must use the base64 sentinel', async () => {
   assert.equal(decodeHeaderValue('list_devices'), 'list_devices');
   assert.equal(decodeHeaderValue(`=?base64?${Buffer.from('温度').toString('base64')}?=`), '温度');
   assert.equal(decodeHeaderValue('bad\u0001value'), undefined);

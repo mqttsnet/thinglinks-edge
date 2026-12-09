@@ -347,8 +347,8 @@ test('migration routes enforce real session grants and CSRF without route-side o
     store: new NodeStore(root), catalog: new NodeCatalog(db), migrationService,
   });
   await app.ready();
-  const viewerLogin = auth.login('viewer', viewerReadyPassword);
-  const operatorLogin = auth.login('operator', operatorReadyPassword);
+  const viewerLogin = await auth.login('viewer', viewerReadyPassword);
+  const operatorLogin = await auth.login('operator', operatorReadyPassword);
   assert.ok('sid' in viewerLogin);
   assert.ok('sid' in operatorLogin);
   const viewerSid = viewerLogin.sid;

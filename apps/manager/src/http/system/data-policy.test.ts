@@ -26,12 +26,12 @@ test('真实鉴权限制读取与修改，保存有CSRF、修订冲突及结构�
   const users = new UserRepo(db);
   const temporary = users.create('viewer', 'viewer', 'admin');
   auth.changePassword('viewer', temporary, password);
-  const login = (username: string) => {
-    const result = auth.login(username, password);
+  const login = async (username: string) => {
+    const result = await auth.login(username, password);
     assert.ok('sid' in result);
     return result.sid;
   };
-  const admin = login('admin'); const viewer = login('viewer');
+  const admin = await login('admin'); const viewer = await login('viewer');
   const app = Fastify(); await app.register(cookie);
   const repo = new InstanceRepo(db, Buffer.alloc(32, 1));
   const ctx = createContext({ config: { basePath: '/edge', cookieSecure: false,

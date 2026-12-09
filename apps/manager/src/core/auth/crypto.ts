@@ -10,7 +10,7 @@
  * 主密钥缺失时拒绝启动 —— 静默回落到默认密钥是「看起来加密了其实没有」的典型陷阱。
  */
 import {
-  randomBytes, scryptSync, timingSafeEqual,
+  randomBytes, scrypt, scryptSync, timingSafeEqual,
   createCipheriv, createDecipheriv,
 } from 'node:crypto';
 
@@ -56,8 +56,7 @@ export function hashPassword(password: string): PasswordHash {
   return { hash: scryptSync(password, salt, KEY_LEN).toString('hex'), salt };
 }
 
-export function verifyPassword(password: string, stored: PasswordHash): boolean {
-  const candidate = scryptSync(password, stored.salt, KEY_LEN);
+function sameHash(candidate: Buffer, stored: PasswordHash): boolean {
   let expected: Buffer;
   try {
     expected = Buffer.from(stored.hash, 'hex');
@@ -66,6 +65,75 @@ export function verifyPassword(password: string, stored: PasswordHash): boolean 
   }
   if (expected.length !== candidate.length) return false;
   return timingSafeEqual(candidate, expected);
+}
+
+/**
+ * 同步校验。只给**已登录**且有失败计数的复核路径用（改密、关闭两步验证、换恢复码）：
+ * 每次占住事件循环一个 scrypt 的时间，但次数被锁定上限卡住。
+ * 未登录就能触发的登录必须用 {@link verifyPasswordAsync}。
+ */
+export function verifyPassword(password: string, stored: PasswordHash): boolean {
+  return sameHash(scryptSync(password, stored.salt, KEY_LEN), stored);
+}
+
+/**
+ * 异步校验：scrypt 在 libuv 线程池里算，不占事件循环。
+ *
+ * 同步版每次十几到上百毫秒（看 CPU），登录接口不需要先登录，
+ * 一个客户端用随机用户名连发就能让 Manager 的所有接口和 WebSocket 一起卡住。
+ */
+export function verifyPasswordAsync(password: string, stored: PasswordHash): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    scrypt(password, stored.salt, KEY_LEN, (error, candidate) => {
+      if (error) reject(error);
+      else resolve(sameHash(candidate, stored));
+    });
+  });
+}
+
+export class PasswordBusyError extends Error {
+  constructor(message = '登录请求过多，请稍后重试') {
+    super(message);
+    this.name = 'PasswordBusyError';
+  }
+}
+
+/**
+ * 口令校验闸门：同时最多几个 scrypt 在算，排队有上限，满了当场拒绝。
+ *
+ * 线程池默认只有 4 个线程，文件读写、DNS 解析也用它；不设闸门的话，
+ * 一波登录请求能把线程池占满，静态页面和日志读取跟着卡住。
+ * 排队满了直接拒绝而不是无限排队 —— 无限排队等于把内存交给请求方。
+ */
+export class PasswordGate {
+  readonly #concurrency: number;
+  readonly #queueLimit: number;
+  #running = 0;
+  readonly #queue: Array<() => void> = [];
+
+  constructor(options: { concurrency?: number; queue?: number } = {}) {
+    this.#concurrency = options.concurrency ?? 2;
+    this.#queueLimit = options.queue ?? 32;
+  }
+
+  get running(): number { return this.#running; }
+  get queued(): number { return this.#queue.length; }
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.#running >= this.#concurrency) {
+      if (this.#queue.length >= this.#queueLimit) throw new PasswordBusyError();
+      await new Promise<void>((resolve) => this.#queue.push(resolve));
+    } else {
+      this.#running += 1;
+    }
+    try {
+      return await task();
+    } finally {
+      const next = this.#queue.shift();
+      // 名额直接交给排队的下一个，running 不变；没人排队才释放
+      if (next) next(); else this.#running -= 1;
+    }
+  }
 }
 
 // ── 实例凭据：可逆加密 ─────────────────────────────────────

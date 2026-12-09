@@ -116,7 +116,7 @@ export function registerSetup(api: FastifyInstance, ctx: HttpContext): void {
      * 走 auth.login 而不是自己发会话：限速、停用、两步验证那几条判断都在里面，
      * 绕过去就等于给这条路开了一个不走正门的入口。
      */
-    const result = auth.login(name, password ?? '', req.ip);
+    const result = await auth.login(name, password ?? '', req.ip);
     if ('mfa' in result) {
       // 新账号不可能已绑两步验证，走到这里说明上面的逻辑被改坏了
       return reply.code(500).send({ error: '首次设置异常，请重试' });

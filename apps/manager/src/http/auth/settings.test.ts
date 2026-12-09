@@ -15,7 +15,7 @@ const password = 'settings-test-password';
 async function fixture() {
   const db = openDb(':memory:'); const auth = new AuthService(db, deriveKey('test-key', 'test-salt'));
   auth.createFirstAdmin('admin', password);
-  const result = auth.login('admin', password); assert.ok('sid' in result);
+  const result = await auth.login('admin', password); assert.ok('sid' in result);
   const app = Fastify(); await app.register(cookie);
   const ctx = createContext({ config: { basePath: '', cookieSecure: false, externalUrl: 'http://localhost:19100' }, db, auth,
     proxySessions: new ProxySessionRegistry(), repo: {} } as unknown as ServerDeps);

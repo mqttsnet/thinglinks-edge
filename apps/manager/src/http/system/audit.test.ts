@@ -16,7 +16,7 @@ import { registerAuditHooks } from './audit-hooks.ts';
 async function fixture(){
  const db=openDb(':memory:');if (!db.prepare("SELECT name FROM sqlite_master WHERE name='audit_policy'").get()) db.exec(AUDIT_SCHEMA);const auth=new AuthService(db);auth.createFirstAdmin('admin','audit-fixture-password');
  const users=new UserRepo(db),temporary=users.create('viewer','viewer','admin');auth.changePassword('viewer',temporary,'audit-fixture-password');
- const headers=(username:string)=>{const session=auth.login(username,'audit-fixture-password');assert.ok('sid'in session);return{cookie:`tle_sid=${session.sid}; tle_csrf=proof`,'x-csrf-token':'proof'};};
+ const headers=async (username:string)=>{const session=await auth.login(username,'audit-fixture-password');assert.ok('sid'in session);return{cookie:`tle_sid=${session.sid}; tle_csrf=proof`,'x-csrf-token':'proof'};};
  const app=Fastify();await app.register(cookie);const store=new AuditStore(db,'boot-test');
  const ctx=createContext({config:{basePath:'',cookieSecure:false,externalUrl:'http://localhost:19100',allowedOrigins:['http://localhost:19100']},db,auth,repo:{},proxySessions:new ProxySessionRegistry()} as unknown as ServerDeps);
  registerAuditHooks(app,ctx,store);registerAudit(app,ctx,store);
@@ -26,7 +26,7 @@ async function fixture(){
  return{db,app,store,ctx,headers,close:async()=>{await app.close();ctx.disposeEditorSessions();db.close();}};
 }
 test('audit read/export require administrator; CSRF, filtering and readonly routes are enforced',async t=>{
- const f=await fixture();t.after(f.close);const admin=f.headers('admin'),viewer=f.headers('viewer');
+ const f=await fixture();t.after(f.close);const admin=await f.headers('admin'),viewer=await f.headers('viewer');
  assert.equal((await f.app.inject({url:'/api/audit',headers:viewer})).statusCode,403);
  await f.app.inject({method:'POST',url:'/api/settings-proof',headers:admin,payload:{password:'audit-hidden-value'}});
  const r=await f.app.inject({url:'/api/audit',headers:admin});assert.equal(r.statusCode,200);assert.equal(r.headers['cache-control'],'no-store');
@@ -39,7 +39,7 @@ test('audit read/export require administrator; CSRF, filtering and readonly rout
  assert.equal((await f.app.inject({method:'DELETE',url:'/api/audit/'+id,headers:admin})).statusCode,404);
 });
 test('editor mutation gets attributed; forbidden writes fail; data plane and reads do not create operation noise',async t=>{
- const f=await fixture();t.after(f.close);const admin=f.headers('admin'),viewer=f.headers('viewer');
+ const f=await fixture();t.after(f.close);const admin=await f.headers('admin'),viewer=await f.headers('viewer');
  await f.app.inject({method:'POST',url:'/red/line-a/flows',headers:admin,payload:{flows:[{password:'never-copy-flow-body'}]}});
  await f.app.inject({method:'POST',url:'/api/settings-proof',headers:viewer,payload:{}});
  const rows=f.store.list({}).items;const editor=rows.find(v=>v.source==='editor')!;assert.equal(editor.instanceId,'line-a');assert.equal(editor.state,'ok');assert.equal(editor.actor,'admin');
@@ -54,7 +54,7 @@ test('actual proxy responses record success/failure and disconnect keeps unknown
  const {InstanceOperationGate}=await import('../../core/instance/operation-gate.ts');
  const db=openDb(':memory:');if (!db.prepare("SELECT name FROM sqlite_master WHERE name='audit_policy'").get()) db.exec(AUDIT_SCHEMA);const store=new AuditStore(db,'proxy-boot');
  const app=Fastify();await app.register(cookie);const auth=new AuthService(db);auth.createFirstAdmin('admin','proxy-audit-test-password');
- const login=auth.login('admin','proxy-audit-test-password');assert.ok('sid'in login);
+ const login=await auth.login('admin','proxy-audit-test-password');assert.ok('sid'in login);
  let status=204;
  const upstream=createServer((req,res)=>{req.resume();if(status===0)return;res.writeHead(status);res.end();});
  await new Promise<void>(resolve=>upstream.listen(0,'127.0.0.1',resolve));const address=upstream.address();assert.ok(address&&typeof address==='object');
@@ -75,7 +75,7 @@ test('actual proxy responses record success/failure and disconnect keeps unknown
 test('flow dry-run is explicitly a preview and model reads are not mutations',async t=>{
  const f=await fixture();t.after(f.close);
  f.app.post('/api/instances/:id/flows',async()=>({dryRun:true}));f.app.post('/api/cloud/model/query',async()=>({model:{}}));
- const headers=f.headers('admin');
+ const headers=await f.headers('admin');
  await f.app.inject({method:'POST',url:'/api/instances/line-a/flows',headers,payload:{dryRun:true}});
  assert.equal(f.store.list({}).items[0]!.action,'flow-preview');
  const before=f.store.list({}).items.length;await f.app.inject({method:'POST',url:'/api/cloud/model/query',headers,payload:{}});
@@ -85,13 +85,13 @@ test('flow dry-run is explicitly a preview and model reads are not mutations',as
 test('user and template operations retain their concrete route target',async t=>{
  const f=await fixture();t.after(f.close);
  f.app.put('/api/users/:username/role',async()=>({ok:true}));
- await f.app.inject({method:'PUT',url:'/api/users/operator-a/role',headers:f.headers('admin'),payload:{role:'viewer'}});
+ await f.app.inject({method:'PUT',url:'/api/users/operator-a/role',headers:await f.headers('admin'),payload:{role:'viewer'}});
  assert.equal(f.store.list({}).items[0]?.target,'operator-a');
 });
 
 test('early security rejection is audited even before cookie hook with encoded session cookie',async t=>{
  const db=openDb(':memory:');const auth=new AuthService(db);auth.createFirstAdmin('admin','early-audit-fixture-password');
- const session=auth.login('admin','early-audit-fixture-password');assert.ok('sid'in session);
+ const session=await auth.login('admin','early-audit-fixture-password');assert.ok('sid'in session);
  const app=Fastify();app.register(cookie);const store=new AuditStore(db,'early-boot');
  const ctx=createContext({config:{basePath:'',cookieSecure:false,externalUrl:'http://localhost:19100',allowedOrigins:['http://localhost:19100']},db,auth,repo:{},proxySessions:new ProxySessionRegistry()} as unknown as ServerDeps);
  registerAuditHooks(app,ctx,store);

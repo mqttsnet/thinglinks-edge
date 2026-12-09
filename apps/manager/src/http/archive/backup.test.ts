@@ -18,8 +18,8 @@ test('backup preview and background/download routes enforce permissions and CSRF
   const key = Buffer.alloc(32, 9); const auth = new AuthService(db, key); const password = 'backup-fixture-password';
   auth.createFirstAdmin('admin', password);
   const users = new UserRepo(db); auth.changePassword('viewer', users.create('viewer', 'viewer', 'admin'), password);
-  const headers = (username: string) => { const result = auth.login(username, password); assert.ok('sid' in result); return { cookie: `tle_sid=${result.sid}; tle_csrf=fixture`, 'x-csrf-token': 'fixture' }; };
-  const admin = headers('admin'), viewer = headers('viewer');
+  const headers = async (username: string) => { const result = await auth.login(username, password); assert.ok('sid' in result); return { cookie: `tle_sid=${result.sid}; tle_csrf=fixture`, 'x-csrf-token': 'fixture' }; };
+  const admin = await headers('admin'), viewer = await headers('viewer');
   const app = Fastify(); await app.register(cookie);
   const ctx = createContext({ config: { basePath: '', externalUrl: 'http://localhost', dataDir: root, instanceDataRoot: join(root, 'instances') },
     db, auth, repo: new InstanceRepo(db, key), proxySessions: new ProxySessionRegistry() } as unknown as ServerDeps);

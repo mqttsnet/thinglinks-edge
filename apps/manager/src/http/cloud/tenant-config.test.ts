@@ -22,14 +22,14 @@ async function fixture(unresolved = false) {
   const password = 'tenant-http-fixture-password';
   auth.createFirstAdmin('admin', password);
   const users = new UserRepo(db); auth.changePassword('viewer', users.create('viewer', 'viewer', 'admin'), password);
-  const headers = (name: string) => { const result = auth.login(name, password); assert.ok('sid' in result); return { cookie: `tle_sid=${result.sid}; tle_csrf=fixture`, 'x-csrf-token': 'fixture' }; };
+  const headers = async (name: string) => { const result = await auth.login(name, password); assert.ok('sid' in result); return { cookie: `tle_sid=${result.sid}; tle_csrf=fixture`, 'x-csrf-token': 'fixture' }; };
   const cloudConfig = new CloudConfigRepo(db, Buffer.alloc(32, 4));
   const cloud = new CloudRuntime({ connectFn: () => { throw Error('must not connect'); } });
   const app = Fastify(); await app.register(cookie);
   const ctx = createContext({ config: { basePath: '', externalUrl: 'http://localhost:19100', cookieSecure: false }, db, auth,
     repo: new InstanceRepo(db, Buffer.alloc(32, 4)), proxySessions: new ProxySessionRegistry(), cloudConfig, cloud } as unknown as ServerDeps);
   registerCloud(app, ctx);
-  return { app, cloudConfig, cloud, admin: headers('admin'), viewer: headers('viewer'), close: async () => { ctx.disposeEditorSessions(); await app.close(); await cloud.close(); db.close(); } };
+  return { app, cloudConfig, cloud, admin: await headers('admin'), viewer: await headers('viewer'), close: async () => { ctx.disposeEditorSessions(); await app.close(); await cloud.close(); db.close(); } };
 }
 const input = (tenantId = '9007199254740993') => ({ tenantId, enabled: false, brokerUrl: 'mqtt://fixture.invalid',
   clientId: `registered@${tenantId}`, deviceIdentification: 'gateway', username: 'fixture', password: 'fixture', cipherFlag: 0, signKey: 'tenant-fixture-sign-key' });

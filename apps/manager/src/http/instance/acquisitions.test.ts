@@ -18,8 +18,8 @@ test('采集配置读取与写入遵循实例授权、CSRF及不可缓存约束'
   const db = openDb(':memory:'); const key = Buffer.alloc(32, 4); const auth = new AuthService(db, key);
   const password = 'isolated-acquisition-test'; auth.createFirstAdmin('admin', password);
   const users = new UserRepo(db); auth.changePassword('viewer', users.create('viewer', 'viewer', 'admin'), password);
-  const session = (name: string) => { const r = auth.login(name, password); assert.ok('sid' in r); return { cookie: `tle_sid=${r.sid}; tle_csrf=fixture`, 'x-csrf-token': 'fixture' }; };
-  const admin = session('admin'), viewer = session('viewer');
+  const session = async (name: string) => { const r = await auth.login(name, password); assert.ok('sid' in r); return { cookie: `tle_sid=${r.sid}; tle_csrf=fixture`, 'x-csrf-token': 'fixture' }; };
+  const admin = await session('admin'), viewer = await session('viewer');
   let calls = 0;
   let flows: FlowNode[] = [];
   const recipe = renderBuiltinTemplate('builtin:udp', { nodeId: 'device-a', serviceCode: 'telemetry', port: 17001 })!;
