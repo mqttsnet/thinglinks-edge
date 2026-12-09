@@ -81,6 +81,8 @@ const audit: SameShape<typeof zh> = {
     mcpPromptGet: 'Agent fetched a prompt template',
     mcpCompletion: 'Agent completed a prompt argument',
     mcpAuthRejected: 'Agent token rejected',
+    deviceIdentityGrant: 'Grant device code',
+    deviceIdentityRevoke: 'Revoke device code grant',
     pointRuleCreate: 'Create alarm rule',
     pointRuleUpdate: 'Change alarm rule',
     pointRuleDelete: 'Delete alarm rule',

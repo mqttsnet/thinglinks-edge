@@ -79,6 +79,8 @@ const audit = {
     mcpPromptGet: 'Agent 读取提示词模板',
     mcpCompletion: 'Agent 补全提示词参数',
     mcpAuthRejected: 'Agent 令牌被拒',
+    deviceIdentityGrant: '授权设备编码',
+    deviceIdentityRevoke: '撤销设备编码授权',
     pointRuleCreate: '新建告警规则',
     pointRuleUpdate: '修改告警规则',
     pointRuleDelete: '删除告警规则',

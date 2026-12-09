@@ -1112,3 +1112,24 @@ export interface EdgeCommandRecord {
   replyAttempts: number;
   replyError: string;
 }
+
+/** 设备编码归属：上云的数据、在线状态与命令声明只认获授权的实例 */
+export type DeviceIdentityUse = 'uplink' | 'presence' | 'binding';
+export interface DeviceIdentityGrant {
+  instanceId: string;
+  /** auto：第一次上云时自动归属；migration：升级时按已有数据补的；admin：管理员授权 */
+  source: 'auto' | 'migration' | 'admin';
+  grantedBy: string;
+  grantedAt: string;
+}
+export interface DeviceIdentityEntry { nodeId: string; instances: DeviceIdentityGrant[] }
+export interface DeviceIdentityConflict {
+  nodeId: string;
+  instanceId: string;
+  owners: string[];
+  use: DeviceIdentityUse;
+  count: number;
+  firstAt: string;
+  lastAt: string;
+}
+export interface DeviceIdentityOverview { identities: DeviceIdentityEntry[]; conflicts: DeviceIdentityConflict[] }

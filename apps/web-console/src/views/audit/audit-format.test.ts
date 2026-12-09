@@ -34,6 +34,6 @@ test('point alarm records have their own module and action labels in both langua
  assert.ok(moduleOptions().some(o=>o.value==='alarms'));
  try {
   setLocale('en-US');
-  assert.equal(moduleLabel('alarms'),'Point alarms');assert.equal(actionLabel('point-rule-create'),'Create alarm rule');
+  assert.equal(moduleLabel('alarms'),'Point alarms');assert.equal(actionLabel('point-rule-create'),'Create alarm rule');assert.equal(actionLabel('device-identity-grant'),'Grant device code');assert.equal(actionLabel('DELETE /api/device-identities/:nodeId/instances/:instanceId'),'Revoke device code grant');
  } finally { setLocale('zh-CN'); }
 });

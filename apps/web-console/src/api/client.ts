@@ -19,7 +19,7 @@ import type {
   ModbusReadConnection, ProtocolDiagnosticTask, ProtocolReadTask, SampleProtocol, ModbusPointPlan,
   CatalogEntry, StoreListResult, ImportResult, InstanceInventory, ApplyPolicyResult,
   PlatformNodeMigration, ProtocolComponentStatus, InstanceProtocolStatus, CloudModelQuery, CloudModelQueryResult, EdgeCommandRecord,
-  DeviceHttpBinding,
+  DeviceHttpBinding, DeviceIdentityOverview,
 } from './types';
 import { filenameFrom } from './filename';
 import { fieldQuery } from './field-query';
@@ -426,6 +426,11 @@ export const api = {
 
   // ── 流程模板（T4.6）────────────────────────────────────
 
+  deviceIdentities: () => request<DeviceIdentityOverview>('/api/device-identities'),
+  grantDeviceIdentity: (nodeId: string, instanceId: string) =>
+    request<void>(`/api/device-identities/${encodeURIComponent(nodeId)}/instances/${encodeURIComponent(instanceId)}`, { method: 'PUT' }),
+  revokeDeviceIdentity: (nodeId: string, instanceId: string) =>
+    request<void>(`/api/device-identities/${encodeURIComponent(nodeId)}/instances/${encodeURIComponent(instanceId)}`, { method: 'DELETE' }),
   commands: (instanceId: string, nodeId: string) => request<{ commands: EdgeCommandRecord[] }>(
     `/api/commands${qs({ instanceId, nodeId, limit: '20' })}`),
 

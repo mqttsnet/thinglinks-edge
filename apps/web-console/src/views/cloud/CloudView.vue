@@ -22,6 +22,7 @@ import {
   DEFAULT_BROKER_HOST, BROKER_SCHEMES, } from '../../api/types';
 import { can } from '../../api/permissions';
 import FieldHelp from '../../components/FieldHelp.vue';
+import DeviceIdentityCard from './DeviceIdentityCard.vue';
 import {
   splitBroker, joinBroker, isWs, isSecure,
   portOnSchemeChange, pathOnSchemeChange, defaultBroker,
@@ -53,6 +54,8 @@ const replaying = ref(false);
 let timer: number | undefined;
 
 const canReplay = computed(() => can('replay:run'));
+// 设备编码归属影响的是别的实例的设备，只给能管系统的人看和改
+const canManageIdentities = computed(() => can('system:manage'));
 const currentSpool = computed(() => metrics.value?.spool ?? spool.value);
 const corruption = computed(() => describeCorruption(currentSpool.value?.corruption));
 
@@ -1095,6 +1098,7 @@ const dbTime = (v: string | undefined) => formatTime(v);
         </template>
       </NCard>
     </NSpin>
+    <DeviceIdentityCard v-if="canManageIdentities" />
   </div>
 </template>
 

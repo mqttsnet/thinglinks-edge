@@ -36,12 +36,14 @@ const actions: Record<string, Key> = {
   'point-rule-create': 'audit.actions.pointRuleCreate', 'point-rule-update': 'audit.actions.pointRuleUpdate', 'point-rule-delete': 'audit.actions.pointRuleDelete',
   'point-alarm-ack': 'audit.actions.pointAlarmAck', 'point-alarm-suppress': 'audit.actions.pointAlarmSuppress',
   'alarm-webhook-update': 'audit.actions.alarmWebhookUpdate', 'alarm-webhook-test': 'audit.actions.alarmWebhookTest',
+  'device-identity-grant': 'audit.actions.deviceIdentityGrant', 'device-identity-revoke': 'audit.actions.deviceIdentityRevoke',
 };
 const routeActions: Array<[RegExp, Key]> = [
   [/^POST \/api\/users$/, 'audit.actions.createUser'], [/\/users\/:username\/role$/, 'audit.actions.setRole'],
   [/\/start$/, 'audit.actions.startInstance'], [/\/stop$/, 'audit.actions.stopInstance'], [/\/flows$/, 'audit.actions.deployFlows'], [/\/settings$/, 'audit.actions.securitySettings'],
   [/\/system\/data-policy$/, 'audit.actions.dataPolicySave'], [/\/system\/alerts\/config$/, 'audit.actions.alertPolicySave'],
   [/\/audit\/policy$/, 'audit.actions.auditPolicySave'], [/\/audit\/export$/, 'audit.actions.auditExport'],
+  [/^PUT \/api\/device-identities\//, 'audit.actions.deviceIdentityGrant'], [/^DELETE \/api\/device-identities\//, 'audit.actions.deviceIdentityRevoke'],
   [/\/cloud$/, 'audit.actions.cloudConfig'], [/\/backup$/, 'audit.actions.downloadBackup'], [/\/logout$/, 'audit.actions.logout'],
 ];
 export function actionLabel(value: string): string {
