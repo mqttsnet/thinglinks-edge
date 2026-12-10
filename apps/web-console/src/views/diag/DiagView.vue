@@ -12,12 +12,12 @@
  */
 import { ref, computed, onMounted } from 'vue';
 import {
-  NButton, NCard, NInput, NInputNumber, NSpin, NAlert, NTag, useMessage,
+  NButton, NCard, NInput, NInputNumber, NSelect, NSpin, NAlert, NTag, useMessage,
 } from 'naive-ui';
 import { api, ApiError } from '../../api/client';
-import type { DiagProbeResponse, EndpointProbe } from '../../api/types';
+import type { DiagProbeResponse, DiagnosisFinding, DiagnosisReport, DiagnosisScope, EndpointProbe } from '../../api/types';
 import FieldHelp from '../../components/FieldHelp.vue';
-import { formatTime, t } from '../../i18n/index.ts';
+import { formatTime, locale, t } from '../../i18n/index.ts';
 import I18nText from '../../i18n/I18nText.ts';
 
 const message = useMessage();
@@ -78,6 +78,35 @@ async function runProbe() {
   }
 }
 
+// ── 自动诊断（C3）────────────────────────────────────────
+
+const instanceOptions = ref<Array<{ label: string; value: string }>>([]);
+const diagnoseInstance = ref<string | null>(null);
+const diagnosing = ref(false);
+const report = ref<DiagnosisReport | null>(null);
+const diagnoseError = ref('');
+
+async function runDiagnosis() {
+  diagnosing.value = true;
+  diagnoseError.value = '';
+  try {
+    report.value = await api.diagnose(locale.value, diagnoseInstance.value ?? undefined);
+  } catch (e) {
+    report.value = null;
+    diagnoseError.value = e instanceof ApiError ? e.message : t('diag.auto.failed');
+  } finally {
+    diagnosing.value = false;
+  }
+}
+
+function scopeText(scope: DiagnosisScope): string {
+  if (scope.kind === 'manager') return t('diag.auto.scopeManager');
+  if (scope.kind === 'instance') return t('diag.auto.scopeInstance', { id: scope.instanceId });
+  return t('diag.auto.scopeDevice', { node: scope.nodeId, id: scope.instanceId });
+}
+
+const severityType = (f: DiagnosisFinding) => (f.severity === 'critical' ? 'error' : f.severity === 'warning' ? 'warning' : 'info');
+
 // ── 诊断包 ──────────────────────────────────────────────
 
 const exporting = ref(false);
@@ -104,8 +133,14 @@ async function exportBundle() {
   }
 }
 
-// 打开就先探一次云 broker —— 不填任何东西也该有结果，那是最常问的一件事
-onMounted(runProbe);
+// 打开就先探一次云 broker —— 不填任何东西也该有结果，那是最常问的一件事；诊断同理，先给结论
+onMounted(() => {
+  void runProbe();
+  void runDiagnosis();
+  api.instances().then(({ instances }) => {
+    instanceOptions.value = instances.map((i) => ({ label: i.name ? `${i.name} (${i.id})` : i.id, value: i.id }));
+  }).catch(() => { instanceOptions.value = []; });
+});
 </script>
 
 <template>
@@ -115,6 +150,68 @@ onMounted(runProbe);
         <h2>{{ t('diag.title') }}</h2>
       </div>
     </div>
+
+    <!-- 零、自动诊断 -->
+    <NCard class="card" :bordered="false">
+      <div class="head">
+        <h3>
+          {{ t('diag.auto.title') }}
+          <FieldHelp>
+            <p><I18nText k="diag.auto.helpWhat"><template #rules><b>{{ t('diag.auto.helpWhatBold') }}</b></template></I18nText></p>
+            <p class="fh-warn"><I18nText k="diag.auto.helpLimit"><template #notModel><b>{{ t('diag.auto.helpLimitBold') }}</b></template></I18nText></p>
+            <p>{{ t('diag.auto.helpReadOnly') }}</p>
+          </FieldHelp>
+        </h3>
+        <div class="tools">
+          <NSelect v-model:value="diagnoseInstance" size="small" clearable style="width: 220px"
+                   :options="instanceOptions" :placeholder="t('diag.auto.allInstances')" />
+          <NButton type="primary" size="small" :loading="diagnosing" @click="runDiagnosis">{{ t('diag.auto.run') }}</NButton>
+        </div>
+      </div>
+
+      <NAlert v-if="diagnoseError" type="error" :bordered="false">{{ diagnoseError }}</NAlert>
+      <NSpin :show="diagnosing">
+        <template v-if="report">
+          <p class="hint">{{ t('diag.auto.summary', { rules: report.checked.rules, instances: report.checked.instances, time: formatTime(report.generatedAt) }) }}</p>
+          <NAlert v-if="report.findings.length === 0" type="success" :bordered="false" style="margin-top:10px">
+            {{ t('diag.auto.clean') }} {{ t('diag.auto.cleanHint') }}
+          </NAlert>
+          <template v-else>
+            <p class="lead">{{ t('diag.auto.found', { count: report.findings.length }) }}</p>
+            <div class="findings">
+              <div v-for="(f, index) in report.findings" :key="`${f.ruleId}-${index}`" class="finding" :class="f.severity">
+                <div class="ph">
+                  <NTag size="small" :bordered="false" :type="severityType(f)">{{ t(`diag.auto.severity.${f.severity}`) }}</NTag>
+                  <span class="ftitle">{{ f.title }}</span>
+                  <span class="muted scope">{{ scopeText(f.scope) }} · {{ t(`diag.auto.confidence.${f.confidence}`) }}</span>
+                </div>
+                <p class="para"><span class="lb2">{{ t('diag.auto.cause') }}</span> {{ f.cause }}</p>
+                <div v-if="f.evidence.length" class="para">
+                  <span class="lb2">{{ t('diag.auto.evidence') }}</span>
+                  <ul>
+                    <li v-for="(e, i) in f.evidence" :key="i">{{ e.text }}<pre v-if="e.excerpt" class="excerpt mono">{{ e.excerpt }}</pre></li>
+                  </ul>
+                </div>
+                <div class="para">
+                  <span class="lb2">{{ t('diag.auto.steps') }}</span>
+                  <ol><li v-for="(step, i) in f.steps" :key="i">{{ step }}</li></ol>
+                </div>
+                <p v-if="f.effects.length" class="hint">
+                  {{ t('diag.auto.effects') }}
+                  <span v-for="(e, i) in f.effects" :key="i">{{ i ? t('common.listSeparator') : '' }}{{ t('diag.auto.effectItem', { title: e.title, scope: scopeText(e.scope) }) }}</span>
+                </p>
+                <p v-if="f.docs" class="hint mono">{{ t('diag.auto.docs', { path: f.docs }) }}</p>
+              </div>
+            </div>
+          </template>
+          <NAlert v-if="report.gaps.length" type="info" :bordered="false" style="margin-top:12px">
+            {{ t('diag.auto.gaps') }}
+            <ul class="gaps"><li v-for="g in report.gaps" :key="g.item">{{ g.reason }}</li></ul>
+          </NAlert>
+        </template>
+        <p v-else-if="diagnosing" class="hint pad">{{ t('diag.auto.running') }}</p>
+      </NSpin>
+    </NCard>
 
     <!-- 一、连通性 -->
     <NCard class="card" :bordered="false">
@@ -310,6 +407,17 @@ h2 { margin: 0 0 4px; font-size: var(--fs-xl); }
 h3 { margin: 0; font-size: var(--fs-md); }
 .card { border-radius: var(--r); box-shadow: var(--shadow); margin-bottom: 16px; }
 .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.tools { display: flex; align-items: center; gap: 8px; }
+.lead { margin: 12px 0 8px; font-size: var(--fs-sm); color: var(--text-2); }
+.findings { display: flex; flex-direction: column; gap: 12px; }
+.finding { padding: 12px 14px; border: 1px solid var(--border); border-left-width: 3px; border-radius: var(--rs); }
+.finding.critical { border-left-color: var(--error); }
+.finding.warning { border-left-color: var(--warning); }
+.ftitle { font-weight: 600; font-size: var(--fs-sm); color: var(--text); }
+.scope { font-size: var(--fs-xs); margin-left: auto; }
+.para { margin: 6px 0 0; font-size: var(--fs-sm); color: var(--text-2); line-height: 1.7; }
+.para ul, .para ol, .gaps { margin: 4px 0 0; padding-left: 20px; }
+.excerpt { margin: 4px 0 0; padding: 6px 8px; background: var(--grey100); border-radius: 4px; font-size: var(--fs-xs); white-space: pre-wrap; word-break: break-all; }
 
 .form { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
 .fl { flex: 1; min-width: 280px; display: flex; flex-direction: column; gap: 5px; }

@@ -14,7 +14,7 @@ import type {
   UserRecord, GrantRecord, MyPermissions, BackupInspect, Role, GrantLevel,
   FieldDeviceRecord, FieldTagRecord, FieldSummary, ProbeResult,
   EdgeMetrics, ReplayResult,
-  DiagProbeResponse,
+  DiagProbeResponse, DiagnosisReport,
   FlowTemplate, FlowTemplateDetail, TemplateMetadataInput, TemplateApplyOptions, ApplyPreview, ApplyResult,
   ModbusReadConnection, ProtocolDiagnosticTask, ProtocolReadTask, SampleProtocol, ModbusPointPlan,
   CatalogEntry, StoreListResult, ImportResult, InstanceInventory, ApplyPolicyResult,
@@ -364,6 +364,10 @@ export const api = {
    * `targets` 留空时后端探当前配置的云 broker —— 现场十次里九次问的就是这个。
    * 上限 8 个目标、超时上限 15 秒，都由后端裁剪，前端不必重复限制。
    */
+  diagnose: (locale: 'zh-CN' | 'en-US', instanceId?: string) =>
+    request<DiagnosisReport>('/api/diag/diagnose', {
+      method: 'POST', body: JSON.stringify({ locale, ...(instanceId ? { instanceId } : {}) }),
+    }),
   diagProbe: (targets: string[], timeoutMs = 5000) =>
     request<DiagProbeResponse>('/api/diag/probe', {
       method: 'POST', body: JSON.stringify({ targets, timeoutMs }),

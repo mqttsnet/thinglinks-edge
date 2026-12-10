@@ -696,6 +696,37 @@ export interface DiagProbeResponse {
   note: string;
 }
 
+// ── 自动诊断（C3）─────────────────────────────────────────────
+
+export type DiagnosisScope =
+  | { kind: 'manager' }
+  | { kind: 'instance'; instanceId: string }
+  | { kind: 'device'; instanceId: string; nodeId: string };
+
+export interface DiagnosisFinding {
+  ruleId: string;
+  category: 'instance' | 'nodes' | 'network' | 'cloud' | 'storage' | 'field' | 'host';
+  severity: 'critical' | 'warning' | 'info';
+  confidence: 'high' | 'medium' | 'low';
+  scope: DiagnosisScope;
+  title: string;
+  cause: string;
+  evidence: Array<{ text: string; excerpt?: string }>;
+  steps: string[];
+  /** 仓库 docs/ 下的文档路径 */
+  docs?: string;
+  /** 被这条根因解释掉的症状 */
+  effects: Array<{ ruleId: string; scope: DiagnosisScope; title: string }>;
+}
+
+export interface DiagnosisReport {
+  generatedAt: string;
+  locale: 'zh-CN' | 'en-US';
+  findings: DiagnosisFinding[];
+  gaps: Array<{ item: string; reason: string }>;
+  checked: { rules: number; instances: number };
+}
+
 // ── 流程模板（T4.6）──────────────────────────────────────────
 
 export type TemplateCategory = 'industrial' | 'network' | 'building' | 'power' | 'environment' | 'custom';
