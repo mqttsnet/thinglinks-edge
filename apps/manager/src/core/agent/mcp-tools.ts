@@ -18,6 +18,7 @@ import type { InstanceView } from '../instance/service.ts';
 import type { AlertsService } from '../system/alerts/service.ts';
 import type { PointAlarmService } from '../alarms/service.ts';
 import type { AgentAccess, AgentScope } from './tokens.ts';
+import type { DiagnosisReport, Locale } from '../diagnosis/engine.ts';
 
 export interface McpToolDeps {
   db: Db;
@@ -28,6 +29,8 @@ export interface McpToolDeps {
   latestMetrics?: (() => MetricSample | undefined) | undefined;
   alerts?: AlertsService | undefined;
   pointAlarms?: PointAlarmService | undefined;
+  /** 自动诊断；不带日志与错误原文 */
+  diagnose?: ((options: { locale: Locale; instanceId?: string; visible: (instanceId: string) => boolean; manager: boolean }) => Promise<DiagnosisReport>) | undefined;
   /** 测试注入；缺省为 Date.now */
   now?: (() => number) | undefined;
 }
@@ -322,6 +325,37 @@ const LIST_ALARM_RULES: ToolDefinition = {
   },
 };
 
+const DIAGNOSE: ToolDefinition = {
+  name: 'diagnose',
+  title: '自动诊断',
+  description: '用离线规则库检查现场的已知问题，按可能性排序给出根因、依据和处理步骤：实例被内存杀掉、网络保护未就绪、缺节点类型、凭据解不开、'
+    + '节点安装失败、端口冲突、现场设备离线的原因等；有 alerts:read 时还检查 Manager 级项目（出网代理、磁盘、时钟、云链路、断网缓存）。'
+    + 'effects 是被这条根因解释掉的症状；gaps 是没能检查的项目，测不到不等于正常。只覆盖规则库记录过的问题，不含日志与错误原文。',
+  scope: 'health:read',
+  inputSchema: {
+    type: 'object',
+    properties: { instanceId: ID, language: { type: 'string', enum: ['zh-CN', 'en-US'], description: '结论语言，默认 zh-CN' } },
+    additionalProperties: false,
+  },
+  async run(args, access, deps) {
+    onlyKeys(args, ['instanceId', 'language']);
+    const instanceId = str(args, 'instanceId');
+    if (instanceId !== undefined) inScope(access, instanceId);
+    const language = str(args, 'language') ?? 'zh-CN';
+    if (language !== 'zh-CN' && language !== 'en-US') throw new ToolInputError('language 只能是 zh-CN 或 en-US');
+    if (!deps.diagnose) return { data: { enabled: false, findings: [], gaps: [] }, summary: { enabled: false }, ...(instanceId ? { instanceId } : {}) };
+    const report = await deps.diagnose({
+      locale: language, visible: (id) => access.instances.has(id), manager: access.scopes.has('alerts:read'),
+      ...(instanceId !== undefined ? { instanceId } : {}),
+    });
+    return {
+      data: { ...report },
+      summary: { findings: report.findings.length, first: report.findings[0]?.ruleId ?? null, gaps: report.gaps.length },
+      ...(instanceId ? { instanceId } : {}),
+    };
+  },
+};
+
 const GET_POINT_BASELINE: ToolDefinition = {
   name: 'get_point_baseline',
   title: '点位学到的正常范围',
@@ -553,6 +587,7 @@ export const TOOLS: ToolDefinition[] = [
     },
   },
   LIST_ALARM_RULES,
+  DIAGNOSE,
 ];
 
 export const TOPOLOGY_URI = 'thinglinks://site/topology';

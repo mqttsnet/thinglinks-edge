@@ -554,3 +554,29 @@ test('completion suggests only in-scope instances and devices', async t => {
   assert.equal(audit.length, 6);
   assert.deepEqual(JSON.parse(audit[1]!.detail!).output, { values: 1 });
 });
+
+test('diagnose follows the token: its instances only, Manager-wide checks only with alerts:read, and no raw excerpts', async t => {
+  const seen: Array<{ locale: string; instanceId?: string; manager: boolean; visibleB: boolean }> = [];
+  const f = await fixture({
+    diagnose: async (options) => {
+      seen.push({ locale: options.locale, ...(options.instanceId ? { instanceId: options.instanceId } : {}), manager: options.manager, visibleB: options.visible('b') });
+      return { generatedAt: '', locale: options.locale, gaps: [], checked: { rules: 28, instances: 1 },
+        findings: [{ ruleId: 'instance-oom', category: 'instance', severity: 'critical', confidence: 'high', scope: { kind: 'instance', instanceId: 'a' }, title: 'OOM', cause: 'c', evidence: [{ text: 'e' }], steps: ['s'], effects: [] }] };
+    },
+  });
+  t.after(f.close);
+  const health = f.issue({ name: 'health-a', scopes: ['health:read'], instanceIds: ['a'] });
+  const ops = f.issue({ name: 'ops-a', scopes: ['health:read', 'alerts:read'], instanceIds: ['a'] });
+  const field = f.issue({ name: 'field-a', scopes: ['field:read'], instanceIds: ['a'] });
+
+  const result = (await call(f, health.token, 'diagnose', { instanceId: 'a' })).structuredContent;
+  assert.equal(result.findings[0].ruleId, 'instance-oom');
+  assert.deepEqual(seen.at(-1), { locale: 'zh-CN', instanceId: 'a', manager: false, visibleB: false });
+  await call(f, ops.token, 'diagnose', { language: 'en-US' });
+  assert.deepEqual(seen.at(-1), { locale: 'en-US', manager: true, visibleB: false });
+  assert.equal((await call(f, health.token, 'diagnose', { instanceId: 'b' })).isError, true, '令牌外的实例');
+  assert.equal((await call(f, health.token, 'diagnose', { language: 'fr' })).isError, true);
+  assert.equal((await call(f, field.token, 'diagnose', {})).isError, true, '要 health:read');
+  const audit = f.agentAudit().filter((r) => r.action === 'mcp.tools/call' && JSON.parse(r.detail ?? '{}').tool === 'diagnose');
+  assert.ok(audit.some((r) => JSON.parse(r.detail ?? '{}').output?.first === 'instance-oom'), '审计只记结论 id 与数量');
+});

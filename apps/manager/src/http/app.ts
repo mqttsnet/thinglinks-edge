@@ -1,3 +1,5 @@
+import { runDiagnosis } from '../core/diagnosis/run.ts';
+import { diagnosisSource } from './diag/diagnose.ts';
 import { registerProtocolDiagnostics } from './instance/protocol-diagnostics.ts';
 import { registerAgentTokens } from './agents/tokens.ts';
 import { registerMcp } from './agents/mcp.ts';
@@ -134,6 +136,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           latestMetrics: ctx.metrics ? () => ctx.metrics!.latest() : undefined,
           alerts: deps.alerts,
           pointAlarms: deps.pointAlarms,
+          diagnose: (options) => runDiagnosis(diagnosisSource(ctx), { ...options, excerpts: false }),
         },
       });
     }
