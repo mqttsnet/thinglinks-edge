@@ -151,8 +151,9 @@ export class CloudRuntime {
     });
     this.#gateway = gateway;
     this.#connecting = gateway.connect().catch((e: unknown) => {
-      // 连不上不是致命错误：客户端仍在后台重试，这里只留痕
-      this.#recordError((e as Error).message);
+      // 连不上不是致命错误：客户端仍在后台重试，这里只留痕。
+      // 已被换掉的连接（拆除时也会关闭）不能把错误写到新连接的状态上
+      if (this.#gateway === gateway) this.#recordError((e as Error).message);
     });
     // 立刻消费一次拒绝，避免 Node 报 unhandled rejection
     void this.#connecting;

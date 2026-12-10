@@ -273,3 +273,21 @@ test('unidentified tenant never starts a MQTT connection', async () => {
   assert.equal(clients.length, 0);
   assert.equal(runtime.state, 'unconfigured');
 });
+
+test('被拦在 CONNACK 之前的连接留下 lastError；被换掉的旧连接关闭时不写到新连接上', async () => {
+  const { runtime, clients, last } = harness();
+  await runtime.apply(config());
+  last().goOffline();
+  await runtime.waitSettled(50);
+  assert.match(runtime.status().lastError, /closed before CONNACK \(127\.0\.0\.1:1883\)/);
+
+  // 第二次：旧连接还在握手时就被新配置换掉，之后它才关闭
+  await runtime.apply(config({ brokerUrl: 'mqtt://10.0.0.8:1883' }));
+  await runtime.apply(config({ brokerUrl: 'mqtt://10.0.0.9:1883' }));
+  clients[1]!.goOffline();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(runtime.status().lastError, '', '旧连接的关闭不算新连接的错误');
+  clients[2]!.goOffline();
+  await runtime.waitSettled(50);
+  assert.match(runtime.status().lastError, /10\.0\.0\.9:1883/);
+});

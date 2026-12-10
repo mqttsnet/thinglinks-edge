@@ -175,12 +175,22 @@ export class CloudGateway {
     await new Promise<void>((resolve, reject) => {
       const onConnect = () => { cleanup(); resolve(); };
       const onError = (e: Error) => { cleanup(); reject(e); };
+      /*
+       * TCP 连上了、没等到 CONNACK 就被对端关掉（透明代理、防火墙、后端失效的负载均衡、
+       * 端口上其实不是 broker）：mqtt.js 只发 close、不发 error，随后静默重连。
+       * 不在这里记一笔，云状态就永远是「离线」而说不出为什么。
+       */
+      // 只报主机和端口：地址里可能带用户名口令
+      const where = (() => { try { return new URL(brokerUrl).host; } catch { return 'broker'; } })();
+      const onClose = () => { cleanup(); reject(new Error(`connection closed before CONNACK (${where})`)); };
       const cleanup = () => {
         client.removeListener('connect', onConnect);
         client.removeListener('error', onError);
+        client.removeListener('close', onClose);
       };
       client.once('connect', onConnect);
       client.once('error', onError);
+      client.once('close', onClose);
     });
   }
 

@@ -142,3 +142,17 @@ test('ownership and status response topics reject empty signatures without chang
     } finally { await f.gateway.close(); }
   }
 });
+
+test('a connection closed before CONNACK fails the attempt instead of waiting silently, naming only host and port', async () => {
+  const client = new Client();
+  const gateway = new CloudGateway({ brokerUrl: 'mqtt://user:secret@broker.example:1883', credentials: { clientId: 'gateway@1', deviceIdentification: 'gateway', username: 'u', password: 'p' }, cipher, connectFn: () => client as never });
+  const attempt = gateway.connect();
+  client.emit('close');
+  await assert.rejects(attempt, (e: Error) => e.message === 'connection closed before CONNACK (broker.example:1883)');
+  const refused = new Client();
+  const second = new CloudGateway({ brokerUrl: 'mqtt://broker.example:1883', credentials: { clientId: 'gateway@1', deviceIdentification: 'gateway', username: 'u', password: 'p' }, cipher, connectFn: () => refused as never });
+  const failing = second.connect();
+  refused.emit('error', new Error('connect ECONNREFUSED 10.0.0.9:1883'));
+  refused.emit('close');
+  await assert.rejects(failing, /ECONNREFUSED/, '先到的错误优先，随后的 close 不覆盖它');
+});
