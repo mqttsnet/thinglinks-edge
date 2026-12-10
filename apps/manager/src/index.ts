@@ -72,7 +72,7 @@ import { AlertsService } from './core/system/alerts/service.ts';
 import { AlertCloudAdapter } from './core/system/alerts/cloud.ts';
 import { createAlertSampler } from './core/system/alert-sample.ts';
 import {
-  readProxySettings, proxyConfigured, proxyForLog, proxyEnvFor, proxyHasCredentials, missingInternalNoProxy,
+  readProxySettings, proxyConfigured, proxyForLog, proxyEnvFor, proxyHasCredentials,
 } from './core/proxy.ts';
 import { recordAudit } from './core/db.ts';
 import { join, resolve } from 'node:path';
@@ -82,6 +82,7 @@ import { assertNoRestoreTransaction, recoverRestoreTransaction } from './core/ar
 import { existsSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { request as httpRequest } from 'node:http';
+import { directHttpAgent, routeInternalDirect } from './core/proxy-route.ts';
 import { RESTORE_WRITERS_PATH } from './core/docker-policy/restore-maintenance.ts';
 
 // 版本定义搬到 core/version.ts，让 http 层能直接引用而不成环。
@@ -207,7 +208,7 @@ function resolveManagerContainer(): string | undefined {
  * 这里显式解析而不是依赖 dockerode 对 DOCKER_HOST 的隐式支持：配错了会静默
  * 回落到裸 socket，而「以为走了代理、其实挂着裸 socket」正是这一步要消灭的状态。
  */
-function dockerConnection(): { host: string; port: number } | { socketPath: string } | undefined {
+function dockerConnection(): { host: string; port: number; agent: typeof directHttpAgent } | { socketPath: string } | undefined {
   const raw = process.env['DOCKER_HOST']?.trim();
   if (!raw) return undefined;
   let url: URL;
@@ -217,7 +218,8 @@ function dockerConnection(): { host: string; port: number } | { socketPath: stri
     throw new Error(`DOCKER_HOST 不是合法 URL：${raw}`);
   }
   if (url.protocol === 'tcp:' || url.protocol === 'http:') {
-    return { host: url.hostname, port: Number(url.port || '2375') };
+    // 显式直连：开了出网代理时全局 agent 会被接管，docker 端点不能依赖 NO_PROXY 的写法
+    return { host: url.hostname, port: Number(url.port || '2375'), agent: directHttpAgent };
   }
   if (url.protocol === 'unix:') return { socketPath: url.pathname };
   throw new Error(`DOCKER_HOST 只支持 tcp:// 或 unix://，收到 ${url.protocol}`);
@@ -526,23 +528,16 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<{ 
     }
     console.log('[proxy] 注意：云连接是 MQTT，不经 HTTP 代理，需要防火墙直接放行 broker 端口');
     /*
-     * 自己的 NO_PROXY 漏了内部名字是**会把平台弄瘫**的配置错误：
-     * 连 docker 端点、反代实例、应用层探针都会被送去企业代理。
-     * 这时候只能大声报，改不了 —— 代理规则在进程启动时就定死了。
+     * Manager 访问实例、docker 端点和自身必须直连。Node 的 NO_PROXY 只认精确主机名和域名后缀，
+     * `tle-nr-` 前缀对动态创建的实例容器不生效，配了代理就会把探针、节点安装、流程部署全送去代理，
+     * 所以在进程内分流（见 core/proxy-route.ts），不再依赖部署方把 NO_PROXY 写对。
      */
-    const missing = missingInternalNoProxy(proxy, {
+    routeInternalDirect({
       managerContainer: managerContainer ?? '',
       instancePrefix: 'tle-nr-',
-      network: instanceNetwork,
+      ...(connection && 'host' in connection ? { dockerHost: connection.host } : {}),
     });
-    if (missing.length > 0) {
-      console.error(
-        `[proxy] ⚠ NO_PROXY 缺少内部条目：${missing.join('、')}。`
-        + '这会让 Manager 连 docker 端点、反代实例、探针请求全被送去企业代理，'
-        + '表现是「创建实例失败：无法查询镜像…ECONNREFUSED <代理地址>」。'
-        + '请在 compose 的 NO_PROXY 里补上后重启',
-      );
-    }
+    console.log('[proxy] 实例、docker 端点与 Manager 自身一律直连，不经代理，也不依赖 NO_PROXY 的写法');
   }
 
   /*
