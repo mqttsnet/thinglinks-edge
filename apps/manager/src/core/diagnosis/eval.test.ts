@@ -38,6 +38,19 @@ const SCENARIOS: Scenario[] = [
     }),
   },
   {
+    name: '代理填了宿主回环地址：容器里连的是自己',
+    expect: 'proxy-unreachable',
+    facts: facts({
+      proxy: { configured: true, missingNoProxy: [], probe: { endpoint: '127.0.0.1:7890', error: 'ECONNREFUSED' } },
+      instances: [instance('line-a')],
+    }),
+  },
+  {
+    name: '企业代理地址写错：连接超时',
+    expect: 'proxy-unreachable',
+    facts: facts({ proxy: { configured: true, missingNoProxy: [], probe: { endpoint: '10.20.0.8:3128', error: 'ETIMEDOUT' } } }),
+  },
+  {
     name: '磁盘写满：缓存写不进、流程报 ENOSPC',
     expect: 'disk-full',
     facts: facts({
@@ -166,6 +179,10 @@ const SCENARIOS: Scenario[] = [
       })],
     }),
   },
+  // 2026-12-10 用真实 CloudRuntime 连真实失败目标得到的 lastError 原文
+  { name: '链路被中间设备截断，等不到 CONNACK', expect: 'cloud-unreachable', facts: facts({ cloud: cloudDown('connection closed before CONNACK (192.0.2.1:1883)') }) },
+  { name: 'mqtts 填成了明文端口', expect: 'cloud-tls-failed', facts: facts({ cloud: cloudDown('write EPROTO 0012440902000000:error:0A00010B:SSL routines:tls_validate_record_header:wrong version number:../deps/openssl/openssl/ssl/record/methods/tlsany_meth.c:77:') }) },
+  { name: 'broker 用自签证书', expect: 'cloud-tls-failed', facts: facts({ cloud: cloudDown('self-signed certificate; if the root CA is installed locally, try running Node.js with --use-system-ca') }) },
   {
     name: '离线源没有这个包',
     expect: 'npm-package-missing',
@@ -231,6 +248,35 @@ const SCENARIOS: Scenario[] = [
     name: '节点迁移卡住',
     expect: 'node-migration-manual',
     facts: facts({ instances: [instance('line-a', { migration: { phase: 'manual_required', error: 'verification' }, running: false, state: 'exited', health: health({ container: { state: 'exited', running: false, exitCode: 0 }, app: { ok: false, status: null } }) })] }),
+  },
+  {
+    // 真容器复现（2026-12-10，c3-a）：拷进另一台实例的 flows_cred.json 后重启；流程照常启动但凭据全丢，
+    // 上一次运行留下的端口冲突还在日志尾巴里，不能再算
+    name: '拷来的数据目录凭据解不开，日志里还留着上一次的端口冲突',
+    expect: 'credentials-decrypt-failed',
+    facts: facts({
+      instances: [instance('line-a', {
+        log: [
+          ...bootLog(), nr('info', 'Stopping flows'), nr('info', 'Updated flows'), nr('info', 'Starting flows'), nr('info', 'Started flows'),
+          nr('error', '[tcp in:listen on 1880] unable to listen on port 1880, error: Error: listen EADDRINUSE: address already in use :::1880'),
+          nr('info', 'Stopping flows'), nr('info', 'Stopped flows'),
+          ...bootLog().slice(0, 6), nr('info', 'Server now running at http://127.0.0.1:1880/red/line-a/'),
+          nr('warn', 'Error loading credentials: SyntaxError: Unexpected token \'\', "\u0019I9"... is not valid JSON'),
+          nr('warn', 'Error loading flows: Error: Failed to decrypt credentials'), nr('info', 'Starting flows'), nr('info', 'Started flows'),
+        ],
+      })],
+    }),
+  },
+  {
+    // 真容器复现（2026-12-10）：部署了一个监听 1880 的 tcp in，Node-RED 先报 Started flows 再报冲突
+    name: 'TCP 输入节点占了 Node-RED 自己的 1880',
+    expect: 'port-in-use',
+    facts: facts({
+      instances: [instance('line-a', {
+        log: [...bootLog(), nr('info', 'Stopping flows'), nr('info', 'Updated flows'), nr('info', 'Starting flows'), nr('info', 'Started flows'),
+          nr('error', '[tcp in:listen on 1880] unable to listen on port 1880, error: Error: listen EADDRINUSE: address already in use :::1880')],
+      })],
+    }),
   },
   {
     name: 'Modbus 服务端口冲突',

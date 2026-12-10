@@ -11,7 +11,8 @@ import { redact } from '../../core/diag/redact.ts';
 import { runDiagnosis } from '../../core/diagnosis/run.ts';
 import type { FactSource } from '../../core/diagnosis/facts.ts';
 import { FieldRegistry } from '../../core/edge/registry.ts';
-import { missingInternalNoProxy, proxyConfigured, readProxySettings } from '../../core/proxy.ts';
+import { missingInternalNoProxy, probeProxyEndpoint, proxyConfigured, readProxySettings } from '../../core/proxy.ts';
+import { internalRouteInstalled } from '../../core/proxy-route.ts';
 import type { HttpContext } from '../context.ts';
 import { collectSecrets } from './secrets.ts';
 
@@ -40,13 +41,15 @@ export function diagnosisSource(ctx: HttpContext): FactSource {
       const settings = readProxySettings();
       return {
         configured: proxyConfigured(settings),
-        missingNoProxy: missingInternalNoProxy(settings, {
+        // 内部分流装上后，Manager 访问实例与 docker 不再依赖 NO_PROXY 的写法
+        missingNoProxy: internalRouteInstalled() ? [] : missingInternalNoProxy(settings, {
           managerContainer: process.env['MANAGER_CONTAINER']?.trim() ?? '',
           instancePrefix: 'tle-nr-',
           network: process.env['INSTANCE_NETWORK'] ?? 'thinglinks-edge',
         }),
       };
     },
+    proxyProbe: () => probeProxyEndpoint(readProxySettings()),
     redact: (value) => redact(value, { secrets: collectSecrets(ctx) }),
   };
 }

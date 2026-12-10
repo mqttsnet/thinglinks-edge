@@ -96,3 +96,26 @@ test('missing types from an unrelated package stay a finding of their own', asyn
   const report = diagnose(RULES, facts({ instances: [instance('x', { memLimitMb: 256, log })] }), { locale: 'en-US', now: NOW });
   assert.deepEqual(report.findings.map((f) => f.ruleId).sort(), ['missing-node-types', 'npm-install-killed']);
 });
+
+test('a port clash or a credentials error from an earlier run is not reported once the instance moved on', async () => {
+  const { diagnose } = await import('./engine.ts');
+  const { RULES } = await import('./rules.ts');
+  const { facts, NOW } = await import('./diagnosis.fixtures.ts');
+  const ids = (log: string[]) => diagnose(RULES, facts({ instances: [instance('c3-a', { log })] }), { locale: 'en-US', now: NOW })
+    .findings.map((f) => f.ruleId);
+  // 真容器上的顺序（2026-12-10，c3-a）：部署后 EADDRINUSE 出在 Started flows 之后；凭据错误出在启动时 Starting flows 之前
+  const clash = [nr('info', 'Stopping flows'), nr('info', 'Updated flows'), nr('info', 'Starting flows'), nr('info', 'Started flows'),
+    nr('error', '[tcp in:listen on 1880] unable to listen on port 1880, error: Error: listen EADDRINUSE: address already in use :::1880')];
+  const badCreds = [nr('warn', 'Error loading credentials: SyntaxError: Unexpected token \'\', "xx"... is not valid JSON'),
+    nr('warn', 'Error loading flows: Error: Failed to decrypt credentials')];
+  const start = [nr('info', 'Starting flows'), nr('info', 'Started flows')];
+
+  assert.deepEqual(ids([...bootLog(), ...clash]), ['port-in-use']);
+  assert.deepEqual(ids([...bootLog(), ...clash, nr('info', 'Stopping flows'), nr('info', 'Updated flows'), ...start]), [], '整体重新部署后不再冲突');
+  assert.deepEqual(ids([...bootLog(), ...clash, nr('info', 'Stopping modified nodes'), nr('info', 'Starting modified nodes'), nr('info', 'Started modified nodes')]),
+    ['port-in-use'], '只重启改过的节点时，冲突的节点没有重新监听，仍然算');
+  assert.deepEqual(ids([...bootLog(), ...clash, nr('info', 'Stopping flows'), ...bootLog()]), [], '重启后没再报就是好了');
+
+  assert.deepEqual(ids([...bootLog(), ...badCreds, ...start]), ['credentials-decrypt-failed']);
+  assert.deepEqual(ids([...bootLog(), ...badCreds, ...start, nr('info', 'Stopping flows'), ...bootLog()]), [], '上一次启动的凭据错误不算');
+});

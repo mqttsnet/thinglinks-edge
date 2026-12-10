@@ -18,6 +18,8 @@
  * 自检里会明说这件事，而不是让人对着 `connecting/offline` 反复猜。
  */
 
+import { connect as tcpConnect } from 'node:net';
+
 export interface ProxySettings {
   /** 空串表示没配 */
   httpProxy: string;
@@ -119,6 +121,26 @@ export function parseProxyUrl(raw: string): { ok: true; host: string; port: numb
     return { ok: true, host: u.hostname, port: Number(u.port || (u.protocol === 'https:' ? 443 : 80)) };
   }
   return { ok: true, host: u.hostname, port: Number(u.port || (u.protocol === 'https:' ? 443 : 80)) };
+}
+
+/**
+ * 自动诊断用的代理探测：只测 TCP 可达（能不能 CONNECT 出去看代理策略，探不出来）。
+ * 没配代理或地址不合法时返回 null（后者由安装自检拦）。endpoint 只含主机和端口，
+ * error 是 ECONNREFUSED / ETIMEDOUT / ENOTFOUND 这类与语言无关的错误码。
+ */
+export function probeProxyEndpoint(p: ProxySettings, timeoutMs = 2_000): Promise<{ endpoint: string; error: string | null } | null> {
+  if (!proxyConfigured(p)) return Promise.resolve(null);
+  const parsed = parseProxyUrl(p.httpsProxy || p.httpProxy);
+  if (!parsed.ok) return Promise.resolve(null);
+  const endpoint = `${parsed.host}:${parsed.port}`;
+  return new Promise((resolve) => {
+    const socket = tcpConnect({ host: parsed.host.replace(/^\[|\]$/g, ''), port: parsed.port });
+    const done = (error: string | null) => { socket.removeAllListeners(); socket.on('error', () => undefined); socket.destroy(); resolve({ endpoint, error }); };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => done(null));
+    socket.once('timeout', () => done('ETIMEDOUT'));
+    socket.once('error', (e: NodeJS.ErrnoException) => done(e.code ?? e.message));
+  });
 }
 
 /**

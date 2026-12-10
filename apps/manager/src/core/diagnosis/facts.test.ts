@@ -62,3 +62,46 @@ test('what could not be read is reported as a gap, not treated as healthy', asyn
   assert.deepEqual(gaps.map((g) => g.item).sort(), ['clock', 'health:b', 'logs:a']);
   assert.match(gaps.find((g) => g.item === 'clock')!.reason.zh, /NTP_SERVER/);
 });
+
+test('a clock source that does not answer is a gap, and the English reason carries no Chinese note', async () => {
+  const { gaps } = await collectFacts(source({
+    clock: async () => ({ localTime: '', timezone: 'UTC', uptimeSec: 1, ok: false, server: '192.0.2.1', note: '与 192.0.2.1 对时失败：SNTP 超时（3000ms）' }),
+  }), { visible: () => true });
+  const clock = gaps.find((g) => g.item === 'clock')!;
+  assert.match(clock.reason.zh, /SNTP 超时/);
+  assert.match(clock.reason.en, /192\.0\.2\.1 did not answer/);
+  assert.doesNotMatch(clock.reason.en, /[一-鿿]/);
+});
+
+test('a proxy probe result reaches the facts, and a probe that throws is a gap', async () => {
+  const ok = await collectFacts(source({
+    proxy: () => ({ configured: true, missingNoProxy: [] }),
+    proxyProbe: async () => ({ endpoint: '10.0.0.8:3128', error: 'ECONNREFUSED' }),
+  }), { visible: () => true });
+  assert.deepEqual(ok.facts.proxy, { configured: true, missingNoProxy: [], probe: { endpoint: '10.0.0.8:3128', error: 'ECONNREFUSED' } });
+
+  const broken = await collectFacts(source({
+    proxy: () => ({ configured: true, missingNoProxy: [] }),
+    proxyProbe: async () => { throw new Error('boom'); },
+  }), { visible: () => true });
+  assert.equal(broken.facts.proxy.probe, null);
+  assert.ok(broken.gaps.some((g) => g.item === 'proxy'));
+});
+
+test('a corrupted buffer that still accepts writes is not also reported as a disk write failure', async () => {
+  // 真实 Spool 复现（2026-12-10）：损坏后 writeHealth 记为 failed，但追加照常成功，没有任何写入错误
+  const metrics = {
+    pending: 3, bytes: 300, maxBytes: 1000, usagePercent: 30, full: false, policy: 'drop-oldest', segments: 2,
+    droppedOldest: 0, droppedNewest: 0, rejected: 0, replayed: 1, lastFlushError: '', lastAppendError: '', lastReplayError: '缓存分段损坏',
+    corruption: { segment: 1, offset: 46, reason: 'crc-mismatch', segmentBytes: 93 }, writeHealth: 'failed',
+  };
+  const corrupt = await collectFacts(source({ spool: async () => metrics as never }), { visible: () => true });
+  assert.equal(corrupt.facts.spool!.writeError, '');
+  assert.notEqual(corrupt.facts.spool!.corrupt, null);
+
+  const both = await collectFacts(source({ spool: async () => ({ ...metrics, lastAppendError: '缓存写入失败（EIO）' }) as never }), { visible: () => true });
+  assert.equal(both.facts.spool!.writeError, '缓存写入失败（EIO）', '真有写入错误时照报');
+
+  const plain = await collectFacts(source({ spool: async () => ({ ...metrics, corruption: null }) as never }), { visible: () => true });
+  assert.equal(plain.facts.spool!.writeError, 'unknown', '没损坏也说不出原因时如实写 unknown');
+});

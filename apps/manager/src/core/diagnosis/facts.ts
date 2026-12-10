@@ -37,9 +37,13 @@ export interface InstanceFacts {
   migration: { phase: string; error: string } | null;
 }
 
+/** error 为 null 表示连得上；endpoint 只含主机和端口 */
+export interface ProxyProbe { endpoint: string; error: string | null }
+
 export interface DiagnosisFacts {
   now: number;
-  proxy: { configured: boolean; missingNoProxy: string[] };
+  /** probe：代理端点的 TCP 探测；没配代理、没探或探测本身出错为 null */
+  proxy: { configured: boolean; missingNoProxy: string[]; probe?: ProxyProbe | null };
   host: { memPercent: number | null; diskPercent: number | null; diskFreeGb: number | null } | null;
   /** null：没配时钟源或读失败（见 gaps） */
   clock: { offsetMs: number; server: string } | null;
@@ -70,6 +74,8 @@ export interface FactSource {
   devices: (instanceId: string) => Array<{ nodeId: string; presence: 'online' | 'offline' | 'unknown' }>;
   migrations: () => Array<{ instanceId: string; phase: string; error: string }>;
   proxy: () => { configured: boolean; missingNoProxy: string[] };
+  /** 没配代理返回 null */
+  proxyProbe?: () => Promise<ProxyProbe | null>;
   /** 按运行时持有的秘密逐值脱敏 */
   redact: (value: string) => string;
 }
@@ -131,7 +137,8 @@ export async function collectFacts(source: FactSource, options: CollectOptions):
   if (clockResult === null && !gaps.some((g) => g.item === 'clock')) {
     gaps.push({ item: 'clock', reason: text('未配置 NTP_SERVER，没有检查时钟偏差', 'NTP_SERVER is not set, so clock drift was not checked') });
   } else if (clockResult) {
-    if (clockResult.offsetMs === undefined) gaps.push({ item: 'clock', reason: text(`时钟源没有应答：${clockResult.note}`, `Clock source did not answer: ${clockResult.note}`) });
+    // note 是中文的对时说明，英文报告里只说结论
+    if (clockResult.offsetMs === undefined) gaps.push({ item: 'clock', reason: text(`时钟源没有应答：${clockResult.note}`, `Clock source ${clockResult.server ?? ''} did not answer, so clock drift was not checked`) });
     else clock = { offsetMs: clockResult.offsetMs, server: clockResult.server ?? '' };
   }
 
@@ -145,9 +152,15 @@ export async function collectFacts(source: FactSource, options: CollectOptions):
   const spool = metrics ? {
     usagePercent: metrics.usagePercent, full: metrics.full, policy: metrics.policy,
     dropped: metrics.droppedOldest + metrics.droppedNewest, rejected: metrics.rejected,
-    writeError: metrics.writeHealth === 'failed' ? source.redact(metrics.lastAppendError || metrics.lastFlushError || 'unknown') : '',
+    // 损坏也会把 writeHealth 记为 failed，但追加照常成功：没有写入错误时不能再算一次「写不进磁盘」
+    writeError: metrics.writeHealth === 'failed'
+      ? source.redact(metrics.lastAppendError || metrics.lastFlushError || (metrics.corruption ? '' : 'unknown')) : '',
     corrupt: metrics.corruption ? source.redact(JSON.stringify(metrics.corruption)) : null,
   } : null;
+
+  const proxyProbe = source.proxyProbe
+    ? await tryGet('proxy', gaps, failed('探测出网代理失败', 'Could not probe the outbound proxy'), source.proxyProbe)
+    : null;
 
   const activeAlerts = (await tryGet('alerts', gaps, failed('读不到运维告警', 'Could not read operations alerts'), source.activeAlerts)) ?? [];
   const conflicts = (await tryGet('identities', gaps, failed('读不到设备编码冲突', 'Could not read device identity conflicts'), source.identityConflicts)) ?? [];
@@ -155,7 +168,7 @@ export async function collectFacts(source: FactSource, options: CollectOptions):
   return {
     facts: {
       now: source.now(),
-      proxy: source.proxy(),
+      proxy: { ...source.proxy(), probe: proxyProbe },
       host, clock, cloud, spool,
       activeAlerts: activeAlerts.filter((key) => !key.startsWith('instance:') || chosen.some((i) => `instance:${i.id}` === key)),
       identityConflicts: conflicts

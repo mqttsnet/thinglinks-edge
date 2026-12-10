@@ -95,12 +95,36 @@ export function installFailures(log: string[] | null): Array<{ module: string; o
   return out;
 }
 
+const BOOT = /Welcome to Node-RED|Server now running at/;
+
+/*
+ * 容器日志跨重启保留，500 行的尾巴里常有上一次运行留下的错误。
+ * 只认当前这一次的：凭据在进程启动时读（出在 Starting flows 之前），
+ * 监听端口在流程整体启动时绑定（部署后 EADDRINUSE 出在 Started flows 之后）。
+ */
+
+/** 最后一次 Node-RED 进程启动之后的日志；没看到启动标志就是全部 */
+export function sinceBoot(log: string[] | null): string[] {
+  const lines = log ?? [];
+  let last = -1;
+  lines.forEach((line, idx) => { if (BOOT.test(line)) last = idx; });
+  return lines.slice(last + 1);
+}
+
+/**
+ * 最后一次流程整体启动（进程启动或全量部署）之后的日志：此后仍在监听的节点都重新绑定过端口。
+ * 只重启改过的节点（Starting modified nodes）不算 —— 没改的节点没有重新监听，旧冲突仍然有效。
+ */
+export function sinceFlowsStart(log: string[] | null): string[] {
+  const lines = log ?? [];
+  let last = -1;
+  lines.forEach((line, idx) => { if (BOOT.test(line) || /\] Starting flows\s*$/.test(line)) last = idx; });
+  return lines.slice(last + 1);
+}
+
 /** 最后一次 Node-RED 启动之后的网络保护日志；还没启动过就是全部 */
 export function guardSinceStart(log: string[] | null): string[] {
-  const lines = log ?? [];
-  let lastStart = -1;
-  lines.forEach((line, idx) => { if (/Welcome to Node-RED|Server now running at/.test(line)) lastStart = idx; });
-  return lines.slice(lastStart + 1).filter((line) => /\[network-guard\]/.test(line));
+  return sinceBoot(log).filter((line) => /\[network-guard\]/.test(line));
 }
 
 /** 缺的节点类型是不是由一个装失败的包提供：Node-RED 说了来源就按来源，没说就按包名和类型名对得上 */
@@ -163,7 +187,7 @@ const cloudErrorKind = (message: string): 'auth' | 'tls' | 'dns' | 'network' | n
   if (/Not authori[sz]ed|Bad user ?name or password|Bad User Name or Password|Identifier rejected|Client Identifier not valid|Connection refused: /i.test(message)) return 'auth';
   if (/certificate|SSL|TLS|self[- ]signed|wrong version number|altnames|EPROTO|CERT_/i.test(message)) return 'tls';
   if (/ENOTFOUND|EAI_AGAIN/.test(message)) return 'dns';
-  if (/ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNRESET|connack timeout|Keepalive timeout|socket hang up/i.test(message)) return 'network';
+  if (/ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNRESET|connack timeout|closed before CONNACK|Keepalive timeout|socket hang up/i.test(message)) return 'network';
   return null;
 };
 const cloudDown = (f: DiagnosisFacts) => f.cloud !== null && f.cloud.configured && f.cloud.state !== 'online';
@@ -195,6 +219,30 @@ export const RULES: readonly Rule<DiagnosisFacts>[] = [
       ],
       docs: GUIDE,
     })]),
+  },
+  {
+    id: 'proxy-unreachable',
+    evaluate: (f) => {
+      const probe = f.proxy.probe;
+      if (!f.proxy.configured || !probe || probe.error === null) return [];
+      // 容器里的回环指向 Manager 容器自己：现场最常见的是把宿主上的代理（127.0.0.1:7890）原样填进来
+      const loopback = /^(127\.|localhost:|\[::1\]:)/i.test(probe.endpoint);
+      return [finding({
+        ruleId: 'proxy-unreachable', category: 'network', severity: 'warning', confidence: 'high', scope: MANAGER,
+        title: text('出网代理连不上', 'The outbound proxy is unreachable'),
+        cause: text(
+          `${loopback ? '代理填的是回环地址，容器里的回环指向 Manager 容器自己，不是宿主。' : ''}配置的出网代理 ${probe.endpoint} 连不上。经代理出网的功能都会失败：节点商店搜索和从公共源安装节点、升级检查、经代理发送的告警 Webhook，报错多是 fetch failed 或超时。实例运行、编辑器和本地采集不受影响（Manager 访问实例一律直连）；云连接是 MQTT，也不经 HTTP 代理。`,
+          `${loopback ? 'The proxy is a loopback address, which inside the container points at the Manager container itself, not the host. ' : ''}The configured outbound proxy ${probe.endpoint} cannot be reached. Everything that goes out through it fails: node store search and installs from public sources, update checks and alarm webhooks sent through the proxy, usually as "fetch failed" or a timeout. Running instances, the editor and local collection are not affected (the Manager reaches instances directly); the cloud link is MQTT and does not use the HTTP proxy either.`),
+        evidence: [{ text: text(`连接 ${probe.endpoint}：${probe.error}`, `Connecting to ${probe.endpoint}: ${probe.error}`) }],
+        steps: [
+          loopback
+            ? text('把 .env 里的 EDGE_HTTP_PROXY 改成宿主的内网 IP 或 host.docker.internal，并让宿主上的代理监听在这个地址上。', 'Change EDGE_HTTP_PROXY in .env to the host LAN IP or host.docker.internal, and make the proxy on the host listen on that address.')
+            : text('核对 .env 里 EDGE_HTTP_PROXY / EDGE_HTTPS_PROXY 的地址和端口，在宿主上用 curl -x <代理地址> -I https://registry.npmjs.org 试一次。', 'Check the address and port of EDGE_HTTP_PROXY / EDGE_HTTPS_PROXY in .env, and try curl -x <proxy address> -I https://registry.npmjs.org from the host.'),
+          text('改完重启 Manager（docker compose up -d manager）。代理规则在进程启动时就固定了。', 'Restart the Manager (docker compose up -d manager) after the change. Proxy rules are fixed at process start.'),
+        ],
+        docs: GUIDE,
+      })];
+    },
   },
   {
     id: 'disk-full',
@@ -232,7 +280,7 @@ export const RULES: readonly Rule<DiagnosisFacts>[] = [
         cause: text(
           `本机时钟比 ${f.clock.server || '时钟源'} ${seconds > 0 ? '慢' : '快'} ${Math.abs(seconds)} 秒。云侧按时间戳验签，偏差大时表现与签名密钥填错完全一样：连接正常但数据不进库；证书也可能被判为未生效或已过期。`,
           `The local clock is ${Math.abs(seconds)} s ${seconds > 0 ? 'behind' : 'ahead of'} ${f.clock.server || 'the time source'}. The cloud verifies timestamped signatures, so a large drift looks exactly like a wrong signing key: connected but no data stored; certificates may also be treated as not yet valid or expired.`),
-        evidence: [{ text: text(`时钟偏差 ${f.clock.offsetMs} ms`, `Clock offset ${f.clock.offsetMs} ms`) }],
+        evidence: [{ text: text(`与 ${f.clock.server || '时钟源'} 的偏差 ${f.clock.offsetMs} ms`, `Offset from ${f.clock.server || 'the time source'}: ${f.clock.offsetMs} ms`) }],
         steps: [
           text('在宿主机上启用时间同步（chrony 或 systemd-timesyncd），指向现场可达的 NTP 服务器。', 'Enable time sync on the host (chrony or systemd-timesyncd) against an NTP server reachable on site.'),
           text('同步后在本页重新诊断，确认偏差在几秒以内。', 'After syncing, run the diagnosis again and confirm the offset is within a few seconds.'),
@@ -309,7 +357,11 @@ export const RULES: readonly Rule<DiagnosisFacts>[] = [
       return [finding({
         ruleId: 'cloud-unreachable', category: 'cloud', severity: 'critical', confidence: 'medium', scope: MANAGER,
         title: text('连不上云平台', 'Cannot reach the cloud broker'),
-        cause: f.proxy.configured
+        // TCP 连上了却等不到 MQTT 应答，与连不上是两种排查方向
+        cause: /connack timeout|closed before CONNACK/i.test(f.cloud!.lastError)
+          ? text('TCP 能连上，但等不到 broker 的 MQTT 应答（CONNACK）：这个端口上不是 MQTT broker（例如填成了 HTTP 端口），链路上的代理或防火墙截断了连接，或者 broker 过载。',
+            'TCP connects but the broker never answers the MQTT handshake (CONNACK): the port is not an MQTT broker (an HTTP port, say), a proxy or firewall on the path cuts the connection, or the broker is overloaded.')
+          : f.proxy.configured
           ? text('到 broker 的 TCP 连接被拒绝或超时。注意：云连接是 MQTT，不走配置的 HTTP 代理，防火墙必须直接放行 broker 端口。',
             'TCP connections to the broker are refused or time out. Note that the cloud link is MQTT and does not use the configured HTTP proxy: the firewall must allow the broker port directly.')
           : text('到 broker 的 TCP 连接被拒绝或超时：地址或端口不对，或者防火墙没有放行。', 'TCP connections to the broker are refused or time out: wrong address or port, or the firewall blocks it.'),
@@ -552,7 +604,7 @@ export const RULES: readonly Rule<DiagnosisFacts>[] = [
     id: 'credentials-decrypt-failed',
     explains: ['flows-not-started', 'field-devices-unreachable', 'flow-errors'],
     evaluate: (f) => f.instances.flatMap((i) => {
-      const lines = matching(i.log, /Error loading credentials:|Failed to decrypt credentials/);
+      const lines = matching(sinceBoot(i.log), /Error loading credentials:|Failed to decrypt credentials/);
       return lines.length === 0 ? [] : [finding({
         ruleId: 'credentials-decrypt-failed', category: 'instance', severity: 'critical', confidence: 'high', scope: instanceScope(i),
         title: text('流程凭据解不开', 'Flow credentials cannot be decrypted'),
@@ -651,7 +703,7 @@ export const RULES: readonly Rule<DiagnosisFacts>[] = [
   {
     id: 'port-in-use',
     evaluate: (f) => f.instances.flatMap((i) => {
-      const lines = matching(i.log, /EADDRINUSE/);
+      const lines = matching(sinceFlowsStart(i.log), /EADDRINUSE/);
       if (lines.length === 0) return [];
       const ports = [...new Set(lines.flatMap((l) => { const m = /EADDRINUSE[^\n]*?:(\d{1,5})\b/.exec(l); return m ? [m[1]!] : []; }))];
       return [finding({
