@@ -353,13 +353,27 @@ export class SegmentLog {
     return task;
   }
 
+  /*
+   * 换段要么整个成功，要么状态不动。新段建不出来（EACCES、ENOSPC、ENOTDIR）时若先改了台账，
+   * 会多出一个不存在的段：之后每次 metrics() 都因 ENOENT 失败，旧句柄又已关闭，目录恢复后也写不了。
+   * 顺序：旧段先落盘（崩溃时不能出现「新段已在、旧段尾巴没落盘」，恢复会把它当成损坏），
+   * 再建新段，最后关旧段、切换状态。
+   */
   async #roll(): Promise<void> {
     await this.#handle?.sync();
-    await this.#handle?.close();
-    this.#currentId += 1;
-    this.#segments.push(this.#currentId);
+    const nextId = this.#currentId + 1;
+    const next = await open(this.#path(nextId), 'a+');
+    try {
+      await this.#handle?.close();
+    } catch (e) {
+      await next.close().catch(() => undefined);
+      await unlink(this.#path(nextId)).catch(() => undefined);
+      throw e;
+    }
+    this.#currentId = nextId;
+    this.#segments.push(nextId);
     this.#currentBytes = 0;
-    this.#handle = await open(this.#path(this.#currentId), 'a+');
+    this.#handle = next;
     this.#appendNeedsRoll = false;
   }
 

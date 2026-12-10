@@ -18,7 +18,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -145,5 +145,33 @@ test('缓存写满与落盘失败是两条独立通道，互不顶替', async ()
 
   assert.ok(full.length > 0, '写满该走 onFull');
   assert.deepEqual(werr, [], '磁盘没坏就不该报落盘失败');
+  await spool.close();
+});
+
+test('新分段建不出来时状态不前移：指标照常可读，目录恢复后接着写', async () => {
+  // 真实复现（2026-12-10）：目录失去写权限后换段失败，台账里多出一个不存在的段，
+  // 之后每次 metrics() 都因 ENOENT 失败 —— 恰在缓存出故障、最需要看状态的时候看不了。
+  // 在下一个段文件的位置放一个目录，open 必然失败（root 也一样），且不碰已有文件。
+  const dir = freshDir();
+  const werr: Array<{ phase: string; error: string }> = [];
+  const spool = await Spool.open({ dir, maxSegmentBytes: 1, flushIntervalMs: 10_000, fullPolicy: 'drop-oldest', onWriteError: (i) => werr.push(i) });
+  await spool.enqueue({ n: 1 });
+  const blocker = join(dir, '00000002.seg');
+  await mkdir(blocker);
+
+  await assert.rejects(spool.enqueue({ n: 2 }));
+  assert.equal(werr.at(-1)?.phase, 'append');
+  // 与权限丢失时一样：新段文件并不存在
+  await rm(blocker, { recursive: true });
+  const m = await spool.metrics();
+  assert.equal(m.writeHealth, 'failed');
+  assert.equal(m.pending, 1);
+  assert.match(m.lastAppendError, /缓存写入失败/);
+
+  assert.equal(await spool.enqueue({ n: 3 }), 'stored', '目录恢复后应能接着写，不能卡在已关闭的旧句柄上');
+  const after = await spool.metrics();
+  assert.equal(after.pending, 2);
+  assert.notEqual(after.writeHealth, 'failed', '写入恢复后不再报失败（落盘确认前是 unknown）');
+  assert.deepEqual((await readdir(dir)).filter((f) => f.endsWith('.seg')).sort(), ['00000001.seg', '00000002.seg']);
   await spool.close();
 });
