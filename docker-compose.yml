@@ -197,6 +197,8 @@ services:
       # 时区。Manager 自己和它创建的每个 Node-RED 实例都用这个值 ——
       # 官方镜像默认 UTC，不设的话定时流程、班次判断、日志时间戳整体偏移且不报错
       TZ: ${TZ:-Asia/Shanghai}
+      # 远程诊断、安装前检查和自动诊断用它比对时钟；不填就只报告本机时钟，不判断偏差
+      NTP_SERVER: ${NTP_SERVER:-}
       # 升级检查。留空即完全不联网（默认）—— 见 .env.example 的说明
       UPDATE_CHECK_URL: ${UPDATE_CHECK_URL:-}
       # 出网代理（03 号文 2.10）。只有企业代理能出网的现场才需要填；离线部署留空。
@@ -217,6 +219,11 @@ services:
       # 反代到实例、应用层探针，全是 HTTP。配了 HTTP_PROXY 而 NO_PROXY 没写这些名字，
       # 它们会被一并送去企业代理 —— 实测表现是「创建实例失败：无法查询镜像…
       # connect ECONNREFUSED 127.0.0.1:7890」，看起来完全像 docker 端点坏了。
+      #
+      # 但 NO_PROXY 只按精确主机名或域名后缀匹配，`tle-nr-` 前缀和网络名对
+      # `tle-nr-<id>` 这种动态创建的实例容器名并不生效。所以 Manager 进程内另行分流：
+      # 实例、docker 端点与自身一律直连（apps/manager/src/core/proxy-route.ts），
+      # 不依赖这里的写法。这里的条目仍然保留，给实例容器和其他读 NO_PROXY 的工具用。
       #
       # 固定条目写在前面、部署方那份接在后面：顺序不影响匹配，但这样
       # NO_PROXY 为空时也不会出现前导逗号。
