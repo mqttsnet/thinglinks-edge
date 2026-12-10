@@ -13,6 +13,7 @@
 | [单设备采集维护](guides/acquisition-updates.md) | 定向更新参数、差异预览、人工修改保护及恢复上一版 |
 | [现场设备状态](guides/field-device-presence.md) | 多采集来源、在线判断、流程失联与云端状态同步 |
 | [云平台统一租户](guides/cloud-tenant.md) | 固定租户归属、连接一致性校验、升级隔离及联动取值约定 |
+| [自动诊断](guides/diagnosis.md) | 离线规则库：实例、节点安装、代理、磁盘、时钟、云链路、缓存与现场设备的已知问题，给出根因与处理步骤 |
 | [云边联动诊断](guides/cloud-edge-diagnostics.md) | 子设备状态证据、命令回执关联和跨云闭环边界 |
 | [系统设置](guides/system-settings.md) | 会话与两步验证、设置保存保护、数据空间策略及运维事件云端联动 |
 | [界面语言与时区](guides/localization.md) | 中英文切换、显示时区、开发者添加文案与语言、术语表 |
