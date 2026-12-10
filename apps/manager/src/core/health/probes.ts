@@ -18,6 +18,11 @@ export interface ContainerHealth {
   cpuPercent: number | null;
   memUsedMb: number | null;
   memLimitMb: number | null;
+  /** 上次退出码；从没退出过的容器 Docker 也给 0，所以只在不在运行时才有意义 */
+  exitCode?: number;
+  /** 上次退出是不是被内核按内存上限杀掉 */
+  oomKilled?: boolean;
+  finishedAt?: string;
 }
 
 export interface AppHealth {
@@ -142,6 +147,10 @@ export class HealthProbe {
       cpuPercent: cpu,
       memUsedMb: mem.usedMb,
       memLimitMb: mem.limitMb,
+      ...(typeof info.State.ExitCode === 'number' ? { exitCode: info.State.ExitCode } : {}),
+      ...(typeof info.State.OOMKilled === 'boolean' ? { oomKilled: info.State.OOMKilled } : {}),
+      // 从没停过的容器，Docker 给的是零时间 0001-01-01T00:00:00Z
+      ...(info.State.FinishedAt && !info.State.FinishedAt.startsWith('0001-') ? { finishedAt: info.State.FinishedAt } : {}),
     };
   }
 

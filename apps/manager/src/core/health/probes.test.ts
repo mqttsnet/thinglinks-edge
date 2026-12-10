@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpuPercent, memoryUsage, analyzeLogs, judge, type DockerStatsLike } from './probes.ts';
+import { cpuPercent, memoryUsage, analyzeLogs, judge, HealthProbe, type DockerStatsLike } from './probes.ts';
 
 const stats = (over: Partial<DockerStatsLike> = {}): DockerStatsLike => ({
   cpu_stats: {
@@ -114,4 +114,18 @@ test('内存读数不可信时不据此拦截 —— 宁可放行也不误拦健
 
 test('拿不到磁盘读数时不因此拦截', () => {
   assert.equal(isExhausted(host({ diskPercent: null })).exhausted, false);
+});
+
+test('容器层带上退出码与 OOM 标记：反复重启时据此区分「内存不够」和「程序自己退出」', async () => {
+  const probe = new HealthProbe({ upstreamFor: () => '', adminRootFor: () => undefined });
+  const stopped = { inspect: async () => ({ State: { Status: 'exited', Running: false, ExitCode: 137, OOMKilled: true, StartedAt: 's', FinishedAt: 'f' }, RestartCount: 3 }) };
+  const health = await probe.container(stopped as never);
+  assert.equal(health.exitCode, 137);
+  assert.equal(health.oomKilled, true);
+  assert.equal(health.finishedAt, 'f');
+  const bare = await probe.container({ inspect: async () => ({ State: { Status: 'created', Running: false } }) } as never);
+  assert.equal(bare.exitCode, undefined, '没有就不填，不编一个 0');
+  assert.equal(bare.oomKilled, undefined);
+  const fresh = await probe.container({ inspect: async () => ({ State: { Status: 'created', Running: false, ExitCode: 0, OOMKilled: false, FinishedAt: '0001-01-01T00:00:00Z' } }) } as never);
+  assert.equal(fresh.finishedAt, undefined, '零时间不是退出时间');
 });
