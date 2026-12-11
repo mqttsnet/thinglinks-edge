@@ -103,6 +103,7 @@ jobs:
       - name: 预拉镜像
         # 提前拉好，避免验证脚本里的超时把「镜像还在下载」误判成「实例起不来」
         run: |
+          docker pull nodered/node-red:5.0.7-24-minimal
           docker pull nodered/node-red:5.0.4-24-minimal
           docker pull nodered/node-red:4.1.13-22-minimal
           docker pull eclipse-mosquitto:2.1.2-alpine
