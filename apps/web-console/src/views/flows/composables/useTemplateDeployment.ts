@@ -4,6 +4,7 @@ import { can, canOperate } from '../../../api/permissions';
 import type { ApplyPreview, FlowTemplate, InstanceInventory, InstanceProtocolStatus, TemplateDeployMode, TemplateRequirement } from '../../../api/types';
 import { createPreviewGate, templateParameters, templateApplyOptions, sourceBuiltinId, previewAllowsDeploy, parameterEditingAllowed, effectiveTemplateParameters, type TemplateConfigurationSource } from '../template-model';
 import { createDialogSessions } from '../dialog-session';
+import { t } from '../../../i18n/index.ts';
 
 const errorText = (error: unknown, fallback: string) => error instanceof ApiError ? error.message : fallback;
 
@@ -54,7 +55,7 @@ export function useTemplateDeployment(onSaved: () => void, onDeployed: (note: st
     target.value = template;
     instanceId.value = ''; mode.value = 'append'; configurationSource.value = 'parameters';
     parameters.value = templateParameters(template);
-    copyName.value = `${template.name} · 我的配置`;
+    copyName.value = t('templates.deploy.copyNameDefault', { name: template.name });
     readiness.value = null; inventory.value = null; readinessError.value = ''; invalidate();
     visible.value = true;
   }
@@ -69,11 +70,11 @@ export function useTemplateDeployment(onSaved: () => void, onDeployed: (note: st
       const [protocols, nodes] = await Promise.allSettled([api.instanceProtocols(id), api.instanceNodeInventory(id)]);
       if (!componentGate.current(ticket)) return;
       if (protocols.status === 'fulfilled') readiness.value = protocols.value;
-      else readinessError.value = errorText(protocols.reason, '无法检查目标实例协议组件');
+      else readinessError.value = errorText(protocols.reason, t('templates.deploy.protocolCheckFailed'));
       if (nodes.status === 'fulfilled') inventory.value = nodes.value;
-      else readinessError.value = [readinessError.value, errorText(nodes.reason, '无法检查实例节点清单')].filter(Boolean).join('；');
+      else readinessError.value = [readinessError.value, errorText(nodes.reason, t('templates.deploy.inventoryFailed'))].filter(Boolean).join(t('templates.common.semicolon'));
     } catch (e) {
-      if (componentGate.current(ticket)) readinessError.value = errorText(e, '无法检查目标实例组件，请重试');
+      if (componentGate.current(ticket)) readinessError.value = errorText(e, t('templates.deploy.componentCheckFailed'));
     } finally {
       if (componentGate.current(ticket)) checkingComponents.value = false;
     }
@@ -85,10 +86,13 @@ export function useTemplateDeployment(onSaved: () => void, onDeployed: (note: st
     const ticket = gate.begin();
     preview.value = null; error.value = ''; previewing.value = true;
     try {
-      const result = await api.previewApply(instanceId.value, template.id, templateApplyOptions(template, mode.value, parameters.value, undefined, configurationSource.value));
+      const result = await api.previewApply(instanceId.value, template.id, {
+        ...templateApplyOptions(template, mode.value, parameters.value, undefined, configurationSource.value),
+        ...(parametersEditable.value ? { trackAcquisition: true } : {}),
+      });
       if (gate.current(ticket)) preview.value = result;
     } catch (e) {
-      if (gate.current(ticket)) error.value = errorText(e, '预览失败，请检查参数后重试');
+      if (gate.current(ticket)) error.value = errorText(e, t('templates.deploy.previewFailed'));
     } finally {
       if (gate.current(ticket)) previewing.value = false;
     }
@@ -99,12 +103,13 @@ export function useTemplateDeployment(onSaved: () => void, onDeployed: (note: st
     applying.value = true; error.value = '';
     try {
       const result = await api.applyTemplate(instanceId.value, target.value.id,
-        templateApplyOptions(target.value, mode.value, parameters.value, preview.value?.revision, configurationSource.value));
+        { ...templateApplyOptions(target.value, mode.value, parameters.value, preview.value?.revision, configurationSource.value),
+          ...(parametersEditable.value ? { trackAcquisition: true } : {}) });
       visible.value = false;
-      onDeployed(result.note || `已部署 ${result.nodeCount} 个节点`);
+      onDeployed(result.note || t('templates.deploy.deployed', { count: result.nodeCount }));
     } catch (e) {
       preview.value = null;
-      error.value = errorText(e, '部署失败，请重新预览后重试');
+      error.value = errorText(e, t('templates.deploy.deployFailed'));
     } finally { applying.value = false; }
   }
 
@@ -115,7 +120,7 @@ export function useTemplateDeployment(onSaved: () => void, onDeployed: (note: st
     try {
       await api.installNodeToInstance(id, requirement.module, requirement.version);
       await checkComponents();
-    } catch (e) { error.value = errorText(e, '安装失败，请检查批准清单与包库'); }
+    } catch (e) { error.value = errorText(e, t('templates.deploy.installFailed')); }
     finally { installing.value = ''; }
   }
 
@@ -131,7 +136,7 @@ export function useTemplateDeployment(onSaved: () => void, onDeployed: (note: st
         category: target.value.category ?? 'custom', protocols: target.value.protocols ?? [],
       });
       visible.value = false; onSaved();
-    } catch (e) { error.value = errorText(e, '保存副本失败，请检查参数'); }
+    } catch (e) { error.value = errorText(e, t('templates.deploy.copyFailed')); }
     finally { copying.value = false; }
   }
 

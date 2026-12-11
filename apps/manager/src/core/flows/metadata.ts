@@ -1,6 +1,6 @@
 import { TemplateError } from './types.ts';
 
-const CATEGORIES = new Set(['industrial', 'network', 'building', 'power', 'custom']);
+const CATEGORIES = new Set(['industrial', 'network', 'building', 'power', 'environment', 'custom']);
 export interface TemplateMetadataInput { category?: unknown; protocols?: unknown }
 
 /** Metadata is data, never an authority to turn user flows into a trusted builtin. */

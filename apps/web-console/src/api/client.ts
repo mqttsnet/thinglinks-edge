@@ -9,21 +9,22 @@ import type {
   SessionUser, LoginResult, SetupState, SettingsView, SystemSettings, TotpStatus, TotpSetup, Instance, InstanceHealth, HostStats, HealthSummary, CreateInstanceBody,
   MetricsRange, MetricsSeries, VersionInfo, ImageOption,
   ImageUpgradeResult, TagHistory, NpmSource, NodeSearchHit,
-  CloudConfigView, CloudConfigInput, CloudStatus, SpoolMetrics,
+  CloudConfigView, CloudConfigInput, CloudStatus, CloudTenantView, CloudPresenceDiagnostic, SpoolMetrics,
   ReplayProgress, OutageRecord,
   UserRecord, GrantRecord, MyPermissions, BackupInspect, Role, GrantLevel,
   FieldDeviceRecord, FieldTagRecord, FieldSummary, ProbeResult,
   EdgeMetrics, ReplayResult,
-  DiagProbeResponse,
+  DiagProbeResponse, DiagnosisReport,
   FlowTemplate, FlowTemplateDetail, TemplateMetadataInput, TemplateApplyOptions, ApplyPreview, ApplyResult,
-  ModbusReadConnection, ProtocolDiagnosticTask,
+  ModbusReadConnection, ProtocolDiagnosticTask, ProtocolReadTask, SampleProtocol, ModbusPointPlan,
   CatalogEntry, StoreListResult, ImportResult, InstanceInventory, ApplyPolicyResult,
   PlatformNodeMigration, ProtocolComponentStatus, InstanceProtocolStatus, CloudModelQuery, CloudModelQueryResult, EdgeCommandRecord,
-  DeviceHttpBinding,
+  DeviceHttpBinding, DeviceIdentityOverview,
 } from './types';
 import { filenameFrom } from './filename';
 import { fieldQuery } from './field-query';
 import type { ProductMetadata, ProductReleaseResult } from '../product/types';
+import { t } from '../i18n/index.ts';
 
 /**
  * 控制台挂载前缀，由 Manager 在 index.html 里注入。
@@ -40,10 +41,12 @@ export const basePath: string =
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly payload: unknown;
+  constructor(status: number, message: string, payload?: unknown) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.payload = payload;
   }
 }
 
@@ -51,7 +54,7 @@ function csrfToken(): string {
   return /(?:^|;\s*)tle_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? '';
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase();
   const headers = new Headers(init.headers);
   if (method !== 'GET' && method !== 'HEAD') {
@@ -70,8 +73,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!res.ok) {
     const message = isJson && payload && typeof payload === 'object' && 'error' in payload
       ? String((payload as { error: unknown }).error)
-      : `请求失败（HTTP ${res.status}）`;
-    throw new ApiError(res.status, message);
+      : t('common.http.requestFailed', { status: res.status });
+    throw new ApiError(res.status, message, payload);
   }
   return payload as T;
 }
@@ -130,7 +133,7 @@ export const api = {
 
   logout: () => request<void>('/api/logout', { method: 'POST' }),
 
-  me: () => request<{ user: SessionUser }>('/api/me'),
+  me: () => request<{ user: SessionUser; gateway?: { timeZone?: string } }>('/api/me'),
 
   changePassword: (oldPassword: string, newPassword: string) =>
     request<void>('/api/change-password', {
@@ -141,7 +144,9 @@ export const api = {
 
   settings: () => request<SettingsView>('/api/settings'),
 
-  saveSettings: (input: Partial<SystemSettings>) =>
+  sessionActivity: () => request<void>('/api/session/activity', { method: 'POST' }),
+
+  saveSettings: (input: Partial<SystemSettings> & { expectedRevision: string }) =>
     request<{ settings: SystemSettings }>('/api/settings', {
       method: 'PUT', body: JSON.stringify(input),
     }),
@@ -160,6 +165,9 @@ export const api = {
     request<void>('/api/me/totp', {
       method: 'DELETE', body: JSON.stringify({ password }),
     }),
+
+  totpRotateRecovery: (password: string, code: string) =>
+    request<{ codes: string[] }>('/api/me/totp/recovery-codes', { method: 'POST', body: JSON.stringify({ password, code }) }),
 
   /** 管理员强制解绑别人。用于「手机丢了、恢复码也没了」 */
   totpReset: (username: string) =>
@@ -231,6 +239,7 @@ export const api = {
   // ── 云平台对接 ──────────────────────────────────────
 
   cloud: () => request<{
+    tenant: CloudTenantView;
     config: CloudConfigView | null;
     status: CloudStatus;
     spool: SpoolMetrics | null;
@@ -238,8 +247,10 @@ export const api = {
     outages: OutageRecord[] | null;
   }>('/api/cloud'),
 
+  cloudPresence: (instanceId?: string) => request<{ gatewayId: string; cloudState: string; devices: CloudPresenceDiagnostic[] }>(`/api/cloud/presence${qs({ instanceId })}`),
+
   saveCloud: (input: CloudConfigInput) =>
-    request<{ config: CloudConfigView; status: CloudStatus }>('/api/cloud', {
+    request<{ tenant: CloudTenantView; config: CloudConfigView; status: CloudStatus }>('/api/cloud', {
       method: 'PUT', body: JSON.stringify(input),
     }),
 
@@ -336,7 +347,7 @@ export const api = {
     });
     if (!res.ok) {
       const text = await res.text();
-      let message = `备份失败（HTTP ${res.status}）`;
+      let message = t('common.http.backupFailed', { status: res.status });
       try { message = String(JSON.parse(text).error ?? message); } catch { /* 非 JSON 用默认 */ }
       throw new ApiError(res.status, message);
     }
@@ -353,11 +364,29 @@ export const api = {
    * `targets` 留空时后端探当前配置的云 broker —— 现场十次里九次问的就是这个。
    * 上限 8 个目标、超时上限 15 秒，都由后端裁剪，前端不必重复限制。
    */
+  diagnose: (locale: 'zh-CN' | 'en-US', instanceId?: string) =>
+    request<DiagnosisReport>('/api/diag/diagnose', {
+      method: 'POST', body: JSON.stringify({ locale, ...(instanceId ? { instanceId } : {}) }),
+    }),
   diagProbe: (targets: string[], timeoutMs = 5000) =>
     request<DiagProbeResponse>('/api/diag/probe', {
       method: 'POST', body: JSON.stringify({ targets, timeoutMs }),
     }),
 
+  startProtocolRead: (instanceId: string, protocol: SampleProtocol, connection: Record<string, unknown>, signal?: AbortSignal) =>
+    request<{ task: ProtocolReadTask }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/${protocol}`, {
+      method: 'POST', body: JSON.stringify(connection), ...(signal ? { signal } : {}),
+    }),
+  protocolReadTasks: (instanceId: string, signal?: AbortSignal) =>
+    request<{ tasks: ProtocolReadTask[] }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics`, signal ? { signal } : {}),
+  protocolReadTask: (instanceId: string, taskId: string, signal?: AbortSignal) =>
+    request<{ task: ProtocolReadTask }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/${encodeURIComponent(taskId)}`, signal ? { signal } : {}),
+  cancelProtocolRead: (instanceId: string, taskId: string, signal?: AbortSignal) =>
+    request<{ task: ProtocolReadTask }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/${encodeURIComponent(taskId)}`, { method: 'DELETE', ...(signal ? { signal } : {}) }),
+  modbusPointPlan: (instanceId: string, connection: Record<string, unknown>, signal?: AbortSignal) =>
+    request<{ plan: ModbusPointPlan }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/modbus-points/plan`, {
+      method: 'POST', body: JSON.stringify(connection), ...(signal ? { signal } : {}),
+    }),
   startModbusDiagnostic: (instanceId: string, connection: ModbusReadConnection, signal?: AbortSignal) =>
     request<{ task: ProtocolDiagnosticTask }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/modbus-tcp`, {
       method: 'POST', body: JSON.stringify(connection), ...(signal ? { signal } : {}),
@@ -386,7 +415,7 @@ export const api = {
     });
     if (!res.ok) {
       const text = await res.text();
-      let message = `导出失败（HTTP ${res.status}）`;
+      let message = t('common.http.exportFailed', { status: res.status });
       try {
         const j = JSON.parse(text);
         // 自检拒绝时后端会给 hint，那句才是能照做的部分
@@ -401,6 +430,11 @@ export const api = {
 
   // ── 流程模板（T4.6）────────────────────────────────────
 
+  deviceIdentities: () => request<DeviceIdentityOverview>('/api/device-identities'),
+  grantDeviceIdentity: (nodeId: string, instanceId: string) =>
+    request<void>(`/api/device-identities/${encodeURIComponent(nodeId)}/instances/${encodeURIComponent(instanceId)}`, { method: 'PUT' }),
+  revokeDeviceIdentity: (nodeId: string, instanceId: string) =>
+    request<void>(`/api/device-identities/${encodeURIComponent(nodeId)}/instances/${encodeURIComponent(instanceId)}`, { method: 'DELETE' }),
   commands: (instanceId: string, nodeId: string) => request<{ commands: EdgeCommandRecord[] }>(
     `/api/commands${qs({ instanceId, nodeId, limit: '20' })}`),
 
@@ -453,7 +487,7 @@ export const api = {
     });
     if (!res.ok) {
       const text = await res.text();
-      let message = `下载失败（HTTP ${res.status}）`;
+      let message = t('common.http.downloadFailed', { status: res.status });
       try { message = String(JSON.parse(text).error) || message; } catch { /* 非 JSON 用默认 */ }
       throw new ApiError(res.status, message);
     }
@@ -528,7 +562,7 @@ export const api = {
     });
     const text = await res.text();
     if (!res.ok) {
-      let message = `导入失败（HTTP ${res.status}）`;
+      let message = t('common.http.importFailed', { status: res.status });
       try { message = String(JSON.parse(text).error) || message; } catch { /* 非 JSON 用默认 */ }
       throw new ApiError(res.status, message);
     }

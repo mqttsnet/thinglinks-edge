@@ -60,3 +60,14 @@ test('String NodeId identifiers retain trailing spaces through validation and ev
   assert.equal(JSON.parse(String(result.flows.find(node => node.type === 'tier0-opcua-read')?.pointList))[0].nodeId, source);
   assert.equal(controlledOpcuaRecipe.parameters.find(field => field.key === 'points')?.columns?.find(column => column.key === 'source')?.preserveWhitespace, true);
 });
+
+test('secure OPC UA Float readings drop the float32 binary tail; Double readings are untouched', () => {
+  const points = [point('ns=1;s=Temp', { dataType: 'Float' }), point('ns=1;s=Flow', { dataType: 'Double', property: 'flow' })];
+  const result = renderBuiltinTemplate(controlledOpcuaRecipe.id, configuration({ points }))!;
+  const decode = String(result.flows.find(node => node.id === 'decode')?.func), errors: string[] = [];
+  const message = { payload: [{ nodeId: 'ns=1;s=Temp', alias: 'raw_0', statusCode: 'Good', value: Math.fround(21.3) }, { nodeId: 'ns=1;s=Flow', alias: 'raw_1', statusCode: 'Good', value: 0.1 + 0.2 }],
+    opcua: { operation: 'read', total: 2, good: 2, resultDetail: 'compact' } };
+  const mapped = vm.runInNewContext(`(function(){${decode}})()`, { msg: message, Buffer, node: { error: (error: string) => errors.push(error) } }) as { payload: Record<string, unknown> };
+  assert.deepEqual(errors, []);
+  assert.equal(mapped.payload.temperature, 21.3); assert.equal(mapped.payload.flow, 0.1 + 0.2);
+});

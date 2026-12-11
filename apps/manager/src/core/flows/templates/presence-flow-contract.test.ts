@@ -35,7 +35,7 @@ test('generated S7 observer bootstrap, decoded sample/report:false and renew mat
     const sendSample = async () => {
       const decoded = execute(nodes.find(n => n.id === 'decode')!.func, { payload: { raw_0: 503 } });
       const [sample] = execute(observer.func, decoded);
-      assert.equal(sample.payload.values.temperature, 51.300000000000004);
+      assert.equal(sample.payload.values.temperature, 51.3);
       const response = await app.inject({ method: 'POST', url: '/api/edge/uplink', headers: { authorization: 'Bearer fixture-token' }, payload: { nodeId: sample.nodeId, serviceId: sample.serviceId, data: sample.payload } });
       assert.equal(response.statusCode, 202, response.body);
       return response.json();

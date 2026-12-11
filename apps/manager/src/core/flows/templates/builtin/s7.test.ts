@@ -50,3 +50,12 @@ test('S7 observes every real poll and routes decoded samples plus native-only fa
   assert.equal(flows.some(node => node.type === 'exec'), false);
   assert.throws(() => renderBuiltinTemplate(s7Recipe.id, configuration({ nodeId: 'bad/device' })), /子设备标识/);
 });
+
+test('S7 REAL variables carry the float32 marker so the decode step drops binary tails', () => {
+  const flows = renderBuiltinTemplate(s7Recipe.id, configuration({ points: [
+    { ...point('DB1,REAL0'), property: 'a' }, { ...point('DB1,R4'), property: 'b' }, { ...point('MR8'), property: 'c' },
+    { ...point('DB1,RREAL12'), property: 'd' }, { ...point('DB1,INT16'), property: 'e' }, { ...point('DB1,REAL20', 'string'), property: 'f' },
+  ] }))!.flows;
+  const config = JSON.parse(/^const config = (.*);$/m.exec(String(flows.find(node => node.id === 'decode')?.func))![1]!) as { points: { property: string; float32?: true }[] };
+  assert.deepEqual(config.points.map(entry => [entry.property, entry.float32 ?? false]), [['a', true], ['b', true], ['c', true], ['d', true], ['e', false], ['f', true]]);
+});

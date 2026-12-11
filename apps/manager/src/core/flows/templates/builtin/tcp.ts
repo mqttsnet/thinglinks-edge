@@ -16,6 +16,8 @@ import {
   functionNode,
   pipeline,
   pointsOf,
+  listenTrialMs,
+  listenSeconds,
 } from './common.ts';
 
 export const tcpRecipe: TemplateRecipe = {
@@ -73,6 +75,16 @@ export const tcpRecipe: TemplateRecipe = {
     '监听模式需为实例配置对应 TCP 端口映射。每个模板绑定一台逻辑设备；多设备报文需要增加身份解析。',
     'TCP 单帧上限 64 KiB；分帧缓冲最多保留 128 个活跃连接，空闲 60 秒清除。',
   ],
+  trial: {
+    mode: 'listen', entry: 'input', nodes: ['input', 'frames'],
+    silent: p => p.mode === 'client'
+      ? `已连上设备 ${String(p.host)}:${String(p.port)}，但 ${listenSeconds(p)} 秒内没有收到完整的一帧；请确认设备在连接后主动发送数据，分帧方式与设备一致`
+      : `设备已连接实例 TCP ${String(p.port)} 端口，但 ${listenSeconds(p)} 秒内没有收到完整的一帧；请确认分帧方式与设备一致`,
+    unlinked: p => p.mode === 'client'
+      ? { code: 'CONNECT_FAILED', detail: `${listenSeconds(p)} 秒内未连上设备 ${String(p.host)}:${String(p.port)}；请检查地址、端口和网络` }
+      : { code: 'READ_TIMEOUT', detail: `${listenSeconds(p)} 秒内没有设备连接实例 TCP ${String(p.port)} 端口；请确认设备的目标地址和端口，以及实例已映射该 TCP 端口` },
+    budgetMs: listenTrialMs,
+  },
   build(p) {
     const port = integer(p.port, '端口');
     const remote = p.mode === 'client' ? host(p.host) : '';

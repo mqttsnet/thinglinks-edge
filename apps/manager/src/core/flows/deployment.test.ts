@@ -105,13 +105,15 @@ test('every builtin can append with confirmed dependencies and config links rema
     const rendered = renderBuiltinTemplate(template.id, {
       nodeId: 'plc-1', serviceCode: 'telemetry',
       ...(template.parameters?.some(field => field.key === 'host') ? { host: '192.0.2.10' } : {}),
+      ...(template.parameters?.some(field => field.key === 'meterAddress') ? { meterAddress: '000000000001' } : {}),
       ...(template.parameters?.some(field => field.key === 'url') ? { url: 'http://192.0.2.10/data' } : {}),
       ...(template.parameters?.some(field => field.key === 'endpoint') ? { endpoint: 'opc.tcp://192.0.2.10:4840' } : {}),
+      ...(template.parameters?.some(field => field.key === 'topic') ? { topic: 'devices/plc-1/telemetry' } : {}),
     });
     assert.ok(rendered);
     const nodeSets = [
       { id: 'node-red/core', module: 'node-red', version: '5.0.4', enabled: true, err: '',
-        types: ['function', 'inject', 'catch', 'debug', 'change', 'status', 'tcp in', 'udp in', 'http in', 'http response', 'http request'] },
+        types: ['function', 'inject', 'catch', 'debug', 'change', 'status', 'tcp in', 'tcp out', 'tcp request', 'udp in', 'udp out', 'http in', 'http response', 'http request', 'mqtt in', 'mqtt-broker'] },
       ...(rendered.requirements ?? []).map((requirement) => ({
         id: `${requirement.module}/loaded`, module: requirement.module, version: requirement.version,
         enabled: true, err: '', types: requirement.nodeTypes,

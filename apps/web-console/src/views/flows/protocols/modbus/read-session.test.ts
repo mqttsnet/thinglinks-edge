@@ -45,3 +45,14 @@ test('closing an active view attempts cancellation without replaying a read', as
   await session.select('a'); await session.start(connection); session.dispose();
   await Promise.resolve(); assert.equal(starts, 1); assert.equal(cancels, 1);
 });
+
+test('legacy Modbus view recovers and clears outstanding tasks from another protocol', async () => {
+  const pending = { id: 's7-pending', instanceId: 'a', protocol: 's7' as const, state: 'cleanup-required' as const,
+    cleanup: 'failed' as const, deadline: Date.now(), connection: { host: 'plc', points: [] } };
+  let cancelled = 0, starts = 0;
+  const session = createModbusReadSession({ start: async () => { starts++; return task(); }, get: async () => pending,
+    list: async () => [pending], cancel: async () => { cancelled++; return { ...pending, state: 'cancelled' as const, cleanup: 'done' as const }; } });
+  await session.select('a'); assert.equal(session.state.task?.id, 's7-pending');
+  await session.start(connection); assert.equal(starts, 0);
+  await session.cancel(); assert.equal(cancelled, 1); assert.equal(session.state.task?.cleanup, 'done'); session.dispose();
+});

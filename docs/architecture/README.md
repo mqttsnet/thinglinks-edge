@@ -44,7 +44,7 @@ flowchart LR
 图基于 2026.09 版本整理；部署图补充了当前 Compose 的两项配置、默认镜像自动准备与独立 `.master.key` 保存要求。
 
 SVG 使用原生文字与图形，不包含 foreignObject、脚本或外部图片资源，避免依赖 HTML 标签渲染。
-源图正文采用显式换行；保留“扩展候选”“待完善”“有条件交付”等能力标识。
+源图正文采用显式换行；保留“待完善”“暂不支持”“有条件交付”等能力标识。
 修改源文件后，用 draw.io 导出对应页面为 SVG，不嵌入图源或字体，并检查正常显示、文字换行和链接。
 
 页面顺序：1 产品、2 功能、3 技术、4 部署。展示文件分别为 `edge-product.svg`、`edge-functions.svg`、`edge-technical.svg`、`edge-deployment.svg`。

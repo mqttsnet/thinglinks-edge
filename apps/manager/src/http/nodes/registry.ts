@@ -265,7 +265,7 @@ export function registerNpmRegistry(
         try {
           const fetched = await upstream.tarball(parsed.module, version);
           if (fetched) {
-            const meta = store.add(fetched);        // add 内部会再解析一次并校验形状
+            const meta = store.addFetched(parsed.module, version, fetched);  // 名字版本须与请求一致，且不覆盖已有包
             body = fetched;
             recordAudit(ctx.db, {
               actor: 'system', action: 'cache-node-package',

@@ -68,3 +68,28 @@ test('one diagnostic configuration can read the full 600-register range', () => 
   assert.equal(modbusReadConnection({ host: 'meter.local', quantity: 600 }).connection?.quantity, 600);
   assert.equal(modbusReadConnection({ host: 'meter.local', quantity: 601 }).connection, undefined);
 });
+
+test('RTU over TCP framing reaches the trial request and narrows the station range; Modbus-TCP requests stay unchanged', () => {
+  const base = { host: '192.0.2.10', registerType: 'HoldingRegister', address: 0, quantity: 2 };
+  assert.equal('framing' in modbusReadConnection({ ...base, framing: 'tcp' }).connection!, false);
+  assert.equal(modbusReadConnection({ ...base, framing: 'rtu-over-tcp', unitId: 5 }).connection?.framing, 'rtu-over-tcp');
+  for (const unitId of [0, 248]) {
+    assert.ok(modbusReadConnection({ ...base, unitId }).connection);
+    assert.equal(modbusReadConnection({ ...base, framing: 'rtu-over-tcp', unitId }).connection, undefined);
+  }
+  assert.equal(modbusReadConnection({ ...base, framing: 'ascii' }).connection, undefined);
+  assert.equal(sameReadConnection({ ...base }, { ...base, framing: 'rtu-over-tcp' }), false);
+});
+
+test('register previews drop binary floating-point tails after scaling, matching the deployed flow', () => {
+  const [row] = previewRegisterPoints([237], [{ source: '0', dataType: 'uint16be', property: 't', scale: 0.1, offset: 0 }]);
+  assert.equal(row?.value, 23.7);
+});
+
+test('float register previews show the shortest decimal of the same float32, matching the deployed flow', () => {
+  const rows = previewRegisterPoints([0x41bb, 0x999a, 0x999a, 0x41bb], [
+    { source: '0', dataType: 'float32be', property: 'a', scale: 1, offset: 0 },
+    { source: '2', dataType: 'float32swap', property: 'b', scale: 1, offset: 0 },
+  ]);
+  assert.deepEqual(rows.map(row => [row.raw, row.value]), [[23.45, 23.45], [23.45, 23.45]]);
+});

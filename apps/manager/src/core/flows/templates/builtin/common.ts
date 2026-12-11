@@ -66,6 +66,13 @@ export const silenceTimeoutField: TemplateParameter = {
   key: 'silenceTimeout', label: '无有效数据多久判离线（秒）', type: 'number', default: 0, min: 0, max: 86400, group: 'advanced',
   description: '0 表示不按静默判离线。只有确定设备固定周期发送时才设置，并预留网络抖动时间；从首条有效数据开始计时，后续有效数据恢复在线。',
 };
+/**
+ * How long a push-template trial waits for the device: one minute, or the agreed silence limit plus
+ * a margin when that is longer, at most five minutes. The read ends at the first message.
+ */
+export const listenTrialMs = (p: Record<string, unknown>): number =>
+  Math.min(300, Math.max(60, Number(p.silenceTimeout ?? 0) + 5)) * 1000;
+export const listenSeconds = (p: Record<string, unknown>): number => listenTrialMs(p) / 1000;
 export const scalarTypes = ['number', 'boolean', 'string'];
 export const binaryTypes = [
   'uint16be',
@@ -242,6 +249,7 @@ export function pipeline(
   format: string,
   points = pointsOf(p),
   presence?: Omit<PresenceFlowConfig, 'nodeId' | 'serviceCode'>,
+  decode: { skipMissing?: true } = {},
 ): FlowNode[] {
   const resolved = resolvePoints(points, p.serviceCode);
   const serviceCodes = [...new Set(resolved.map(point => point.serviceCode))];
@@ -252,7 +260,7 @@ export function pipeline(
     functionNode(
       'decode',
       '解析与物模型映射',
-      transformScript({ format, points: resolved, nodeId: String(p.nodeId), serviceCode }),
+      transformScript({ format, points: resolved, nodeId: String(p.nodeId), serviceCode, ...decode }),
       [[presence ? 'presence' : 'device']],
     ),
     ...(presence ? presenceFlow({ ...presence, nodeId: String(p.nodeId), serviceCode, serviceCodes }) : []),

@@ -21,12 +21,14 @@ import type { ProtocolMid } from './mid.ts';
 import { isTlsScheme, type TlsMode } from './tls.ts';
 import type { ModelQueryRequest, ProductModel } from './model-client.ts';
 import type { CloudConfig } from './config-repo.ts';
+import { assertClientTenant, PlatformTenantError, validateTenantId } from './platform-tenant.ts';
 import type { SubDeviceStatus } from './topo.ts';
 
 /** 对外的连接状态。比 GatewayState 多两档，用来区分「没配」和「配了但关着」 */
 export type CloudState = GatewayState | 'unconfigured' | 'disabled';
 
 export interface CloudStatus {
+  tenantId: string | null;
   state: CloudState;
   /** 配置存在且启用 —— ingest 据此判断该说「未配置」还是「发送失败」 */
   configured: boolean;
@@ -58,9 +60,13 @@ export interface CloudRuntimeOptions {
   connectFn?: GatewayOptions['connectFn'];
   /** 状态变化回调，用于打日志与记审计 */
   onStateChange?: (state: CloudState, detail: string) => void;
+  /** Bounded operational publication; injection only for transport timeout tests. */
+  operationalPublishTimeoutMs?: number;
 }
 
 export class CloudRuntime {
+  #tenantId: string | null = null;
+  #connectionRevision = 0;
   #gateway: CloudGateway | undefined;
   #models = new Map<string, ProductModel>();
   #commandHandlers = new Set<(command: DownlinkCommand) => void>();
@@ -84,6 +90,9 @@ export class CloudRuntime {
     return this.#gateway !== undefined;
   }
 
+  /** Process-local generation prevents model validation and publish from crossing apply/close. */
+  get connectionRevision(): number { return this.#connectionRevision; }
+
   get state(): CloudState {
     if (!this.#config) return 'unconfigured';
     if (!this.#config.enabled) return 'disabled';
@@ -96,6 +105,15 @@ export class CloudRuntime {
    * 不 await 连接结果 —— 见文件头第 1 点。返回的 promise 只表示「拆旧建新做完了」。
    */
   async apply(config: CloudConfig | undefined): Promise<void> {
+    if (config) {
+      const tenantId = validateTenantId(config.tenantId);
+      assertClientTenant(config.clientId, tenantId);
+      if (this.#tenantId !== null && this.#tenantId !== tenantId) {
+        throw new PlatformTenantError('locked', '此 Edge 已固定绑定一个租户，不能切换租户');
+      }
+      this.#tenantId = tenantId;
+    }
+    this.#connectionRevision += 1;
     this.#models.clear();
     await this.#teardown();
     this.#config = config;
@@ -133,8 +151,9 @@ export class CloudRuntime {
     });
     this.#gateway = gateway;
     this.#connecting = gateway.connect().catch((e: unknown) => {
-      // 连不上不是致命错误：客户端仍在后台重试，这里只留痕
-      this.#recordError((e as Error).message);
+      // 连不上不是致命错误：客户端仍在后台重试，这里只留痕。
+      // 已被换掉的连接（拆除时也会关闭）不能把错误写到新连接的状态上
+      if (this.#gateway === gateway) this.#recordError((e as Error).message);
     });
     // 立刻消费一次拒绝，避免 Node 报 unhandled rejection
     void this.#connecting;
@@ -183,6 +202,22 @@ export class CloudRuntime {
     }
   }
 
+  /** Operational events are addressed to the verified gateway, never whichever connection happens to exist later. */
+  async publishGatewayData(payload: unknown, expected: { revision: number; deviceIdentification: string; brokerUrl: string; clientId: string }): Promise<void> {
+    const gateway = this.#gateway, config = this.#config;
+    if (!gateway || !config || expected.revision !== this.#connectionRevision || expected.deviceIdentification !== config.deviceIdentification || expected.brokerUrl !== config.brokerUrl || expected.clientId !== config.clientId) throw new Error('云连接已变更，请重新校验网关物模型');
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        gateway.publishData(payload),
+        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('运维事件发布确认超时，结果未知')), this.#opts.operationalPublishTimeoutMs ?? 15_000); }),
+      ]);
+      this.#published += 1;
+    }
+    catch (error) { this.#failed += 1; throw error; }
+    finally { if (timer) clearTimeout(timer); }
+  }
+
   onCommand(handler: (command: DownlinkCommand) => void): () => void {
     this.#commandHandlers.add(handler);
     return () => this.#commandHandlers.delete(handler);
@@ -208,7 +243,7 @@ export class CloudRuntime {
     if (this.#gateway !== gateway) throw new Error('云连接在模型查询期间发生变化，请重新查询');
     if (request.productIdentification && request.versionNo && !request.serviceCodes?.length && !request.serviceOffset
         && Buffer.byteLength(JSON.stringify(response.model)) <= 2 * 1024 * 1024) {
-      const key = JSON.stringify([request.productIdentification, request.versionNo]);
+      const key = JSON.stringify([this.#tenantId, request.productIdentification, request.versionNo]);
       this.#models.delete(key);
       this.#models.set(key, structuredClone(response.model));
       if (this.#models.size > 16) this.#models.delete(this.#models.keys().next().value!);
@@ -239,13 +274,14 @@ export class CloudRuntime {
   }
 
   getCachedModel(productIdentification: string, versionNo: string): ProductModel | undefined {
-    const model = this.#models.get(JSON.stringify([productIdentification, versionNo]));
+    const model = this.#models.get(JSON.stringify([this.#tenantId, productIdentification, versionNo]));
     return model ? structuredClone(model) : undefined;
   }
 
   status(): CloudStatus {
     const c = this.#config;
     return {
+      tenantId: this.#tenantId,
       state: this.state,
       configured: this.configured,
       brokerUrl: c?.brokerUrl ?? '',
@@ -265,6 +301,7 @@ export class CloudRuntime {
   }
 
   async close(): Promise<void> {
+    this.#connectionRevision += 1;
     this.#models.clear();
     await this.#teardown();
     this.#config = undefined;

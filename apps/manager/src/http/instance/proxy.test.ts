@@ -11,6 +11,8 @@ import { once } from 'node:events';
 import type { Socket } from 'node:net';
 import fastify from 'fastify';
 import { EditorAccessStore } from '../../core/auth/editor-access.ts';
+import { AuthService } from '../../core/auth/service.ts';
+import { SettingsRepo } from '../../core/auth/settings.ts';
 
 function Fastify(options: { logger: boolean }) {
   const app = fastify(options);
@@ -109,7 +111,7 @@ function proxyContext(
   const currentUser = () => ({ username: 'admin', role: 'admin', mustChangePassword: false, mustEnroll2fa: false, totpEnabled: false });
   return {
     editorAccess,
-    auth: { peek: currentUser },
+    auth: { peek: currentUser, resolve: currentUser },
     config: {
       basePath: '',
       externalUrl: 'http://127.0.0.1:19100',
@@ -155,6 +157,78 @@ function markManualRequired(repo: InstanceRepo, txId: string): void {
   });
   repo.updateNodeMigration('line-a', 'manual_required', 'state-inconsistent');
 }
+
+async function activityFixture() {
+  const db = openDb(':memory:'); const auth = new AuthService(db);
+  auth.createFirstAdmin('admin', 'editor-activity-test-password');
+  new SettingsRepo(db).save({ sessionIdleMin: 5 }, 'admin');
+  const upstream = createServer((_req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}'); });
+  const port = await listen(upstream);
+  const gate = new InstanceOperationGate({ assertAllowed: () => undefined });
+  const ctx = proxyContext(`http://127.0.0.1:${port}`, gate);
+  ctx.auth = auth; ctx.currentUser = req => auth.peek(req.cookies.tle_sid);
+  let sid = '';
+  const app = fastify({ logger: false });
+  app.addHook('onRequest', (req, _reply, done) => { req.cookies = { tle_sid: sid }; done(); });
+  registerProxy(app, ctx);
+  return { app, auth, ctx, gate, db, upstream,
+    async login() {
+      const result = await auth.login('admin', 'editor-activity-test-password'); assert.ok('sid' in result);
+      sid = result.sid; ctx.editorAccess.grant({ sessionId: sid, username: 'admin', instanceId: 'line-a', scope: '*' });
+      return sid;
+    },
+    close: async () => { await app.close(); await closeServer(upstream); db.close(); },
+  };
+}
+
+test('authorized editor deploy, inject and node-management writes renew the actual Manager idle session', async t => {
+  const f = await activityFixture(); t.after(f.close);
+  let now = Date.now(); t.mock.method(Date, 'now', () => now);
+  for (const path of ['flows', 'inject/test-node', 'nodes']) {
+    const sid = await f.login(); now += 4 * 60_000;
+    const write = await f.app.inject({ method: 'POST', url: `/red/line-a/${path}`,
+      headers: { origin: 'http://127.0.0.1:19100' }, payload: '{}' });
+    assert.equal(write.statusCode, 200, write.body);
+    now += 4 * 60_000; assert.equal(f.auth.peek(sid)?.username, 'admin', path);
+    now += 60_001; assert.equal(f.auth.peek(sid), undefined, 'a write cannot create a permanent session');
+  }
+});
+
+test('editor polling, flow HTTP traffic and rejected writes never renew Manager idle expiry', async t => {
+  const f = await activityFixture(); t.after(f.close);
+  let now = Date.now(); t.mock.method(Date, 'now', () => now);
+  for (const kind of ['poll', 'flow', 'origin', 'lease', 'gate'] as const) {
+    const sid = await f.login(); now += 4 * 60_000;
+    if (kind === 'lease') f.ctx.editorAccess.revokeSession(sid, 'line-a');
+    const send = () => f.app.inject({ method: kind === 'poll' ? 'GET' : 'POST',
+      url: kind === 'flow' ? '/red/line-a/api/device' : '/red/line-a/flows',
+      headers: { origin: kind === 'origin' ? 'http://untrusted.invalid' : 'http://127.0.0.1:19100' },
+      ...(kind === 'poll' ? {} : { payload: '{}' }) });
+    const result = kind === 'gate' ? await f.gate.run('line-a', 'platform-migration', send) : await send();
+    assert.equal(result.statusCode, kind === 'origin' || kind === 'lease' ? 403 : kind === 'gate' ? 409 : 200, kind);
+    now += 60_001; assert.equal(f.auth.peek(sid), undefined, kind);
+  }
+});
+
+test('active editor comms WebSocket traffic does not renew the Manager session', async t => {
+  const f = await activityFixture();
+  const upstreamSockets = new WebSocketServer({ server: f.upstream });
+  upstreamSockets.on('connection', socket => socket.on('message', data => socket.send(data)));
+  const managerSockets = trackConnections(f.app); const upstreamRawSockets = trackServerConnections(f.upstream);
+  let now = Date.now(); t.mock.method(Date, 'now', () => now);
+  const sid = await f.login();
+  const client = new WebSocket((await websocketUrl(f.app)).replace('/socket', '/comms'), { origin: 'http://127.0.0.1:19100' });
+  try {
+    await once(client, 'open'); now += 4 * 60_000;
+    const echoed = once(client, 'message'); client.send('background-status'); await echoed;
+    now += 60_001; assert.equal(f.auth.peek(sid), undefined);
+  } finally {
+    client.terminate(); terminateWebSockets(upstreamSockets);
+    for (const socket of managerSockets) socket.destroy();
+    for (const socket of upstreamRawSockets) socket.destroy();
+    upstreamSockets.close(); await f.close();
+  }
+});
 
 async function websocketUrl(app: ReturnType<typeof Fastify>): Promise<string> {
   const port = await fastifyPort(app);

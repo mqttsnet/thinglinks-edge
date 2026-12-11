@@ -206,6 +206,17 @@ const newInstance: CreateInstanceInput = {
   actor: 'admin',
 };
 
+test('hostStats uses the configured resource reader shared by metrics and admission checks', async () => {
+  const f = fixture();
+  try {
+    assert.deepEqual(await f.service.hostStats(), {
+      cpuCount: 4, loadPercent: 1, memTotalMb: 4096, memUsedMb: 512,
+      memPercent: 12.5, memReliable: true, diskTotalGb: 100, diskUsedGb: 10,
+      diskPercent: 10, uptimeSec: 100,
+    });
+  } finally { f.db.close(); }
+});
+
 test('a platform migration blocks every public service mutator before side effects', async () => {
   const actions = [
     { id: 'line-new', run: (f: ReturnType<typeof fixture>) => f.service.create(newInstance) },

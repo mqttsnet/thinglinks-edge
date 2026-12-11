@@ -17,11 +17,22 @@
 # 若跟着目标架构走就要全程 QEMU 模拟，实测慢一个数量级。这里能这么干是因为构建产物
 # 与架构无关：全是 JS，唯一的原生模块 better-sqlite3 v13 在 tarball 里自带
 # linuxmusl-arm64 / linuxmusl-x64 等各平台 .node，运行期才按当前平台挑。
-FROM --platform=$BUILDPLATFORM node:24.19.0-alpine AS builder
+FROM --platform=$BUILDPLATFORM node:24.19.0-alpine AS build-base
 WORKDIR /repo
 # pack-nodes.sh 使用 Bash 数组并按 lock 的 resolved 地址下载原始 tarball。
 # 两个工具只属于构建链，不带进 runtime，避免扩大线上镜像的工具面。
 RUN apk add --no-cache bash curl && corepack enable
+
+# ── 协议离线包下载阶段 ──────────────────────────────────────
+# 只依赖固定锁文件与下载脚本：改源码不会让三百多个协议包重新下载，锁文件变化时才重跑。
+# 这里只按 lock 的完整性摘要下载；目录 pin 核对、https 来源要求与打包仍由构建阶段的
+# prepare-protocol-seed 完成，它会逐个复用这里的档案（摘要不符则重新下载）。
+FROM build-base AS protocol-archives
+COPY scripts/protocol-seed/archives.mjs scripts/protocol-seed/archives.mjs
+COPY scripts/protocol-seed/package-lock.json scripts/protocol-seed/package-lock.json
+RUN node scripts/protocol-seed/archives.mjs --cache /protocol-cache
+
+FROM build-base AS builder
 
 # 先只拷依赖清单，依赖层可跨代码改动复用
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -38,6 +49,7 @@ COPY apps/web-console apps/web-console
 COPY packages packages
 COPY scripts/pack-nodes.sh scripts/pack-nodes.sh
 COPY scripts/prepare-protocol-seed.mjs scripts/prepare-protocol-seed.mjs
+COPY scripts/protocol-seed/archives.mjs scripts/protocol-seed/archives.mjs
 COPY scripts/protocol-seed/package-lock.json scripts/protocol-seed/package-lock.json
 RUN pnpm --filter @thinglinks-edge/manager build
 # 控制台按相对路径构建（base: './'），挂载前缀由 Manager 运行期注入 <base href>
@@ -70,6 +82,8 @@ RUN bash ./scripts/pack-nodes.sh \
 
 # 协议组件只随 Manager 提供离线安装包；不自动批准，也不装入每台实例。
 # 完整锁文件包含可选原生依赖，准备器逐个校验原始 tarball。
+# 档案来自上面的下载阶段（已缓存时不联网），准备器的默认缓存目录即 dist-nodes/.protocol-cache。
+COPY --from=protocol-archives /protocol-cache dist-nodes/.protocol-cache
 RUN node --experimental-strip-types scripts/prepare-protocol-seed.mjs --out /out/protocol-seed
 RUN cp /out/protocol-seed/*.tgz /out/npm-seed/ && \
     cp /out/protocol-seed/protocol-seed-manifest.json /out/npm-seed/

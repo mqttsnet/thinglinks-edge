@@ -5,12 +5,22 @@ import { parameterDefaults, validateParameters } from './parameters.ts';
 import { tcpRecipe } from './builtin/tcp.ts';
 import { udpRecipe } from './builtin/udp.ts';
 import { httpPollRecipe, httpReceiveRecipe } from './builtin/http.ts';
+import { mqttRecipe } from './builtin/mqtt.ts';
 import { modbusRecipe } from './builtin/modbus.ts';
+import { modbusPointsRecipe } from './builtin/modbus-points.ts';
 import { opcuaRecipe } from './builtin/opcua.ts';
 import { controlledOpcuaRecipe } from './builtin/opcua-controlled.ts';
 import { s7Recipe } from './builtin/s7.ts';
+import { snmpRecipe } from './builtin/snmp.ts';
+import { finsRecipe, mcRecipe } from './builtin/plc.ts';
+import { bacnetRecipe } from './builtin/bacnet.ts';
+import { dlt645Recipe } from './builtin/dlt645.ts';
+import { enipRecipe } from './builtin/enip.ts';
+import { hj212Recipe } from './builtin/hj212.ts';
+import { iec104Recipe } from './builtin/iec104.ts';
+import { coapRecipe } from './builtin/coap.ts';
 import { binaryTypes, scalarTypes } from './builtin/common.ts';
-import type { TemplateRecipe } from './types.ts';
+import type { TemplateRecipe, TemplateTrial } from './types.ts';
 import { controlParameters, attachControlFlow, controlRequirements } from './control-flow.ts';
 import { resolvePoints, resolveServiceCode } from './service-mapping.ts';
 
@@ -19,9 +29,20 @@ const recipes: TemplateRecipe[] = [
   udpRecipe,
   httpPollRecipe,
   httpReceiveRecipe,
+  mqttRecipe,
   modbusRecipe,
+  modbusPointsRecipe,
   opcuaRecipe,
   s7Recipe,
+  mcRecipe,
+  finsRecipe,
+  enipRecipe,
+  snmpRecipe,
+  bacnetRecipe,
+  dlt645Recipe,
+  iec104Recipe,
+  coapRecipe,
+  hj212Recipe,
   controlledOpcuaRecipe,
 ].map((recipe) => {
   const controls = controlParameters(recipe.protocols[0]!, recipe.controlSupported);
@@ -85,6 +106,11 @@ export function listBuiltinTemplates(): FlowTemplate[] {
     const { flows: _flows, ...metadata } = getBuiltinTemplate(recipe.id)!;
     return metadata;
   });
+}
+
+/** Trial-read descriptor of a native template; undefined when the template has no read state machine. */
+export function builtinTemplateTrial(id: string): TemplateTrial | undefined {
+  return byId.get(id)?.trial;
 }
 
 export function renderBuiltinTemplate(id: string, input: unknown): FlowTemplateWithContent | undefined {

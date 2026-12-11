@@ -1,3 +1,5 @@
+import { FLOAT32_DECIMAL } from './float32.ts';
+
 /** Fixed, dependency-free Node-RED Function body. User values enter only through JSON data. */
 const BODY = `
 try {
@@ -40,14 +42,20 @@ try {
         const reordered = Buffer.from([input[offset+2],input[offset+3],input[offset],input[offset+1]]);
         value = reordered.readFloatBE(0);
       } else value = input[decoder[0]](offset);
+      if (kind.startsWith('float32')) value = float32Decimal(value);
     } else {
       value = input;
+      let absent = false;
       for (const key of String(point.source).split('.')) {
         if (blocked.has(key) || value == null || !Object.prototype.hasOwnProperty.call(value,key)) {
+          if (config.skipMissing && !blocked.has(key)) { absent = true; break; }
           throw new Error('缺少配置的源字段');
         }
         value = value[key];
       }
+      if (absent) continue;
+      // Sources known to be float32 (S7 REAL) arrive as doubles with a binary tail.
+      if (point.float32 === true && typeof value === 'number') value = float32Decimal(value);
       if(typeof value==='number' && (!Number.isFinite(value)||(Number.isInteger(value)&&!Number.isSafeInteger(value)))) {
         throw new Error('点位超出安全数值范围，请在设备报文中使用字符串保存大整数');
       }
@@ -68,6 +76,8 @@ try {
       if(Number.isInteger(value)&&!Number.isSafeInteger(value)) throw new Error('点位整数超出安全精度范围');
       value = value * point.scale + point.offset;
       if (!Number.isFinite(value)) throw new Error('点位不是有限数值');
+      // 0.1 倍率等换算会留下 23.700000000000003 这类二进制尾数；15 位有效数字足以还原十进制结果。
+      if ((point.scale !== 1 || point.offset !== 0) && !Number.isInteger(value)) value = Number(value.toPrecision(15));
       if(Number.isInteger(value)&&!Number.isSafeInteger(value)) throw new Error('换算后的整数超出安全精度范围');
     }
     if(!services.has(serviceCode))services.set(serviceCode,{});
@@ -76,7 +86,7 @@ try {
     output[point.property] = value;
   }
   const groups=Array.from(services,([serviceCode,values])=>({serviceCode,values}));
-  if(!groups.length)throw new Error('未配置有效点位');
+  if(!groups.length)throw new Error(config.skipMissing?'设备没有返回任何已配置的点位':'未配置有效点位');
   delete msg._tleServices;
   if(groups.length>1)msg._tleServices=groups;
   msg.payload = groups[0].values;
@@ -93,10 +103,22 @@ export interface TransformConfig {
   points: Record<string, unknown>[];
   nodeId: string;
   serviceCode: string;
+  /** Skip points whose source the device did not return (SNMP noSuchObject) instead of dropping the sample. */
+  skipMissing?: true;
 }
 
+const CONFIG_PREFIX = 'const config = ';
 export function transformScript(config: TransformConfig): string {
-  return `const config = ${JSON.stringify(config)};\n${BODY}`;
+  return `${CONFIG_PREFIX}${JSON.stringify(config)};\n${FLOAT32_DECIMAL}\n${BODY}`;
+}
+
+/** The mapping a rendered decode node applies, read back from the script transformScript wrote. */
+export function transformConfigOf(script: unknown): TransformConfig | undefined {
+  if (typeof script !== 'string' || !script.startsWith(CONFIG_PREFIX)) return undefined;
+  const line = script.slice(CONFIG_PREFIX.length, script.indexOf('\n'));
+  if (!line.endsWith(';')) return undefined;
+  const config = JSON.parse(line.slice(0, -1)) as TransformConfig;
+  return config && Array.isArray(config.points) ? config : undefined;
 }
 
 /** OPC UA emits one scalar per variable; select its own mapping, never reuse another variable's value. */
@@ -112,6 +134,6 @@ const status=msg.statusCode;
 const quality=typeof status==='number'?status:status && status.value;
 if(!Number.isInteger(quality)||quality<0||quality>0xffffffff||(quality>>>30)!==0){node.error('OPC UA 数据质量未确认或非 Good',msg);return null;}
 const config={format:'json',nodeId:${JSON.stringify(nodeId)},serviceCode:${JSON.stringify(serviceCode)},
-  points:selected.map(mapping=>({...mapping,source:'value',dataType:mapping.dataType==='Boolean'?'boolean':mapping.dataType==='String'?'string':'number'}))};
-msg.payload={value:msg.payload};\n${BODY}`;
+  points:selected.map(mapping=>({...mapping,source:'value',float32:mapping.dataType==='Float',dataType:mapping.dataType==='Boolean'?'boolean':mapping.dataType==='String'?'string':'number'}))};
+msg.payload={value:msg.payload};\n${FLOAT32_DECIMAL}\n${BODY}`;
 }

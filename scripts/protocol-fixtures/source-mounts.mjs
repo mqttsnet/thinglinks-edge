@@ -4,6 +4,7 @@ export function registrySourceMounts(root) {
     'apps/manager/src',
     'scripts/verify-protocol-components.mjs',
     'scripts/prepare-protocol-seed.mjs',
+    'scripts/protocol-seed/archives.mjs',
     'scripts/protocol-fixtures/source-mounts.mjs',
     'scripts/protocol-wire-lab/serial/registry.mjs',
   ].flatMap(path => ['--mount', `type=bind,src=${root}/${path},dst=/repo/${path},readonly`]);

@@ -1,7 +1,7 @@
 import type { InstalledModule } from '../flows/admin-client.ts';
 import type { NodeRequirement, ProtocolComponentStatus, ProtocolDefinition, ProtocolPackageFacts } from './types.ts';
 
-/** Published registry tarballs inspected and SHA512 verified on 2026-09-09. */
+/** Published registry tarballs inspected and SHA512 verified on 2026-09-09 (node-red-node-snmp on 2026-12-09). */
 export const PROTOCOL_PACKAGE_PINS = [
   { module: 'node-red-contrib-modbus', version: '5.60.2',
     integrity: 'sha512-CaYWEUMUx0meGt58SJoMSvPQA0iAd9zT+EdFQbo5cjNjnZ+5Z5U/0RR1TMrJ65Edoqk+UavC4sxd34wW19LtCQ==',
@@ -12,6 +12,9 @@ export const PROTOCOL_PACKAGE_PINS = [
   { module: 'node-red-contrib-s7', version: '3.1.3',
     integrity: 'sha512-+aCb96HPFzW750n8TDFEyVZNzbKEBwNqDJMAreD3pdinGrVFg3RyJ4gRisgF4vBX1Shx+JVfuKXtPe3f/oPAgA==',
     nodeTypes: ['s7 endpoint', 's7 in'] },
+  { module: 'node-red-node-snmp', version: '2.1.0',
+    integrity: 'sha512-ZpmERT3f1wi4Jo6Tl5ey2msRAsKW/I1WQbChHW1Q9IGJqY1CEXFj+9S4XLfLrNingV3phAPwRP/YToDAmD5ZKA==',
+    nodeTypes: ['snmp'] },
 ] as const;
 
 /**
@@ -53,6 +56,8 @@ export const PROTOCOL_COMPONENTS: readonly ProtocolDefinition[] = [
   base('tcp', 'TCP', ['tcp in', 'tcp out']),
   base('udp', 'UDP', ['udp in', 'udp out']),
   base('http', 'HTTP / HTTPS', ['http in', 'http response', 'http request']),
+  { ...base('mqtt', 'MQTT', ['mqtt in', 'mqtt-broker']), description: 'Node-RED 内置 MQTT 节点，订阅设备发布到 Broker 的数据',
+    notes: ['Broker 地址、账号与主题授权需现场确认；用户名密码在实例的 Node-RED 凭据中配置。'] },
   driver('modbus-tcp', 'Modbus-TCP', 'node-red-contrib-modbus'),
   { ...driver('modbus-rtu', 'Modbus-RTU', 'node-red-contrib-modbus'), status: 'blocked',
     notes: ['受管实例尚未提供安全串口设备透传，安装节点包不会解除此限制。'] },
@@ -63,12 +68,32 @@ export const PROTOCOL_COMPONENTS: readonly ProtocolDefinition[] = [
     notes: ['固定 @tier0/opcua-client 0.6.0；ARM64 需使用本轮由原始发行源码构建的原生构件。',
       '仅已验证场景；不代表所有型号兼容。密码和私钥口令在 Node-RED 凭据中配置。'] },
   driver('s7', 'Siemens S7', 'node-red-contrib-s7'),
-  ...(['coap', 'bacnet', 'iec104'] as const).map((id): ProtocolDefinition => ({
-    id, name: { coap: 'CoAP', bacnet: 'BACnet', iec104: 'IEC 60870-5-104' }[id],
-    category: id === 'bacnet' ? 'building' : id === 'iec104' ? 'power' : 'network',
-    status: 'extension', description: '扩展候选，尚未提供已验证的固定驱动',
-    notes: ['当前版本不提供可部署采集模板。'], requirements: [], builtinNodeTypes: [],
-  })),
+  { ...base('mc', '三菱 MC 协议（SLMP）', ['tcp request']), category: 'industrial',
+    description: 'Node-RED 内置 TCP 节点 + 模板内的 3E 二进制读取状态机，无需安装第三方组件',
+    notes: ['只读批量读取（0401），二进制 3E 帧；PLC 须开放 MC 协议端口。', '设备地址、网络可达性和实际数据需现场验证。'] },
+  { ...base('fins', '欧姆龙 FINS', ['udp in', 'udp out']), category: 'industrial',
+    description: 'Node-RED 内置 UDP 节点 + 模板内的 FINS 读取状态机，无需安装第三方组件',
+    notes: ['只读内存区读取（0101），FINS/UDP；PLC 应答须能回到实例主机。', '设备地址、网络可达性和实际数据需现场验证。'] },
+  { ...base('enip', 'EtherNet/IP（Rockwell Logix 标签）', ['tcp request']), category: 'industrial',
+    description: 'Node-RED 内置 TCP 节点 + 模板内的 CIP 读取标签状态机，无需安装第三方组件',
+    notes: ['只读：注册会话与按标签名读取（CIP 0x4C，批量打包），支持 ControlLogix / CompactLogix（按槽号路由）与 Micro800。', '控制器槽号、标签名与外部访问权限需现场验证。'] },
+  { ...driver('snmp', 'SNMP', 'node-red-node-snmp'), category: 'network',
+    notes: ['只读 GET 轮询 SNMPv1/v2c；固定 UDP 161 端口。', '先批准并下发节点策略，再显式安装；不会自动重启实例。'] },
+  { ...base('bacnet', 'BACnet/IP', ['udp in', 'udp out']), category: 'building',
+    description: 'Node-RED 内置 UDP 节点 + 模板内的 BACnet 读取状态机，无需安装第三方组件',
+    notes: ['只读 ReadPropertyMultiple / ReadProperty，按 IP 单播访问设备；设备应答须能回到实例主机。', '设备地址、网络可达性和实际数据需现场验证。'] },
+  { ...base('dlt645', 'DL/T 645 电能表（2007 / 1997）', ['tcp request']), category: 'power',
+    description: 'Node-RED 内置 TCP 节点 + 模板内的 DL/T 645 读取状态机，经串口服务器访问 RS-485 电表，无需安装第三方组件',
+    notes: ['只读数据项读取（控制码 11H）；串口服务器须工作在 TCP 服务器、透明传输模式。', '电表地址、串口参数和实际数据需现场验证。'] },
+  { ...base('iec104', 'IEC 60870-5-104', ['tcp request']), category: 'power',
+    description: 'Node-RED 内置 TCP 节点 + 模板内的主站链路状态机，无需安装第三方组件',
+    notes: ['只读：启动数据传输、总召唤/累计量召唤与链路测试，不发送遥控和设点。', '子站地址、公共地址、主站 IP 登记和实际数据需现场验证。'] },
+  { ...base('hj212', 'HJ 212 环保数采仪', ['tcp in', 'tcp out']), category: 'environment',
+    description: 'Node-RED 内置 TCP 节点 + 模板内的 HJ 212 分包、校验与应答逻辑，无需安装第三方组件',
+    notes: ['只接收：作为上位机接收数采仪上传的实时、分钟、小时与日数据，要求应答时回复 9014；不下发参数设置与反控命令。', '需为实例配置 TCP 入站映射；数采仪的上位机地址、MN 与上传字段需现场确认。'] },
+  { ...base('coap', 'CoAP', ['udp in', 'udp out']), category: 'network',
+    description: 'Node-RED 内置 UDP 节点 + 模板内的 CoAP 请求状态机，无需安装第三方组件',
+    notes: ['只读：可靠（CON）GET 轮询，支持单独应答与分块传输；不支持 DTLS、Observe 与资源发现。', '设备地址、资源路径和实际数据需现场验证。'] },
 ];
 
 export function getProtocol(id: string): ProtocolDefinition | undefined {

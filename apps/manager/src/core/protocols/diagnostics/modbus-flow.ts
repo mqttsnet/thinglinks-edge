@@ -4,12 +4,14 @@ import type { FlowNode } from '../../flows/types.ts';
 import { host as validateHost } from '../../flows/templates/builtin/common.ts';
 import { modbusRoundProgram } from '../../flows/templates/modbus-acquisition.ts';
 import { MAX_MODBUS_REGISTERS, modbusReadDurationMs } from '../../flows/templates/modbus-read-plan.ts';
+import { modbusFraming, modbusTcpType, type ModbusFraming } from '../../flows/templates/modbus-framing.ts';
 
 export interface ModbusDiagnosticFlowInput {
   taskId: string;
   readerId: string;
   host: string;
   port: number;
+  framing?: ModbusFraming;
   unitId: number;
   registerType: 'HoldingRegister' | 'InputRegister';
   address: number;
@@ -131,6 +133,7 @@ export function buildModbusDiagnosticFlow(input: ModbusDiagnosticFlowInput): {
   integer(config.address, 0, 65535, '起始地址'); integer(config.quantity, 1, MAX_MODBUS_REGISTERS, '读取总量');
   integer(config.clientTimeout, 100, 60000, '读取超时'); integer(config.reconnectTimeout, 100, 60000, '重连间隔');
   integer(config.expiresAt, 1, 8_640_000_000_000_000, '截止时间');
+  const tcpType = modbusTcpType(modbusFraming(config.framing), [config.unitId]);
   if (config.address + config.quantity > 65536 || !['HoldingRegister', 'InputRegister'].includes(config.registerType)) {
     throw new Error('试读只允许有效范围内的 FC3/FC4 寄存器读取');
   }
@@ -163,7 +166,7 @@ export function buildModbusDiagnosticFlow(input: ModbusDiagnosticFlowInput): {
     ],
     configs: [{ id: client, z: id, type: 'modbus-client', name: '临时试读专用连接', clienttype: 'tcp',
       bufferCommands: false, stateLogEnabled: false, queueLogEnabled: false, failureLogEnabled: false,
-      tcpHost: config.host, tcpPort: config.port, tcpType: 'DEFAULT', unit_id: config.unitId,
+      tcpHost: config.host, tcpPort: config.port, tcpType, unit_id: config.unitId,
       commandDelay: 1, clientTimeout: config.clientTimeout, reconnectOnTimeout: true,
       reconnectTimeout: config.reconnectTimeout, parallelUnitIdsAllowed: false,
     }],
@@ -181,9 +184,11 @@ function canonical(value: unknown): unknown {
 
 /** Only tab rebinding, array order and verified internal _users metadata may differ after Node-RED reads it back. */
 export function modbusDiagnosticFingerprint(flow: SingleFlowConfig): string {
-  if (typeof flow.id !== 'string' || !Array.isArray(flow.nodes) || !Array.isArray(flow.configs)) throw new Error('试读流程结构无效');
-  const ids = new Set([...flow.nodes, ...flow.configs].map(node => node.id));
-  if (ids.size !== flow.nodes.length + flow.configs.length) throw new Error('试读流程节点标识重复');
+  // Node-RED leaves `configs` out of a single-flow read when the tab has no config nodes.
+  const configs = flow.configs ?? [];
+  if (typeof flow.id !== 'string' || !Array.isArray(flow.nodes) || !Array.isArray(configs)) throw new Error('试读流程结构无效');
+  const ids = new Set([...flow.nodes, ...configs].map(node => node.id));
+  if (ids.size !== flow.nodes.length + configs.length) throw new Error('试读流程节点标识重复');
   const normalize = (nodes: FlowNode[]) => nodes.map(node => {
     if (node.z !== flow.id) throw new Error('试读节点不属于该流程');
     if (node._users !== undefined && (!Array.isArray(node._users) || node._users.some(user => !ids.has(String(user))))) {
@@ -192,6 +197,6 @@ export function modbusDiagnosticFingerprint(flow: SingleFlowConfig): string {
     const { z: _z, _users, ...rest } = node;
     return rest;
   }).sort((a, b) => a.id.localeCompare(b.id));
-  const { id: _id, nodes, configs, ...metadata } = flow;
-  return createHash('sha256').update(JSON.stringify(canonical({ ...metadata, nodes: normalize(nodes), configs: normalize(configs!) }))).digest('hex');
+  const { id: _id, nodes, configs: _configs, ...metadata } = flow;
+  return createHash('sha256').update(JSON.stringify(canonical({ ...metadata, nodes: normalize(nodes), configs: normalize(configs) }))).digest('hex');
 }

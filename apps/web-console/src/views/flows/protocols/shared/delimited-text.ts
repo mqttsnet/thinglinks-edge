@@ -1,10 +1,12 @@
+import { t } from '../../../../i18n/index.ts';
+
 export const MAX_POINT_IMPORT_TEXT_LENGTH = 262_144;
 
 export interface TextRow { cells: string[]; line: number }
 
 /** A bounded RFC-style CSV/Excel TSV parser; quoted separators/newlines stay within a cell. */
 export function parseRows(text: string, trimCells = true): TextRow[] {
-  if (text.length > MAX_POINT_IMPORT_TEXT_LENGTH) throw new Error('点表文本超过 256 Ki 字符，请拆分后导入。');
+  if (text.length > MAX_POINT_IMPORT_TEXT_LENGTH) throw new Error(t('protocols.check.tooLong'));
   const delimiter = text.slice(0, text.indexOf('\n') < 0 ? undefined : text.indexOf('\n')).includes('\t') ? '\t' : ',';
   const rows: TextRow[] = [];
   let cells: string[] = [], cell = '', quoted = false, closedQuote = false;
@@ -31,14 +33,14 @@ export function parseRows(text: string, trimCells = true): TextRow[] {
     }
     if (closedQuote) {
       if (char === ' ') continue;
-      throw new Error(`第 ${line} 行：结束引号后只能出现分隔符或换行。`);
+      throw new Error(t('protocols.check.quoteAfterClose', { line }));
     }
     if (char === '"') {
-      if (cell.trim() !== '') throw new Error(`第 ${line} 行：引号只能包住完整单元格。`);
+      if (cell.trim() !== '') throw new Error(t('protocols.check.quoteWholeCell', { line }));
       cell = ''; quoted = true;
     } else cell += char;
   }
-  if (quoted) throw new Error(`第 ${rowLine} 行：单元格引号没有闭合。`);
+  if (quoted) throw new Error(t('protocols.check.quoteUnclosed', { line: rowLine }));
   finishRow();
   return rows;
 }

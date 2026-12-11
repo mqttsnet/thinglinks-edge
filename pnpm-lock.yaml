@@ -53,6 +53,9 @@ importers:
       mqtt:
         specifier: ^5.15.2
         version: 5.15.2
+      undici:
+        specifier: ^7.29.0
+        version: 7.29.0
     devDependencies:
       '@types/better-sqlite3':
         specifier: ^7.6.13

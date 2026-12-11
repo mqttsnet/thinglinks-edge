@@ -107,6 +107,7 @@ async function main() {
   const cloudConfig = new CloudConfigRepo(db, key);
   // 存一份真实的云配置，让 signKey / encryptKey / 口令确实在库里
   cloudConfig.save({
+    tenantId: '1',
     enabled: false,                       // 不真连，这一支验的是诊断不是链路
     brokerUrl: 'mqtts://broker.example.com:8883',
     clientId: '2130020836696064@1',

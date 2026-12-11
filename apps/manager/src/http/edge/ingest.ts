@@ -12,6 +12,7 @@
 import type { FastifyInstance } from 'fastify';
 import { FieldRegistry, fieldServiceCode } from '../../core/edge/registry.ts';
 import { PresenceObservers, PresenceObserverError, parsePresenceEnvelope } from '../../core/edge/presence-observers/index.ts';
+import { DeviceIdentities } from '../../core/edge/device-identity.ts';
 import { BatchOverflowError, MicroBatcher, type UplinkPoint } from '../../core/cloud/batch.ts';
 import { SpoolDrainer } from '../../core/spool/drainer.ts';
 import type { HttpContext } from '../context.ts';
@@ -41,8 +42,12 @@ export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
   const cloudReady = () => (cloud ? cloud.configured : Boolean(cloudSink));
   // 历史由这里的写入顺手落盘 —— 忘了传就是「趋势永远是空的」，
   // 而采集与当前值一切正常，从现象上完全看不出少了什么
-  const registry = new FieldRegistry(db, ctx.valueHistory);
+  // 点位告警同理：求值挂在唯一的写入口上，哪条上报路径都不会漏
+  const alarms = ctx.pointAlarms;
+  const registry = new FieldRegistry(db, ctx.valueHistory, alarms ? (instanceId, values) => alarms.observe(instanceId, values) : undefined);
   const observers = ctx.presenceObservers ?? new PresenceObservers(db);
+  // 设备编码归属：没装配时就地建一个，上云前的归属检查不能因为装配漏了就跳过
+  const identities = ctx.deviceIdentities ?? new DeviceIdentities(db);
   const aggregate = (instanceId: string, nodeId: string, freshData = false) => {
     const state = observers.aggregate(instanceId, nodeId);
     if (state !== undefined) registry.setObservedOnline(instanceId, nodeId, state);
@@ -54,7 +59,7 @@ export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
    * 微批。1.4k 点/秒的现场负载聚合后约 5 条消息/秒（08 号文第 2 节）。
    * 没配云连接时 flush 直接抛错并计数 —— 不能假装发出去了。
    */
-  const metrics = { batches: 0, points: 0, failures: 0, spooled: 0, rejected: 0, lastError: '' };
+  const metrics = { batches: 0, points: 0, failures: 0, spooled: 0, rejected: 0, identityRejected: 0, lastError: '' };
 
   /*
    * 补传由 `SpoolDrainer` 统一调度（core/spool/drainer.ts）。
@@ -293,6 +298,22 @@ export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
       recorded = accepted;
       if (envelope?.__tlePresence.kind === 'sample' && envelope.__tlePresence.report === false) {
         return reply.code(202).send({ accepted, batched: batcher.pending, cloud: 'unchanged' });
+      }
+
+      /*
+       * 设备编码归属（core/edge/device-identity.ts）。
+       *
+       * 本机台账按实例分开存，上面已经照常记了；但云端按编码认设备，
+       * 编码归别的实例时这批数据不能发出去 —— 否则一个实例就能冒充另一个实例的设备上报。
+       * 与队列满时一样如实回 `accepted`，只拒收送云的部分。
+       */
+      if (!identities.use(instanceId, nodeId, 'uplink')) {
+        metrics.identityRejected += values.length;
+        metrics.lastError = `设备编码 ${nodeId} 已归属其他实例，未上云`;
+        return reply.code(409).send({
+          error: `设备编码 ${nodeId} 已归属其他实例：数据只记在本实例，没有发往云端。确需由多个实例采集同一设备时，请管理员在「设备编码归属」里授权本实例`,
+          code: 'DEVICE_ID_NOT_GRANTED', accepted, cloud: 'conflict',
+        });
       }
 
       /*

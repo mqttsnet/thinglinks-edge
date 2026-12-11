@@ -31,3 +31,9 @@ test('Modbus TCP trial accepts the official native 0..255 unit range without cha
  for(const unitId of [-1,256])assert.throws(()=>validateConnection({host:'192.0.2.1',unitId}));
  assert.equal(validateConnection({host:'192.0.2.1'}).unitId,1);
 });
+test('trial connection keeps RTU framing only when chosen, so stored TCP tasks keep their original shape', () => {
+  assert.equal('framing' in validateConnection({ host: '192.0.2.1', framing: 'tcp' }), false);
+  assert.equal(validateConnection({ host: '192.0.2.1', framing: 'rtu-over-tcp', unitId: 3 }).framing, 'rtu-over-tcp');
+  for (const value of [{ host: 'x', framing: 'rtu-over-tcp', unitId: 0 }, { host: 'x', framing: 'rtu-over-tcp', unitId: 248 }, { host: 'x', framing: 'ascii' }])
+    assert.throws(() => validateConnection(value), /试读参数无效/);
+});

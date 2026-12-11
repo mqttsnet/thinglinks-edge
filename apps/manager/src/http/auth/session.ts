@@ -2,6 +2,7 @@
 import type { FastifyInstance } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { AuthService } from '../../core/auth/service.ts';
+import { PasswordBusyError } from '../../core/auth/crypto.ts';
 import { recordAudit } from '../../core/db.ts';
 import { SID, CSRF, type HttpContext } from '../context.ts';
 
@@ -25,9 +26,9 @@ export function registerSession(api: FastifyInstance, ctx: HttpContext): void {
       /*
        * 把来源 IP 带进去：登录失败计数按「IP + 用户名」分摊，
        * 否则任何人都能对着 admin 连输五次，把现场管理员锁在门外（见 service.ts）。
-       * Fastify 开了 trustProxy，req.ip 已按 X-Forwarded-For 还原到真实对端。
+       * 只有设置了 TRUST_PROXY 时才按 X-Forwarded-For 还原真实对端，否则 req.ip 是直连地址（见 app.ts trustProxySetting）。
        */
-      const result = auth.login(username, password, req.ip);
+      const result = await auth.login(username, password, req.ip);
 
       /*
        * 开了两步验证：这里**不发任何 Cookie**，只回一张一次性票据。
@@ -41,6 +42,13 @@ export function registerSession(api: FastifyInstance, ctx: HttpContext): void {
       recordAudit(db, { actor: username, action: 'login', result: 'ok' });
       return sendSession(reply, result.sid, result.user);
     } catch (e) {
+      /*
+       * 口令校验闸门满了：这是卸载负荷，不是一次登录失败 ——
+       * 不计数、不写审计（被灌请求时审计表会跟着被灌满），回 429 让客户端稍后重试。
+       */
+      if (e instanceof PasswordBusyError) {
+        return reply.code(429).header('retry-after', '1').send({ error: e.message });
+      }
       recordAudit(db, { actor: username, action: 'login', result: 'fail', detail: (e as Error).message });
       return reply.code(401).send({ error: (e as Error).message });
     }
@@ -72,7 +80,20 @@ export function registerSession(api: FastifyInstance, ctx: HttpContext): void {
 
   api.get(`${config.basePath}/api/me`, async (req, reply) => {
     const user = currentUser(req);
-    return user ? reply.send({ user }) : reply.code(401).send({ error: '未登录' });
+    // 网关时区（容器 TZ）供控制台“跟随网关”显示时间；只给已登录的人，不放进公开的产品信息
+    return user
+      ? reply.send({ user, gateway: { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } })
+      : reply.code(401).send({ error: '未登录' });
+  });
+
+  // Only a trusted browser interaction triggers this endpoint; reads and polling use peek().
+  api.post(`${config.basePath}/api/session/activity`, async (req, reply) => {
+    if (!currentUser(req)) return reply.code(401).send({ error: '未登录' });
+    if (!AuthService.csrfOk(req.headers['x-csrf-token'] as string | undefined, req.cookies[CSRF])) {
+      return reply.code(403).send({ error: 'CSRF 校验失败' });
+    }
+    if (!auth.resolve(req.cookies[SID])) return reply.code(401).send({ error: '会话已失效，请重新登录' });
+    return reply.code(204).send();
   });
 
   api.post(`${config.basePath}/api/change-password`, async (req, reply) => {

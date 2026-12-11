@@ -31,6 +31,8 @@ export interface PreparedFlowDeployment extends TemplateSummary {
   note: string;
   /** Internal deployment body; HTTP responses omit it. */
   flowsToDeploy: FlowNode[];
+  /** Internal graph this deploy replaces, when it could be read; HTTP responses omit it. */
+  previousFlows: FlowNode[] | null;
 }
 
 function strictDependencies(types: string[], requirements: readonly NodeRequirement[], sets: InstalledNodeSet[]) {
@@ -88,11 +90,13 @@ export async function prepareFlowDeployment(
     if (strict) dependencyIssues.push('无法读取实例组件清单，尚未确认内置模板依赖；恢复连接后重新预览');
   }
   let flowsToDeploy = flows;
+  let previousFlows: FlowNode[] | null;
   let revision: string | undefined;
   let replacedNodeCount: number | null;
   if (mode === 'append' || strict || input.mode !== undefined || input.expectedRevision !== undefined) {
     const snapshot = await getFlowSnapshot(target, fetchImpl);
     revision = snapshot.rev;
+    previousFlows = snapshot.flows;
     if (input.expectedRevision !== undefined && input.expectedRevision !== revision) {
       throw new AdminApiError('实例流程在预览后发生变化，请重新预览后部署', 409);
     }
@@ -107,6 +111,7 @@ export async function prepareFlowDeployment(
   } else {
     const current = await getFlows(target, fetchImpl).catch(() => null);
     replacedNodeCount = Array.isArray(current) ? current.length : null;
+    try { previousFlows = Array.isArray(current) ? parseFlows(current) : null; } catch { previousFlows = null; }
   }
   const deployable = dependencyIssues.length === 0;
   const note = !deployable
@@ -119,7 +124,7 @@ export async function prepareFlowDeployment(
   return {
     ...summary, mode, compat, dependencyIssues, deployable, note,
     warnings: scanInlineSecrets(flows), ...(revision ? { revision } : {}),
-    replacedNodeCount, resultNodeCount: flowsToDeploy.length, flowsToDeploy,
+    replacedNodeCount, resultNodeCount: flowsToDeploy.length, flowsToDeploy, previousFlows,
   };
 }
 

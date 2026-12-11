@@ -1,20 +1,26 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { NInput, NSelect } from 'naive-ui';
 import { categoryOptions } from '../template-model';
 import type { TemplateFilters } from '../template-model';
+import { t } from '../../../i18n/index.ts';
 const props = defineProps<{ value: TemplateFilters; protocols: { label: string; value: string }[] }>();
 const emit = defineEmits<{ 'update:value': [value: TemplateFilters] }>();
-const sources = [{ label: '全部来源', value: '' }, { label: '内置模板', value: 'builtin' }, { label: '我的模板', value: 'custom' }];
-const categories = [{ label: '全部分类', value: '' }, ...categoryOptions];
+const sources = computed(() => [
+  { label: t('templates.filters.allSources'), value: '' },
+  { label: t('templates.filters.builtin'), value: 'builtin' },
+  { label: t('templates.filters.mine'), value: 'custom' },
+]);
+const categories = computed(() => [{ label: t('templates.filters.allCategories'), value: '' }, ...categoryOptions()]);
 function update(key: keyof TemplateFilters, value: string | null) { emit('update:value', { ...props.value, [key]: value ?? '' }); }
 </script>
 
 <template>
   <div class="filters">
-    <NInput :value="value.search" placeholder="搜索名称、说明、协议" clearable :input-props="{ 'aria-label': '搜索模板' }" @update:value="update('search', $event)" />
-    <NSelect :value="value.source" :options="sources" aria-label="按来源筛选" @update:value="update('source', $event)" />
-    <NSelect :value="value.category" :options="categories" aria-label="按分类筛选" @update:value="update('category', $event)" />
-    <NSelect :value="value.protocol || null" :options="protocols" placeholder="全部协议" clearable filterable aria-label="按协议筛选" @update:value="update('protocol', $event)" />
+    <NInput :value="value.search" :placeholder="t('templates.filters.search')" clearable :input-props="{ 'aria-label': t('templates.filters.searchAria') }" @update:value="update('search', $event)" />
+    <NSelect :value="value.source" :options="sources" :aria-label="t('templates.filters.bySource')" @update:value="update('source', $event)" />
+    <NSelect :value="value.category" :options="categories" :aria-label="t('templates.filters.byCategory')" @update:value="update('category', $event)" />
+    <NSelect :value="value.protocol || null" :options="protocols" :placeholder="t('templates.filters.allProtocols')" clearable filterable :aria-label="t('templates.filters.byProtocol')" @update:value="update('protocol', $event)" />
   </div>
 </template>
 

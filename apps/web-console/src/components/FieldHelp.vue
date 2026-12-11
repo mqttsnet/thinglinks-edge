@@ -9,6 +9,7 @@
  * 给**具体例子**而不是抽象定义、写明**能不能改**。
  */
 import { NTooltip } from 'naive-ui';
+import { t } from '../i18n/index.ts';
 </script>
 
 <template>
@@ -20,7 +21,7 @@ import { NTooltip } from 'naive-ui';
   <NTooltip trigger="hover" placement="top" :z-index="3000" :style="{ maxWidth: '340px' }">
     <template #trigger>
       <!-- tabindex 让键盘也能触发，不是只有鼠标用户才看得到说明 -->
-      <span class="fh" tabindex="0" role="note" aria-label="字段说明">
+      <span class="fh" tabindex="0" role="note" :aria-label="t('common.fieldHelp')">
         <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
           <circle cx="8" cy="8" r="6.9" fill="none" stroke="currentColor" stroke-width="1.3" />
           <path
@@ -59,7 +60,7 @@ import { NTooltip } from 'naive-ui';
 <style>
 /* tooltip 内容在 body 下的传送门里渲染，scoped 够不到，故用全局选择器 */
 .fh-body {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   line-height: 1.75;
 }
 /* div.fh-body 提到 (0,1,2)：外层组件的 scoped 规则会以 code[data-v-x] (0,1,1)
@@ -70,7 +71,7 @@ div.fh-body code {
   padding: 0 4px;
   border-radius: 3px;
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 .fh-body .fh-warn {
   color: var(--warning);

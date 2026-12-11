@@ -8,7 +8,7 @@ export interface NodeRequirement {
 export interface ProtocolDefinition {
   id: string;
   name: string;
-  category: 'network' | 'industrial' | 'building' | 'power';
+  category: 'network' | 'industrial' | 'building' | 'power' | 'environment';
   status: 'available' | 'blocked' | 'extension';
   description: string;
   notes: string[];

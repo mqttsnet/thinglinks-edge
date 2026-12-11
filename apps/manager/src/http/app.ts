@@ -1,4 +1,9 @@
+import { runDiagnosis } from '../core/diagnosis/run.ts';
+import { diagnosisSource } from './diag/diagnose.ts';
 import { registerProtocolDiagnostics } from './instance/protocol-diagnostics.ts';
+import { registerAgentTokens } from './agents/tokens.ts';
+import { registerMcp } from './agents/mcp.ts';
+import { registerPointAlarms } from './alarms/routes.ts';
 import { registerEdgeProtocolDiagnostics } from './edge/protocol-diagnostics.ts';
 /**
  * Manager HTTP 服务装配。
@@ -10,6 +15,10 @@ import { registerEdgeProtocolDiagnostics } from './edge/protocol-diagnostics.ts'
 import Fastify, { type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { AuditStore } from '../core/audit/store.ts';
+import { registerAudit } from './system/audit.ts';
+import { registerAuditHooks } from './system/audit-hooks.ts';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { createContext, type ServerDeps } from './context.ts';
@@ -18,11 +27,13 @@ import { registerInstances } from './instance/crud.ts';
 import { registerMetrics } from './health/metrics.ts';
 import { registerSso } from './instance/sso.ts';
 import { registerIngest } from './edge/ingest.ts';
+import { registerDeviceIdentities } from './edge/identities.ts';
 import { registerDeviceIngress } from './edge/device-ingress.ts';
 import { registerField } from './edge/field.ts';
 import { registerBackup } from './archive/backup.ts';
 import { registerCloud } from './cloud/config.ts';
 import { registerCloudModel } from './cloud/model.ts';
+import { registerCloudPresence } from './cloud/presence.ts';
 import { registerEdgeCommands } from './edge/commands.ts';
 import { registerDiag } from './diag/index.ts';
 import { registerTemplates } from './instance/templates.ts';
@@ -40,6 +51,9 @@ import { registerProtocols } from './protocols/catalog.ts';
 import { registerEditorOriginGate } from './editor-origin-server.ts';
 import { registerEditorOriginEntry } from './instance/editor-origin-entry.ts';
 import { registerEditorAccess } from './instance/editor-access.ts';
+import { registerDataPolicyRoutes } from './system/data-policy.ts';
+import { registerSystemAlerts } from './system/alerts.ts';
+import { registerDashboard } from './system/dashboard.ts';
 
 export type { ServerDeps } from './context.ts';
 
@@ -73,6 +87,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const app = Fastify({ logger: false, trustProxy: trustProxySetting() });
 
   app.register(cookie);
+  const audit = new AuditStore(deps.db, randomUUID());
+  registerAuditHooks(app, ctx, audit);
+  let auditTimer: NodeJS.Timeout | undefined;
+  const maintainAudit = () => { try { audit.prune(); } catch { app.log.error('审计自动清理失败，原记录已保留'); } };
+  app.addHook('onReady', async () => { maintainAudit(); auditTimer = setInterval(maintainAudit, 60_000); auditTimer.unref(); });
+  app.addHook('onClose', async () => { if (auditTimer) clearInterval(auditTimer); });
   registerEditorOriginGate(app, ctx);
   registerEditorOriginEntry(app, ctx);
 
@@ -100,16 +120,38 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     registerSetup(api, ctx);
     registerSession(api, ctx);
     registerSettings(api, ctx);
+    registerAudit(api, ctx, audit);
+    if (deps.dataPolicy) registerDataPolicyRoutes(api, ctx, deps.dataPolicy);
+    if (deps.alerts) registerSystemAlerts(api, ctx, deps.alerts);
+    registerDashboard(api, ctx, { alerts: deps.alerts });
+    if (deps.pointAlarms) registerPointAlarms(api, ctx, deps.pointAlarms);
+    if (deps.agentTokens) {
+      registerAgentTokens(api, ctx, deps.agentTokens);
+      registerMcp(api, ctx, {
+        tokens: deps.agentTokens,
+        tools: {
+          db: deps.db, history: ctx.valueHistory, observers: ctx.presenceObservers,
+          listInstances: () => ctx.service.list(AbortSignal.timeout(4000)),
+          health: (id) => ctx.service.health(id),
+          latestMetrics: ctx.metrics ? () => ctx.metrics!.latest() : undefined,
+          alerts: deps.alerts,
+          pointAlarms: deps.pointAlarms,
+          diagnose: (options) => runDiagnosis(diagnosisSource(ctx), { ...options, excerpts: false }),
+        },
+      });
+    }
     registerInstances(api, ctx);
     registerMetrics(api, ctx);
     registerSso(api, ctx);
     registerEditorAccess(api, ctx);
     registerIngest(api, ctx);
+    registerDeviceIdentities(api, ctx);
     registerDeviceIngress(api, ctx);
     registerField(api, ctx);
     registerBackup(api, ctx);
     registerCloud(api, ctx);
     registerCloudModel(api, ctx);
+    registerCloudPresence(api, ctx);
     if (deps.commandBridge) registerEdgeCommands(api, ctx, deps.commandBridge);
     if (deps.protocolDiagnostics) { registerProtocolDiagnostics(api, ctx); registerEdgeProtocolDiagnostics(api, ctx); }
     registerDiag(api, ctx);
@@ -142,6 +184,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   registerProxy(app, ctx);
+  if (deps.alerts) app.addHook('preClose', async () => { await deps.alerts!.close(); });
   app.addHook('onClose', async () => { ctx.disposeEditorSessions(); });
   if (deps.commandBridge) app.addHook('onClose', async () => { await deps.commandBridge!.close(); });
   if (deps.protocolDiagnostics) app.addHook('onClose', async () => { await deps.protocolDiagnostics!.close(); });

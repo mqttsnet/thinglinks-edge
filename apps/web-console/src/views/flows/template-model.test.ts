@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterTemplates, initialParameters, newTableRow, previewAllowsDeploy, createPreviewGate } from './template-model.ts';
+import { filterTemplates, groupByCategory, initialParameters, newTableRow, previewAllowsDeploy, createPreviewGate } from './template-model.ts';
 import type { FlowTemplate, TemplateParameter, ApplyPreview } from '../../api/types.ts';
 
 const template = (overrides: Partial<FlowTemplate>): FlowTemplate => ({
@@ -134,4 +134,29 @@ test('snapshot selection is reserved for trusted configured copies; builtins sti
   assert.equal(configurableCopy(legacy),false);
   assert.deepEqual(templateApplyOptions(builtin,'append',{nodeId:'device'},undefined,'snapshot'),{mode:'append',parameters:{nodeId:'device'}});
   assert.deepEqual(templateApplyOptions(legacy,'append',{},undefined,'snapshot'),{mode:'append'});
+});
+
+test('templates group by category in catalogue order, legacy ones fall under custom and unknown ones go last', () => {
+  const groups = groupByCategory([
+    template({ id: 'a', category: 'custom' }),
+    template({ id: 'b', category: 'industrial' }),
+    template({ id: 'c' }),
+    template({ id: 'd', category: 'future-kind' as NonNullable<FlowTemplate['category']> }),
+    template({ id: 'e', category: 'industrial' }),
+  ]);
+  assert.deepEqual(groups.map((group) => [group.label, group.items.map((item) => item.id)]), [
+    ['工业采集', ['b', 'e']],
+    ['自定义', ['a', 'c']],
+    ['future-kind', ['d']],
+  ]);
+  assert.deepEqual(groupByCategory([]), []);
+});
+
+test('category labels follow the display language while unknown categories keep their id', async () => {
+  const { setLocale } = await import('../../i18n/index.ts');
+  setLocale('en-US');
+  try {
+    assert.deepEqual(groupByCategory([template({ id: 'a', category: 'industrial' }), template({ id: 'b', category: 'future-kind' as NonNullable<FlowTemplate['category']> })])
+      .map((group) => group.label), ['Industrial acquisition', 'future-kind']);
+  } finally { setLocale('zh-CN'); }
 });

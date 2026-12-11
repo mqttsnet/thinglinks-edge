@@ -2,11 +2,12 @@
 /* global process, console */
 /** Fixed, complete protocol dependency closure. No install, approval or instance mutation. */
 import { createHash } from 'node:crypto';
-import { readFile, readdir, writeFile, mkdir, rename } from 'node:fs/promises';
+import { readFile, readdir, writeFile, rename } from 'node:fs/promises';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { PROTOCOL_PACKAGE_PINS } from '../apps/manager/src/core/protocols/catalog.ts';
+import { lockedArchives, prefetch } from './protocol-seed/archives.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const lockFile = join(root, 'scripts/protocol-seed/package-lock.json');
@@ -21,57 +22,10 @@ export function lockedProtocolPackages(lock) {
       throw new Error(`Protocol pin integrity mismatch: ${pin.module}`);
     }
   }
-  const packages = new Map();
   for (const [path, entry] of Object.entries(lock.packages)) {
-    if (path === '') continue;
-    const name = entry.name ?? path.slice(path.lastIndexOf('node_modules/') + 13);
-    if (entry.link || entry.dev || !entry.version || !entry.integrity || !entry.resolved?.startsWith('https://')) {
-      throw new Error(`Incomplete protocol lock entry: ${path}`);
-    }
-    const key = `${name}@${entry.version}`;
-    const previous = packages.get(key);
-    if (previous && previous.integrity !== entry.integrity) throw new Error(`Conflicting lock integrity: ${key}`);
-    packages.set(key, {module:name,version:entry.version,integrity:entry.integrity,url:entry.resolved,
-      file:`${name.replace(/^@/,'').replaceAll('/','-')}-${entry.version}.tgz`});
+    if (path !== '' && !entry.resolved?.startsWith('https://')) throw new Error(`Incomplete protocol lock entry: ${path}`);
   }
-  return [...packages.values()].sort((a,b) => `${a.module}@${a.version}`.localeCompare(`${b.module}@${b.version}`));
-}
-
-const matches = (bytes, integrity) => {
-  const first=integrity.trim().split(/\s+/)[0],dash=first.indexOf('-');
-  return createHash(first.slice(0,dash)).update(bytes).digest('base64')===first.slice(dash+1);
-};
-
-async function prefetch(packages, directory) {
-  await mkdir(directory,{recursive:true});
-  let next=0, reused=0, downloaded=0;
-  const worker=async()=>{
-    while(next<packages.length) {
-      const pkg=packages[next++],file=join(directory,pkg.file);
-      try {if(matches(await readFile(file),pkg.integrity)){reused++;continue;}}catch { /* absent cached archive */ }
-      let lastError;
-      for(let attempt=0;attempt<3;attempt++) {
-        try {
-          const temp=`${file}.part-${process.pid}`;
-          // Keep the existing curl proxy behavior on all supported Node versions.
-          await new Promise((resolve,reject)=>{
-            const child=spawn('curl',['-fsSL','--max-time','60','--output',temp,'--',pkg.url],{stdio:'ignore'});
-            child.once('error',reject);
-            child.once('exit',(code)=>code===0?resolve():reject(new Error(`curl exited ${code}`)));
-          });
-          const bytes=await readFile(temp);
-          if(!matches(bytes,pkg.integrity))throw new Error('integrity mismatch');
-          await rename(temp,file);downloaded++;
-          lastError=undefined;break;
-        }catch(error){lastError=error;}
-      }
-      if(lastError)throw new Error(`Protocol download failed: ${pkg.module}@${pkg.version}: ${lastError.message}`);
-    }
-  };
-  const workers=await Promise.allSettled(Array.from({length:6},worker));
-  const failed=workers.find((result)=>result.status==='rejected');
-  if(failed)throw failed.reason;
-  console.log(`Protocol archives: reused ${reused}, downloaded ${downloaded}`);
+  return lockedArchives(lock);
 }
 
 /** A mixed distribution may contain separately governed platform or private package seeds. */

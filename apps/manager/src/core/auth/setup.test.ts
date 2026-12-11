@@ -16,35 +16,35 @@ const fresh = () => {
   return { db, auth: new AuthService(db), users: new UserRepo(db) };
 };
 
-test('全新库需要首次设置', () => {
+test('全新库需要首次设置', async () => {
   assert.equal(fresh().auth.needsSetup(), true);
 });
 
-test('设置完就不再需要，且能直接用自己定的口令登录', () => {
+test('设置完就不再需要，且能直接用自己定的口令登录', async () => {
   const { auth } = fresh();
   auth.createFirstAdmin('admin', 'my-own-password-1');
   assert.equal(auth.needsSetup(), false);
 
-  const r = auth.login('admin', 'my-own-password-1');
+  const r = await auth.login('admin', 'my-own-password-1');
   assert.ok('sid' in r);
   assert.equal(r.user.role, 'admin');
 });
 
-test('口令是自己定的，就不该再逼一次改密', () => {
+test('口令是自己定的，就不该再逼一次改密', async () => {
   const { auth } = fresh();
   auth.createFirstAdmin('admin', 'my-own-password-1');
-  const r = auth.login('admin', 'my-own-password-1');
+  const r = await auth.login('admin', 'my-own-password-1');
   assert.ok('sid' in r);
   assert.equal(r.user.mustChangePassword, false);
 });
 
-test('已经有账号时一律拒绝 —— 这条路不是用来「重新认领」的', () => {
+test('已经有账号时一律拒绝 —— 这条路不是用来「重新认领」的', async () => {
   const { auth } = fresh();
   auth.createFirstAdmin('admin', 'my-own-password-1');
   assert.throws(() => auth.createFirstAdmin('admin2', 'another-password-1'), AuthError);
 });
 
-test('库里只剩一个非 admin 账号时，也不算未认领', () => {
+test('库里只剩一个非 admin 账号时，也不算未认领', async () => {
   const { db, auth } = fresh();
   /*
    * 直接插一条 operator 来构造这个状态 —— 产品里删不掉用户（只停用，
@@ -61,7 +61,7 @@ test('库里只剩一个非 admin 账号时，也不算未认领', () => {
   assert.throws(() => auth.createFirstAdmin('admin', 'my-own-password-1'), AuthError);
 });
 
-test('口令长度与改密那条是同一个下限', () => {
+test('口令长度与改密那条是同一个下限', async () => {
   const { auth } = fresh();
   assert.throws(() => auth.createFirstAdmin('admin', 'short'), /至少 12 位/);
   // 恰好 12 位要能过
@@ -69,7 +69,7 @@ test('口令长度与改密那条是同一个下限', () => {
   assert.equal(auth.needsSetup(), false);
 });
 
-test('用户名沿用与新建用户相同的规则', () => {
+test('用户名沿用与新建用户相同的规则', async () => {
   for (const bad of ['ab', '1admin', 'admin!', 'a'.repeat(33)]) {
     const { auth } = fresh();
     assert.throws(() => auth.createFirstAdmin(bad, 'my-own-password-1'),
@@ -80,7 +80,7 @@ test('用户名沿用与新建用户相同的规则', () => {
   assert.equal(auth.needsSetup(), false);
 });
 
-test('设置出来的就是管理员，不是别的角色', () => {
+test('设置出来的就是管理员，不是别的角色', async () => {
   const { auth, users } = fresh();
   auth.createFirstAdmin('boss', 'my-own-password-1');
   assert.equal(users.get('boss')?.role, 'admin');

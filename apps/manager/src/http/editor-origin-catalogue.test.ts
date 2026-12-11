@@ -37,7 +37,7 @@ for (const basePath of ['', '/nodered']) test(`runtime catalogue requires its ow
   const users = new UserRepo(db);
   const initial = users.create('alice', 'operator', 'admin');
   auth.changePassword('alice', initial, 'local-fixture-user-password');
-  const login = auth.login('alice', 'local-fixture-user-password'); assert.ok('sid' in login);
+  const login = await auth.login('alice', 'local-fixture-user-password'); assert.ok('sid' in login);
   const repo = new InstanceRepo(db, deriveKey('catalogue-fixture-key', 'instance'));
   for (const id of ['line-a', 'line-b']) {
     repo.create({ id, name: `private-${id}-name`, imageTag: '5.0.4-24-minimal', memLimit: 512, cpuLimit: 0.5,

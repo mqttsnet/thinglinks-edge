@@ -4,20 +4,21 @@
  * 两条贯穿始终的规矩：
  *
  *   1. **设置只装运行期可改的**。部署期的东西（EXTERNAL_URL、MASTER_KEY、
- *      数据根、缓存写满策略）不在这里，理由见 `core/auth/settings.ts` 的文件头。
+ *      数据根）不在这里；缓存与历史策略由独立 system/data-policy 路由承接。
  *   2. **绑定相关的路由要放行「未绑定」的会话**（`allowEnroll`），否则强制两步验证
  *      一开就是死循环：要绑定得先能调接口，能调接口又得先绑定。
  */
 import type { FastifyInstance } from 'fastify';
 import { recordAudit } from '../../core/db.ts';
-import { SettingsError } from '../../core/auth/settings.ts';
+import { SettingsError, SettingsConflictError } from '../../core/auth/settings.ts';
 import { AuthError } from '../../core/auth/service.ts';
-import type { HttpContext } from '../context.ts';
+import { SID, CSRF, type HttpContext } from '../context.ts';
 
 export function registerSettings(api: FastifyInstance, ctx: HttpContext): void {
   const { config, db, auth, settings, users } = ctx;
 
   const bad = (reply: any, e: unknown) => {
+    if (e instanceof SettingsConflictError) return reply.code(409).send({ error: e.message, current: e.current });
     if (e instanceof SettingsError || e instanceof AuthError) {
       return reply.code(400).send({ error: (e as Error).message });
     }
@@ -32,7 +33,7 @@ export function registerSettings(api: FastifyInstance, ctx: HttpContext): void {
   api.get(`${config.basePath}/api/settings`, async (req, reply) => {
     const user = ctx.guard(req, reply, { csrf: false, need: 'system:view', allowEnroll: true });
     if (!user) return;
-    return reply.send({
+    return reply.header('cache-control', 'no-store').send({
       settings: settings.get(),
       /*
        * 服务端当前时间，给界面算时钟偏差用。
@@ -50,14 +51,23 @@ export function registerSettings(api: FastifyInstance, ctx: HttpContext): void {
     const user = ctx.guard(req, reply, { csrf: true, need: 'system:manage' });
     if (!user) return;
     const b = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof b['expectedRevision'] !== 'string' || !b['expectedRevision']) {
+      return reply.code(428).send({ error: '请先读取最新设置，再保存修改' });
+    }
     const num = (k: string): number | undefined => {
       const v = b[k];
-      if (v === undefined || v === null || v === '') return undefined;
+      if (v === undefined) return undefined;
+      if (v === null || v === '' || (typeof v !== 'number' && typeof v !== 'string')) throw new SettingsError(`字段类型不对：${k}`);
       const n = Number(v);
       if (!Number.isFinite(n)) throw new SettingsError(`字段类型不对：${k}`);
       return n;
     };
     try {
+      const allowed = new Set(['expectedRevision', 'sessionIdleMin', 'loginMaxFailures', 'loginLockMin', 'require2fa', 'updateCheckEnabled']);
+      for (const name of Object.keys(b)) if (!allowed.has(name)) throw new SettingsError(`不支持的设置字段：${name}`);
+      for (const name of ['require2fa', 'updateCheckEnabled']) {
+        if (b[name] !== undefined && typeof b[name] !== 'boolean') throw new SettingsError(`字段必须是布尔值：${name}`);
+      }
       const saved = settings.save({
         ...(num('sessionIdleMin') === undefined ? {} : { sessionIdleMin: num('sessionIdleMin')! }),
         ...(num('loginMaxFailures') === undefined ? {} : { loginMaxFailures: num('loginMaxFailures')! }),
@@ -65,13 +75,7 @@ export function registerSettings(api: FastifyInstance, ctx: HttpContext): void {
         ...(b['require2fa'] === undefined ? {} : { require2fa: b['require2fa'] !== false }),
         ...(b['updateCheckEnabled'] === undefined
           ? {} : { updateCheckEnabled: b['updateCheckEnabled'] !== false }),
-      }, user.username);
-      recordAudit(db, {
-        actor: user.username, action: 'settings', target: 'system',
-        detail: `会话${saved.sessionIdleMin}分 锁定${saved.loginMaxFailures}次/${saved.loginLockMin}分 `
-          + `强制两步验证=${saved.require2fa} 升级检查=${saved.updateCheckEnabled}`,
-        result: 'ok',
-      });
+      }, user.username, b['expectedRevision']);
       return reply.send({ settings: saved });
     } catch (e) { return bad(reply, e); }
   });
@@ -82,7 +86,7 @@ export function registerSettings(api: FastifyInstance, ctx: HttpContext): void {
   api.get(`${config.basePath}/api/me/totp`, async (req, reply) => {
     const user = ctx.guard(req, reply, { csrf: false, need: 'system:view', allowEnroll: true });
     if (!user) return;
-    return reply.send({
+    return reply.header('cache-control', 'no-store').send({
       enabled: user.totpEnabled,
       required: settings.get().require2fa,
       recoveryLeft: user.totpEnabled ? auth.recoveryCodesLeft(user.username) : 0,
@@ -101,7 +105,7 @@ export function registerSettings(api: FastifyInstance, ctx: HttpContext): void {
       recordAudit(db, { actor: user.username, action: 'totp-setup', result: 'ok' });
       // 密钥本身必须回给界面（要手输/扫码），这是绑定流程绕不开的一次明文暴露；
       // 之后库里是密文，接口再也不回它
-      return reply.send({ secret, grouped, otpauth });
+      return reply.header('cache-control', 'no-store').send({ secret, grouped, otpauth });
     } catch (e) { return bad(reply, e); }
   });
 
@@ -113,7 +117,7 @@ export function registerSettings(api: FastifyInstance, ctx: HttpContext): void {
     try {
       const codes = auth.confirmTotpEnroll(user.username, code ?? '');
       recordAudit(db, { actor: user.username, action: 'totp-enable', result: 'ok' });
-      return reply.send({ codes });
+      return reply.header('cache-control', 'no-store').send({ codes });
     } catch (e) {
       recordAudit(db, {
         actor: user.username, action: 'totp-enable', result: 'fail', detail: (e as Error).message,
@@ -129,8 +133,21 @@ export function registerSettings(api: FastifyInstance, ctx: HttpContext): void {
     const { password } = (req.body ?? {}) as { password?: string };
     try {
       auth.disableTotp(user.username, password ?? '');
+      ctx.proxySessions.closeUser(user.username);
       recordAudit(db, { actor: user.username, action: 'totp-disable', result: 'ok' });
-      return reply.code(204).send();
+      return reply.clearCookie(SID, { path: '/' }).clearCookie(CSRF, { path: '/' }).code(204).send();
+    } catch (e) { return bad(reply, e); }
+  });
+
+  api.post(`${config.basePath}/api/me/totp/recovery-codes`, async (req, reply) => {
+    const user = ctx.guard(req, reply, { csrf: true, need: 'system:view' });
+    if (!user) return;
+    const { password, code } = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof password !== 'string' || password.length > 1024 || typeof code !== 'string' || code.length > 128) {
+      return reply.code(400).send({ error: '请输入当前口令和验证码或恢复码' });
+    }
+    try {
+      return reply.header('cache-control', 'no-store').send({ codes: auth.rotateRecoveryCodes(user.username, password, code, req.ip) });
     } catch (e) { return bad(reply, e); }
   });
 

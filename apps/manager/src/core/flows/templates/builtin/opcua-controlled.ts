@@ -91,7 +91,8 @@ export const controlledOpcuaRecipe: TemplateRecipe = {
     const points = normalizeOpcuaPoints(pointsOf(p));
     p.points = points;
     const raw = rawPointMappings(resolvePoints(points, p.serviceCode));
-    const scalarPoints = raw.points.map(point => ({ ...point, source: point.rawAlias, dataType: point.dataType === 'Boolean' ? 'boolean' : point.dataType === 'String' ? 'string' : 'number' }));
+    const scalarPoints = raw.points.map(point => ({ ...point, source: point.rawAlias, ...(point.dataType === 'Float' ? { float32: true } : {}),
+      dataType: point.dataType === 'Boolean' ? 'boolean' : point.dataType === 'String' ? 'string' : 'number' }));
     const flows = pipeline(p, 'OPC UA 安全采集与控制', 'opcua', url, [
       { id: 'connection', z: 'tab', type: 'tier0-opcua-connection', name: 'OPC UA 连接', endpoint: url,
         securityPolicy: p.securityPolicy, securityMode: p.securityMode, applicationUri: p.applicationUri,

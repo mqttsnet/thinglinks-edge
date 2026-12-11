@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue';
 import { api, ApiError } from '../../../api/client';
 import type { FlowTemplate, TemplateCategory } from '../../../api/types';
+import { t } from '../../../i18n/index.ts';
 
 export function useTemplateEditor(onSaved: () => void) {
   const visible = ref(false);
@@ -33,10 +34,10 @@ export function useTemplateEditor(onSaved: () => void) {
     try {
       const parsed: unknown = JSON.parse(await file.text());
       if (ticket !== fileGeneration) return;
-      if (!Array.isArray(parsed)) { fileError.value = '请选择 Node-RED 导出的流程 JSON 文件，顶层应当是数组。'; return; }
+      if (!Array.isArray(parsed)) { fileError.value = t('templates.editor.notArray'); return; }
       flows.value = parsed;
       if (!form.value.name) form.value.name = file.name.replace(/\.json$/i, '');
-    } catch { if (ticket === fileGeneration) fileError.value = '文件不是合法的 JSON，请检查后重新选择。'; }
+    } catch { if (ticket === fileGeneration) fileError.value = t('templates.editor.invalidJson'); }
   }
 
   async function save() {
@@ -49,7 +50,7 @@ export function useTemplateEditor(onSaved: () => void) {
       else await api.createTemplate({ ...metadata, ...(fromKind.value === 'instance'
         ? { instanceId: form.value.instanceId } : { content: flows.value }) });
       visible.value = false; onSaved();
-    } catch (e) { error.value = e instanceof ApiError ? e.message : '保存模板失败，请重试'; }
+    } catch (e) { error.value = e instanceof ApiError ? e.message : t('templates.editor.saveFailed'); }
     finally { busy.value = false; }
   }
   return { visible, busy, error, fileError, fileName, targetId, fromKind, form, canSave, open, pickFile, save };

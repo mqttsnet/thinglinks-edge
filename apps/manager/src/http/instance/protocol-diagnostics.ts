@@ -30,6 +30,26 @@ export function registerProtocolDiagnostics(api: FastifyInstance, ctx: HttpConte
       return diagnosticFailed(reply, error);
     }
   });
+  for (const protocol of ['s7', 'opcua', 'modbus-points', 'template'] as const) {
+    api.post(`${base}/${protocol}`, { bodyLimit: 131072 }, async (request, reply) => {
+      reply.header('cache-control', 'no-store');
+      const { id } = request.params as { id: string };
+      const user = ctx.guard(request, reply, { csrf: true, need: 'instance:operate', instance: id });
+      if (!user) return;
+      try {
+        const task = await service.startProtocol(id, protocol, request.body, user.username);
+        recordAudit(ctx.db, { actor: user.username, action: 'protocol-diagnostic.start', target: id, detail: task.id, result: 'accepted' });
+        return reply.code(202).send({ task });
+      } catch (error) { return diagnosticFailed(reply, error); }
+    });
+  }
+  api.post(`${base}/modbus-points/plan`, { bodyLimit: 131072 }, async (request, reply) => {
+    reply.header('cache-control', 'no-store');
+    const { id } = request.params as { id: string };
+    if (!ctx.guard(request, reply, { csrf: true, need: 'instance:operate', instance: id })) return;
+    try { return reply.send({ plan: service.planPoints(request.body) }); }
+    catch (error) { return diagnosticFailed(reply, error); }
+  });
   api.get(base, async (request, reply) => {
     reply.header('cache-control', 'no-store');
     const { id } = request.params as {

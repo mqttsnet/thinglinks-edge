@@ -21,6 +21,7 @@ import type { OutageLog } from '../core/cloud/outage.ts';
 import type { CloudRuntime } from '../core/cloud/runtime.ts';
 import type { CommandBridge } from '../core/cloud/commands/bridge.ts';
 import type { PresenceSynchronizer } from '../core/cloud/presence/synchronizer.ts';
+import type { DeviceIdentities } from '../core/edge/device-identity.ts';
 import { PresenceObservers } from '../core/edge/presence-observers/index.ts';
 import type { CloudConfigRepo } from '../core/cloud/config-repo.ts';
 import { UserRepo } from '../core/auth/user-repo.ts';
@@ -37,11 +38,21 @@ import { InstanceBusyError, type InstanceOperationGate } from '../core/instance/
 import type { ProxySessionRegistry } from '../core/instance/proxy-session-registry.ts';
 import type { InstanceAdminRuntime } from '../core/instance/admin-runtime.ts';
 import type { PlatformMigrationService } from '../core/nodes/platform-migration.ts';
+import type { DataPolicyService } from '../core/system/data-policy/service.ts';
+import type { AlertsService } from '../core/system/alerts/service.ts';
+import type { AgentTokenStore } from '../core/agent/tokens.ts';
+import type { PointAlarmService } from '../core/alarms/service.ts';
 
 export const SID = 'tle_sid';
 export const CSRF = 'tle_csrf';
 
 export interface ServerDeps {
+  dataPolicy?: DataPolicyService;
+  alerts?: AlertsService;
+  /** Agent 令牌（MCP）。未提供则不挂令牌管理与 MCP 端点 */
+  agentTokens?: AgentTokenStore;
+  /** 点位告警。未提供则不挂告警接口，采集也不求值 */
+  pointAlarms?: PointAlarmService;
   config: EdgeConfig;
   db: Db;
   auth: AuthService;
@@ -74,6 +85,8 @@ export interface ServerDeps {
   protocolDiagnostics?: ProtocolDiagnosticService | undefined;
   presence?: PresenceSynchronizer | undefined;
   presenceObservers?: PresenceObservers | undefined;
+  /** 设备编码归属。上云的三条路（数据、在线状态、命令声明）共用一份，冲突记录才看得全 */
+  deviceIdentities?: DeviceIdentities | undefined;
   /** 云对接参数仓储。留空表示这个部署不提供云配置界面（如单测装配） */
   cloudConfig?: CloudConfigRepo | undefined;
   /**
@@ -128,6 +141,7 @@ export interface HttpContext {
   cloud: CloudRuntime | undefined;
   presence: PresenceSynchronizer | undefined;
   presenceObservers: PresenceObservers;
+  deviceIdentities: DeviceIdentities | undefined;
   protocolDiagnostics: ProtocolDiagnosticService | undefined;
   cloudConfig: CloudConfigRepo | undefined;
   spool: Spool | undefined;
@@ -135,6 +149,8 @@ export interface HttpContext {
   outages: OutageLog | undefined;
   metrics: MetricsHistory | undefined;
   valueHistory: ValueHistory | undefined;
+  /** 点位告警；采集入口写完当前值后交给它求值 */
+  pointAlarms: PointAlarmService | undefined;
   db: Db;
   auth: AuthService;
   repo: InstanceRepo;
@@ -190,7 +206,7 @@ export function createContext(deps: ServerDeps): HttpContext {
   const users = new UserRepo(deps.db);
   const settings = new SettingsRepo(deps.db);
   const currentUser = (req: { cookies: Record<string, string | undefined> }) =>
-    auth.resolve(req.cookies[SID]);
+    auth.peek(req.cookies[SID]);
   const editorAccess = new EditorAccessStore({ credentialFor: id => {
     const credential = deps.repo.credentials(id)[0];
     const instance = deps.repo.get(id);
@@ -224,6 +240,7 @@ export function createContext(deps: ServerDeps): HttpContext {
     cloud: deps.cloud,
     presence: deps.presence,
     presenceObservers: deps.presenceObservers ?? new PresenceObservers(deps.db),
+    deviceIdentities: deps.deviceIdentities,
     protocolDiagnostics: deps.protocolDiagnostics,
     cloudConfig: deps.cloudConfig,
     spool: deps.spool,
@@ -231,6 +248,7 @@ export function createContext(deps: ServerDeps): HttpContext {
     outages: deps.outages,
     metrics: deps.metrics,
     valueHistory: deps.valueHistory,
+    pointAlarms: deps.pointAlarms,
     db: deps.db,
     auth,
     repo: deps.repo,
@@ -303,6 +321,7 @@ export function createContext(deps: ServerDeps): HttpContext {
           reply.code(403).send({ error: `权限不足：${opts.need} 于实例 ${opts.instance}` });
           return undefined;
         }
+        if (opts.csrf) auth.resolve(req.cookies[SID]);
         return user;
       }
 
@@ -310,6 +329,7 @@ export function createContext(deps: ServerDeps): HttpContext {
         reply.code(403).send({ error: `权限不足：${opts.need}` });
         return undefined;
       }
+      if (opts.csrf) auth.resolve(req.cookies[SID]);
       return user;
     },
     fail: (reply, e) => reply

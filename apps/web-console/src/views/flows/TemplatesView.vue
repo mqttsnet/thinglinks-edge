@@ -1,88 +1,98 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { NAlert, NButton, NCard, NEmpty, NPopconfirm, NSpace, NSpin, NTag, useMessage } from 'naive-ui';
+import { NAlert, NButton, NEmpty, NPopconfirm, NSpace, NSpin, NTag, useMessage } from 'naive-ui';
 import { ApiError } from '../../api/client';
 import { can } from '../../api/permissions';
 import type { FlowTemplate } from '../../api/types';
 import { localTime } from '../../api/datetime';
-import { categoryLabel, configurableTemplate, isBuiltin } from './template-model';
+import { configurableTemplate, groupByCategory, isBuiltin } from './template-model';
 import { useTemplateLibrary } from './composables/useTemplateLibrary';
 import TemplateFilters from './components/TemplateFilters.vue';
 import TemplateEditDialog from './components/TemplateEditDialog.vue';
 import TemplateDeployDialog from './components/TemplateDeployDialog.vue';
 import RefreshButton from '../../components/RefreshButton.vue';
+import { t } from '../../i18n/index.ts';
 const message = useMessage();
 const { templates, instances, loading, error, instanceError, filters, filtered, protocolOptions, refresh, remove, download } = useTemplateLibrary();
 const manage = computed(() => can('template:manage'));
 const editor = ref<InstanceType<typeof TemplateEditDialog>>();
 const deployer = ref<InstanceType<typeof TemplateDeployDialog>>();
+const groups = computed(() => groupByCategory(filtered.value));
+function protocolLabel(id: string) { return protocolOptions.value.find((option) => option.value === id)?.label ?? id.toUpperCase(); }
 function sourceLabel(template: FlowTemplate) {
-  if (template.derivedFrom) return `内置模板副本 · ${template.derivedFrom.revision}`;
-  return template.source === 'upload' ? '文件导入' : instances.value.find((item) => item.id === template.source)?.name ?? template.source;
+  if (template.derivedFrom) return t('templates.library.builtinCopy', { revision: template.derivedFrom.revision });
+  return template.source === 'upload' ? t('templates.library.fileImport') : instances.value.find((item) => item.id === template.source)?.name ?? template.source;
 }
 function controlLabel(template: FlowTemplate): string {
   if (!isBuiltin(template)) return '';
   const field = template.parameters?.find(item => item.key === 'downlinkEnabled');
-  return field ? (field.disabledReason ? '仅采集' : '可选控制') : '';
+  return field ? t(field.disabledReason ? 'templates.library.collectOnly' : 'templates.library.optionalControl') : '';
 }
 async function downloadTemplate(template: FlowTemplate) {
   try { await download(template); }
-  catch (e) { message.error(e instanceof ApiError ? e.message : '下载失败'); }
+  catch (e) { message.error(e instanceof ApiError ? e.message : t('templates.library.downloadFailed')); }
 }
 async function deleteTemplate(template: FlowTemplate) {
-  try { await remove(template); message.success('模板已删除'); }
-  catch (e) { message.error(e instanceof ApiError ? e.message : '删除失败'); }
+  try { await remove(template); message.success(t('templates.library.deleted')); }
+  catch (e) { message.error(e instanceof ApiError ? e.message : t('templates.library.deleteFailed')); }
 }
-async function saved() { message.success('模板已保存'); await refresh(); }
+async function saved() { message.success(t('templates.library.saved')); await refresh(); }
 onMounted(refresh);
 </script>
 
 <template>
   <div class="page">
     <div class="bar">
-      <div><h2>流程模板</h2><p class="sub">按协议选择采集方案，配置设备和点位后部署到实例</p></div>
-      <NSpace><RefreshButton :loading="loading" label="刷新模板" @click="refresh" />
-        <NButton v-if="manage" type="primary" size="small" @click="editor?.open()">新建模板</NButton></NSpace>
+      <h2>{{ t('templates.library.title') }}</h2>
+      <NSpace><RefreshButton :loading="loading" :label="t('templates.library.refresh')" @click="refresh" />
+        <NButton v-if="manage" type="primary" size="small" @click="editor?.open()">{{ t('templates.library.create') }}</NButton></NSpace>
     </div>
     <TemplateFilters v-model:value="filters" :protocols="protocolOptions" />
     <NAlert v-if="error" type="error" :bordered="false" class="notice">{{ error }}</NAlert>
     <NAlert v-if="instanceError" type="warning" :bordered="false" class="notice">{{ instanceError }}</NAlert>
     <NSpin :show="loading">
-      <NEmpty v-if="!loading && !filtered.length" class="empty" :description="templates.length ? '没有符合筛选条件的模板' : '还没有流程模板'">
-        <template #extra><p class="sub">{{ templates.length ? '调整搜索词、来源或分类后重试。' : '可以从运行中的实例导出流程，或导入 Node-RED 流程文件。' }}</p></template>
+      <NEmpty v-if="!loading && !filtered.length" class="empty" :description="t(templates.length ? 'templates.library.emptyFiltered' : 'templates.library.empty')">
+        <template #extra><p class="sub">{{ t(templates.length ? 'templates.library.emptyFilteredHint' : 'templates.library.emptyHint') }}</p></template>
       </NEmpty>
-      <div v-else class="list">
-        <NCard v-for="template in filtered" :key="template.id" :bordered="false">
-          <div class="template-heading">
-            <div class="identity"><h3>{{ template.name }}</h3>
-              <NTag size="small" :type="isBuiltin(template) ? 'info' : 'default'" :bordered="false">{{ isBuiltin(template) ? '内置' : '我的模板' }}</NTag>
-              <NTag size="small" :bordered="false">{{ categoryLabel(template.category) }}</NTag>
-              <NTag v-for="protocol in template.protocols" :key="protocol" size="small" :bordered="false">{{ protocol }}</NTag>
-              <NTag v-if="controlLabel(template)" size="small" :bordered="false">{{ controlLabel(template) }}</NTag>
-            </div>
-            <NSpace :size="8" class="actions">
-              <NButton v-if="!isBuiltin(template)" size="tiny" secondary @click="downloadTemplate(template)">下载</NButton>
-              <template v-if="manage && !isBuiltin(template)">
-                <NButton size="tiny" secondary @click="editor?.open(template)">编辑信息</NButton>
-                <NPopconfirm @positive-click="deleteTemplate(template)">
-                  <template #trigger><NButton size="tiny" secondary type="error">删除</NButton></template>
-                  删除模板「{{ template.name }}」？已部署的流程不受影响。
-                </NPopconfirm>
-              </template>
-              <NButton size="tiny" type="primary" @click="deployer?.open(template)">{{ configurableTemplate(template) ? '配置与部署' : '套用到实例' }}</NButton>
-            </NSpace>
+      <div v-else class="groups">
+        <section v-for="group in groups" :key="group.category" class="group">
+          <h3 class="group-title">{{ group.label }}<span>{{ group.items.length }}</span></h3>
+          <div class="grid">
+            <article v-for="template in group.items" :key="template.id" class="card">
+              <header class="card-head">
+                <h4>{{ template.name }}</h4>
+                <NTag size="small" :type="isBuiltin(template) ? 'info' : 'default'" :bordered="false">{{ t(isBuiltin(template) ? 'templates.library.builtin' : 'templates.library.mine') }}</NTag>
+              </header>
+              <div v-if="template.protocols?.length || controlLabel(template)" class="tags">
+                <NTag v-for="protocol in template.protocols" :key="protocol" size="small" :bordered="false">{{ protocolLabel(protocol) }}</NTag>
+                <NTag v-if="controlLabel(template)" size="small" :bordered="false">{{ controlLabel(template) }}</NTag>
+              </div>
+              <p v-if="template.description" class="description" :title="template.description">{{ template.description }}</p>
+              <div class="meta">
+                <span>{{ t('templates.common.counts', { nodes: template.nodeCount, tabs: template.tabCount }) }}</span>
+                <span v-if="isBuiltin(template)">{{ t('templates.library.version', { revision: template.revision ?? '—' }) }}</span>
+                <template v-else><span>{{ t('templates.library.source', { source: sourceLabel(template) }) }}</span><span>{{ template.createdBy }} · {{ localTime(template.createdAt) }}</span></template>
+                <span v-if="template.requirements?.length">{{ t('templates.library.requirements', { count: template.requirements.length }) }}</span>
+              </div>
+              <NAlert v-if="template.warnings.length" type="warning" :bordered="false" class="notice">
+                {{ t('templates.library.credentialWarning', { warnings: template.warnings.join(t('templates.common.semicolon')) }) }}
+              </NAlert>
+              <footer class="card-foot">
+                <NButton size="small" type="primary" @click="deployer?.open(template)">{{ t(configurableTemplate(template) ? 'templates.library.configureAndDeploy' : 'templates.library.applyToInstance') }}</NButton>
+                <NSpace v-if="!isBuiltin(template)" :size="4">
+                  <NButton size="small" quaternary @click="downloadTemplate(template)">{{ t('common.download') }}</NButton>
+                  <template v-if="manage">
+                    <NButton size="small" quaternary @click="editor?.open(template)">{{ t('common.edit') }}</NButton>
+                    <NPopconfirm @positive-click="deleteTemplate(template)">
+                      <template #trigger><NButton size="small" quaternary type="error">{{ t('common.delete') }}</NButton></template>
+                      {{ t('templates.library.deleteConfirm', { name: template.name }) }}
+                    </NPopconfirm>
+                  </template>
+                </NSpace>
+              </footer>
+            </article>
           </div>
-          <p v-if="template.description" class="description">{{ template.description }}</p>
-          <div class="meta">
-            <span>{{ template.nodeCount }} 个节点 · {{ template.tabCount }} 张流程图</span>
-            <span v-if="isBuiltin(template)">模板版本 {{ template.revision ?? '—' }}</span>
-            <template v-else><span>来源 {{ sourceLabel(template) }}</span><span>{{ template.createdBy }} · {{ localTime(template.createdAt) }}</span></template>
-            <span v-if="template.requirements?.length">需准备 {{ template.requirements.length }} 个组件</span>
-          </div>
-          <NAlert v-if="template.warnings.length" type="warning" :bordered="false" class="notice">
-            节点内容可能含固定凭据，分发前请核对：{{ template.warnings.join('；') }}
-          </NAlert>
-        </NCard>
+        </section>
       </div>
     </NSpin>
     <TemplateEditDialog ref="editor" :instances="instances" :protocols="protocolOptions" @saved="saved" />
@@ -93,14 +103,22 @@ onMounted(refresh);
 <style scoped>
 .page { padding: 4px 0; }
 .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-h2 { margin: 0; font-size: 22px; }
-.sub { color: var(--text-2); font-size: 13px; margin: 4px 0 0; }
-.list { display: flex; flex-direction: column; gap: 12px; }
-.template-heading { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.identity { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-h3 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
-.description { color: var(--text-2); margin: 12px 0; overflow-wrap: anywhere; }
-.meta { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 12px; color: var(--text-2); }
-.notice { margin: 12px 0; overflow-wrap: anywhere; }
+h2 { margin: 0; font-size: var(--fs-xl); }
+.sub { color: var(--text-2); font-size: var(--fs-sm); margin: 4px 0 0; }
+.groups { display: flex; flex-direction: column; gap: 24px; }
+.group-title { display: flex; align-items: baseline; gap: 8px; margin: 0 0 12px; font-size: var(--fs-md); }
+.group-title span { color: var(--muted); font-size: var(--fs-xs); font-weight: 400; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
+.card { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); transition: border-color .15s; }
+.card:hover { border-color: var(--input-border); }
+.card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+h4 { margin: 0; font-size: var(--fs-md); font-weight: 600; overflow-wrap: anywhere; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.description { margin: 0; color: var(--text-2); font-size: var(--fs-sm); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.meta { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: var(--fs-xs); color: var(--muted); }
+.card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 4px; }
+.notice { margin: 0; overflow-wrap: anywhere; }
+.page > .notice { margin: 12px 0; }
 .empty { padding: 48px 16px; }
+@media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
 </style>

@@ -1,12 +1,34 @@
-import type { ApplyPreview, FlowTemplate, TemplateApplyOptions, TemplateDeployMode, TemplateParameter } from '../../api/types.ts';
+import type { ApplyPreview, FlowTemplate, TemplateApplyOptions, TemplateCategory, TemplateDeployMode, TemplateParameter } from '../../api/types.ts';
+import { t, type Key } from '../../i18n/index.ts';
 
-export const categoryOptions = [
-  { label: '工业采集', value: 'industrial' }, { label: '网络设备', value: 'network' },
-  { label: '楼宇自动化', value: 'building' }, { label: '电力规约', value: 'power' },
-  { label: '自定义', value: 'custom' },
-];
+const categoryKeys: Record<TemplateCategory, Key> = {
+  industrial: 'templates.category.industrial', network: 'templates.category.network',
+  building: 'templates.category.building', power: 'templates.category.power',
+  environment: 'templates.category.environment',
+  custom: 'templates.category.custom',
+};
+const categoryValues = Object.keys(categoryKeys) as TemplateCategory[];
+/** A function so labels follow the display language; call it in render or computed. */
+export function categoryOptions(): { label: string; value: TemplateCategory }[] {
+  return categoryValues.map((value) => ({ label: t(categoryKeys[value]), value }));
+}
 export function categoryLabel(category?: string): string {
-  return categoryOptions.find((item) => item.value === (category ?? 'custom'))?.label ?? category ?? '自定义';
+  const value = category ?? 'custom';
+  return (categoryValues as string[]).includes(value) ? t(categoryKeys[value as TemplateCategory]) : value;
+}
+export interface TemplateGroup { category: string; label: string; items: FlowTemplate[] }
+/** Catalogue order first; a category this console does not know yet is kept, after the known ones. */
+export function groupByCategory(templates: FlowTemplate[]): TemplateGroup[] {
+  const groups = new Map<string, FlowTemplate[]>();
+  for (const template of templates) {
+    const category = template.category ?? 'custom';
+    groups.set(category, [...(groups.get(category) ?? []), template]);
+  }
+  const known: string[] = categoryValues;
+  const rank = (category: string) => { const index = known.indexOf(category); return index < 0 ? known.length : index; };
+  return [...groups.entries()]
+    .sort(([a], [b]) => rank(a) - rank(b))
+    .map(([category, items]) => ({ category, label: categoryLabel(category), items }));
 }
 export function isBuiltin(template: FlowTemplate): boolean {
   return template.origin === 'builtin' || template.id.startsWith('builtin:');
@@ -93,9 +115,9 @@ export function templateApplyOptions(
   return { mode, ...(parameterEditingAllowed(template, source) ? { parameters } : {}), ...(expectedRevision ? { expectedRevision } : {}) };
 }
 export function deploymentFeedback(preview: ApplyPreview, eligible: boolean, applying: boolean) {
-  if (applying) return { type: 'info' as const, text: '正在部署，请稍候' };
-  if (!eligible) return { type: 'warning' as const, text: '部署条件尚未满足' };
+  if (applying) return { type: 'info' as const, text: t('templates.deploy.deploying') };
+  if (!eligible) return { type: 'warning' as const, text: t('templates.deploy.notEligible') };
   return preview.compat.checked && preview.compat.ok
-    ? { type: 'success' as const, text: '部署检查通过' }
-    : { type: 'warning' as const, text: '可继续部署，请核对以下提示' };
+    ? { type: 'success' as const, text: t('templates.deploy.checkPassed') }
+    : { type: 'warning' as const, text: t('templates.deploy.reviewNotes') };
 }

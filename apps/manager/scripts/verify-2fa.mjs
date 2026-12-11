@@ -104,8 +104,11 @@ async function main() {
   check('响应带服务端时间，界面据此算时钟偏差', typeof s0.serverTime === 'string'
         && Math.abs(Date.now() - new Date(s0.serverTime).getTime()) < 60_000);
 
-  const putSettings = (body, h = H) =>
-    fetch(`${B}/api/settings`, { method: 'PUT', headers: h, body: JSON.stringify(body) });
+  const putSettings = async (body, h = H) => {
+    const current = await (await fetch(`${B}/api/settings`, { headers: h })).json();
+    return fetch(`${B}/api/settings`, { method: 'PUT', headers: h,
+      body: JSON.stringify({ ...body, expectedRevision: current.settings?.revision }) });
+  };
 
   const badSetting = await putSettings({ sessionIdleMin: 1 });
   check('越界的会话上限被拒（1 分钟会让人点两下就被踢出去）',
@@ -194,9 +197,7 @@ async function main() {
   const H2 = { cookie, 'content-type': 'application/json', 'x-csrf-token': csrf };
 
   // ── 6. 强制全员开启：没绑的人被卡在哪里 ───────────────
-  await fetch(`${B}/api/settings`, {
-    method: 'PUT', headers: H2, body: JSON.stringify({ require2fa: true }),
-  });
+  await putSettings({ require2fa: true }, H2);
 
   const opsAfter = await post('/api/login', { username: 'ops', password: 'ops-verify-pass-01' });
   const opsAfterBody = await opsAfter.json();

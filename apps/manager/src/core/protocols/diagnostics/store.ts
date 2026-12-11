@@ -1,6 +1,9 @@
 import type { Db } from '../../db.ts';
-import { DiagnosticError, type DiagnosticFailure, type ModbusDiagnosticConnection, type ProtocolDiagnosticTask } from './types.ts';
-export interface DiagnosticRecord extends ProtocolDiagnosticTask {
+import { DiagnosticError, type DiagnosticFailure, type DiagnosticConnection, type DiagnosticProtocol, type AnyDiagnosticResult, type AnyProtocolDiagnosticTask, type ProtocolDiagnosticTask } from './types.ts';
+export interface DiagnosticRecord extends Omit<ProtocolDiagnosticTask, 'protocol' | 'connection' | 'result'> {
+  protocol: DiagnosticProtocol;
+  connection: DiagnosticConnection;
+  result?: AnyDiagnosticResult;
   readerId: string;
   generation: string;
   runtimeId: string;
@@ -16,7 +19,8 @@ export interface DiagnosticRecord extends ProtocolDiagnosticTask {
   claimAt: number;
 }
 type NewRecord = Pick<DiagnosticRecord, 'id' | 'instanceId' | 'readerId' | 'generation' | 'deadline' | 'fingerprint' | 'nodeIds'> & {
-  connection: ModbusDiagnosticConnection;
+  connection: DiagnosticConnection;
+  protocol?: DiagnosticProtocol;
 };
 export class ProtocolDiagnosticStore {
   private readonly db: Db;
@@ -40,7 +44,7 @@ export class ProtocolDiagnosticStore {
       };
       if (count.n >= this.maxOutstanding || this.unfinished().some(row => row.instanceId === input.instanceId))
         throw new DiagnosticError('DIAGNOSTIC_BUSY', '仍有试读或未清理连接，请等待完成或先重试清理。', 409);
-      const record: DiagnosticRecord = { ...input, protocol: 'modbus-tcp', state: 'preparing', cleanup: 'pending', createdAt: this.now(), runtimeId: '', flowId: '', deployAttempted: false, deployVerified: false, outcome: '', leaseHash: '', leaseDeadline: 0, claimAt: 0 };
+      const record: DiagnosticRecord = { ...input, protocol: input.protocol ?? 'modbus-tcp', state: 'preparing', cleanup: 'pending', createdAt: this.now(), runtimeId: '', flowId: '', deployAttempted: false, deployVerified: false, outcome: '', leaseHash: '', leaseDeadline: 0, claimAt: 0 };
       this.db.prepare('INSERT INTO protocol_diagnostic(id,instance_id,cleanup,created_at,record_json) VALUES(?,?,?,?,?)').run(record.id, record.instanceId, record.cleanup, record.createdAt, JSON.stringify(record));
       this.db.prepare("DELETE FROM protocol_diagnostic WHERE cleanup='done' AND id NOT IN (SELECT id FROM protocol_diagnostic WHERE cleanup='done' ORDER BY created_at DESC LIMIT ?)").run(this.historyLimit);
       return record;
@@ -65,11 +69,11 @@ export class ProtocolDiagnosticStore {
       record_json: string;
     }[]).map(row => JSON.parse(row.record_json) as DiagnosticRecord);
   }
-  dto(id: string): ProtocolDiagnosticTask {
+  dto(id: string): AnyProtocolDiagnosticTask {
     const row = this.get(id);
     if (!row)
       throw new DiagnosticError('TASK_NOT_FOUND', '试读任务不存在。', 404);
-    return { id: row.id, instanceId: row.instanceId, protocol: row.protocol, connection: row.connection, state: row.state, cleanup: row.cleanup, deadline: row.deadline, createdAt: row.createdAt, ...(row.finishedAt === undefined ? {} : { finishedAt: row.finishedAt }), ...(row.result ? { result: row.result } : {}), ...(row.error ? { error: row.error } : {}) };
+    return { id: row.id, instanceId: row.instanceId, protocol: row.protocol, connection: row.connection, state: row.state, cleanup: row.cleanup, deadline: row.deadline, createdAt: row.createdAt, ...(row.finishedAt === undefined ? {} : { finishedAt: row.finishedAt }), ...(row.result ? { result: row.result } : {}), ...(row.error ? { error: row.error } : {}) } as AnyProtocolDiagnosticTask;
   }
   /** Called only after the trusted removal adapter proves all owned resources absent. */
   settlePurgedInstance(instanceId: string): void {
@@ -79,7 +83,7 @@ export class ProtocolDiagnosticStore {
       }
     })();
   }
-  list(instanceId: string): ProtocolDiagnosticTask[] {
+  list(instanceId: string): AnyProtocolDiagnosticTask[] {
     return (this.db.prepare("SELECT id FROM protocol_diagnostic WHERE instance_id=? ORDER BY CASE WHEN cleanup='done' THEN 1 ELSE 0 END, created_at DESC,rowid DESC LIMIT 20").all(instanceId) as {
       id: string;
     }[]).map(row => this.dto(row.id));

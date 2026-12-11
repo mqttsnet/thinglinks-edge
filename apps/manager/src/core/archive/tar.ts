@@ -232,6 +232,31 @@ export function tarArchive(entries: TarEntry[], options: TarOptions = {}): Buffe
   ]);
 }
 
+/** Metadata prefix for a streamed member; caller writes exactly size bytes and padding. */
+export function tarEntryPrefix(entry: Omit<TarEntry, 'content'>, size: number): Buffer {
+  if (!Number.isSafeInteger(size) || size < 0 || size > 0o77777777777) throw new Error('tar 条目大小超出格式范围');
+  if (entry.symlink !== undefined && size !== 0) throw new Error('符号链接不能含内容');
+  const prefix = tarMember(entry.name, Buffer.alloc(0), entry, entry.symlink);
+  const header = prefix.subarray(prefix.length - BLOCK);
+  writeOctal(header, 124, 12, size);
+  header.fill(0x20, 148, 156);
+  let sum = 0; for (const byte of header) sum += byte;
+  header.write(sum.toString(8).padStart(6, '0'), 148); header[154] = 0; header[155] = 0x20;
+  return prefix;
+}
+
+/** Shared bounded metadata decoder for the file-backed backup reader. */
+export function parseTarBlock(header: Buffer): { name: string; size: number; mode: number; type: string; link: string } {
+  if (header.length !== BLOCK) throw new Error('tar 头被截断');
+  const checksum = readOctalField(header, 148, 8, 'checksum');
+  const check = Buffer.from(header); check.fill(0x20, 148, 156);
+  if (check.reduce((sum, value) => sum + value, 0) !== checksum) throw new Error('tar 校验和不符');
+  const leaf = readTextField(header, 0, 100);
+  const prefix = readTextField(header, 257, 6) === 'ustar' ? readTextField(header, 345, 155) : '';
+  return { name: prefix ? `${prefix}/${leaf}` : leaf, size: readOctalField(header, 124, 12, 'size'),
+    mode: readOctalField(header, 100, 8, 'mode'), type: String.fromCharCode(header[156]!), link: readTextField(header, 157, 100) };
+}
+
 // `ignoreBOM: true` means U+FEFF is ordinary path/key content and is not stripped.
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -243,7 +268,7 @@ function decodePaxText(bytes: Buffer, label: string): string {
   }
 }
 
-function parsePaxHeader(content: Buffer): { path?: string; linkpath?: string } {
+export function parsePaxHeader(content: Buffer): { path?: string; linkpath?: string } {
   if (content.length === 0 || content.length > PAX_HEADER_BYTES) {
     throw new Error(`PAX header 大小非法或超过 ${PAX_HEADER_BYTES} 字节`);
   }
@@ -273,7 +298,7 @@ function parsePaxHeader(content: Buffer): { path?: string; linkpath?: string } {
     if (equals <= 0) throw new Error('PAX record 缺少 key=value');
     const keyBytes = payload.subarray(0, equals);
     const valueBytes = payload.subarray(equals + 1);
-    if (keyBytes.includes(0) || valueBytes.includes(0)) throw new Error('PAX record 含 NUL');
+    if (keyBytes.includes(0)) throw new Error('PAX record 含 NUL');
     const key = decodePaxText(keyBytes, 'key');
     if (
       keyBytes.length > PAX_KEY_BYTES
@@ -281,14 +306,16 @@ function parsePaxHeader(content: Buffer): { path?: string; linkpath?: string } {
     ) throw new Error('PAX record key 非法');
     if (key === 'path' || key === 'linkpath') {
       if ((key === 'path' ? path : linkpath) !== undefined) throw new Error(`PAX ${key} 重复`);
+      if (valueBytes.includes(0)) throw new Error('PAX record 含 NUL');
       if (valueBytes.length === 0 || valueBytes.length > PAX_PATH_BYTES) {
         throw new Error('PAX path 大小非法');
       }
       if (key === 'path') path = decodePaxText(valueBytes, 'path');
       else linkpath = decodePaxText(valueBytes, 'linkpath');
     }
-    // 未使用的安全 key 仍经过长度/NUL/UTF-8 校验，再有界忽略。
-    else decodePaxText(valueBytes, `value ${key}`);
+    // 其它 key 只校验 key 本身与 record 长度，值按不透明字节有界忽略：
+    // bsdtar/star 的 SCHILY.xattr.* 写入原始 xattr 字节（可含 NUL、非 UTF-8），
+    // 而 record 按十进制长度分帧，值里的任何字节都无法影响后续 record 的边界。
     offset = end;
   }
   return { ...(path === undefined ? {} : { path }), ...(linkpath === undefined ? {} : { linkpath }) };

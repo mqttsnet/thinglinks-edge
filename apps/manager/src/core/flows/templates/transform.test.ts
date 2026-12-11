@@ -135,3 +135,45 @@ test('one OPC UA variable notification may feed mappings in several services', (
     { serviceCode: 'environment', values: { value: 25 } }, { serviceCode: 'alarm', values: { value: 250 } },
   ]);
 });
+
+test('scale and offset results drop binary floating-point tails without touching unscaled values', () => {
+  const r = run('json', { a: 237, b: 1, c: 0.1 + 0.2, d: 123456789.123 }, [
+    point({ source: 'a', property: 'a', scale: 0.1 }), point({ source: 'b', property: 'b', scale: 0.1, offset: 0.2 }),
+    point({ source: 'c', property: 'c' }), point({ source: 'd', property: 'd', scale: 0.001 }),
+  ]);
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(JSON.parse(JSON.stringify(r.result.payload)), { a: 23.7, b: 0.3, c: 0.30000000000000004, d: 123456.789123 });
+});
+
+test('skipMissing drops only absent sources, still rejects bad values and needs at least one value', () => {
+  const exec = (payload: unknown, points: Record<string, unknown>[], skipMissing?: boolean) => {
+    const errors: string[] = [];
+    const script = transformScript({ format: 'json', points, nodeId: 'ups-1', serviceCode: 'env', ...(skipMissing ? { skipMissing: true as const } : {}) });
+    const result = runInNewContext(`(function(msg,node){${script}})(msg,node)`, { msg: { payload }, Buffer, node: { error: (s: string) => errors.push(s) } });
+    return { result, errors };
+  };
+  const points = [point({ source: 'raw_0', property: 'charge' }), point({ source: 'raw_1', property: 'load' })];
+  assert.equal(transformScript({ format: 'json', points, nodeId: 'a', serviceCode: 'b' }).includes('skipMissing'), true);
+  assert.equal(transformScript({ format: 'json', points, nodeId: 'a', serviceCode: 'b' }).includes('"skipMissing"'), false);
+  const partial = exec({ raw_0: 87 }, points, true);
+  assert.deepEqual(partial.errors, []);
+  assert.deepEqual(JSON.parse(JSON.stringify(partial.result.payload)), { charge: 87 });
+  assert.match(exec({ raw_0: 87 }, points).errors[0]!, /缺少配置的源字段/);
+  assert.match(exec({}, points, true).errors[0]!, /没有返回任何已配置的点位/);
+  assert.match(exec({ raw_0: 'n/a' }, points, true).errors[0]!, /点位不是有限数值/);
+  assert.match(exec({ __proto__: null, raw_0: 1 }, [point({ source: '__proto__', property: 'x' })], true).errors[0]!, /缺少配置的源字段/);
+});
+
+test('float32 sources report the shortest decimal that is the same float32; doubles stay untouched', () => {
+  const real = Buffer.alloc(4); real.writeFloatBE(21.3, 0);
+  const [hi, lo] = [real.readUInt16BE(0), real.readUInt16BE(2)];
+  assert.equal(run('registers', [hi, lo], [point({ source: '0', dataType: 'float32be' })]).result.payload.temp, 21.3);
+  assert.equal(run('registers', [lo, hi], [point({ source: '0', dataType: 'float32swap' })]).result.payload.temp, 21.3);
+  const le = Buffer.alloc(4); le.writeFloatLE(-0.1, 0);
+  assert.equal(run('binary', le, [point({ source: '0', dataType: 'float32le' })]).result.payload.temp, -0.1);
+  assert.equal(run('registers', [hi, lo], [point({ source: '0', dataType: 'float32be', scale: 10 })]).result.payload.temp, 213);
+  const json = run('json', { a: Math.fround(21.3), b: Math.fround(21.3), c: 0.1 + 0.2 }, [
+    point({ source: 'a', property: 'a', float32: true }), point({ source: 'b', property: 'b' }), point({ source: 'c', property: 'c', float32: true }),
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(json.result.payload)), { a: 21.3, b: 21.299999237060547, c: 0.30000000000000004 });
+});

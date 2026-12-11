@@ -129,6 +129,21 @@ if(msg.nodeId===config.nodeId&&config.serviceCodes.includes(msg.serviceId)&&s.ac
 }
 return null;`;
 
+const CONFIG_PREFIX = 'const config=';
+
+/** The device a generated presence Function observes, read from its own config line; other nodes return undefined. */
+export function presenceObserverDevice(node: FlowNode): string | undefined {
+  const func = node['func'];
+  if (node.type !== 'function' || typeof func !== 'string' || !func.startsWith(CONFIG_PREFIX) || !func.includes('/api/edge/observers/')) return undefined;
+  // JSON.stringify escapes newlines, so the first ";\n" ends the config literal.
+  const end = func.indexOf(';\n');
+  try {
+    const config: unknown = JSON.parse(func.slice(CONFIG_PREFIX.length, end));
+    const nodeId = config && typeof config === 'object' ? (config as { nodeId?: unknown }).nodeId : undefined;
+    return typeof nodeId === 'string' ? nodeId : undefined;
+  } catch { return undefined; }
+}
+
 /** Native observation remains protocol-specific; state transport and runtime fencing are shared. */
 export function presenceFlow(config: PresenceFlowConfig): FlowNode[] {
   if (!/^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/.test(config.nodeId)) {
@@ -142,7 +157,7 @@ export function presenceFlow(config: PresenceFlowConfig): FlowNode[] {
   if (serviceCodes.length > MAX_TEMPLATE_SERVICES) throw new TemplateError(`单个采集模板最多映射 ${MAX_TEMPLATE_SERVICES} 个服务`);
   const runtimeConfig = { nodeId: config.nodeId, serviceCode: serviceCodes[0]!, serviceCodes, maxPoints: MAX_TEMPLATE_POINTS, protocol: config.protocol, changesOnly: config.changesOnly === true, failureWindowMs: config.failureWindowMs, silenceTimeoutMs: config.silenceTimeoutMs ?? 0, httpResponse: config.httpResponse === true };
   const nodes: FlowNode[] = [
-    { id: 'presence', type: 'function', z: 'tab', name: '采集状态与变化上报', func: `const config=${JSON.stringify(runtimeConfig)};\nconst observe=msg=>{${observationScript(config.protocol)}};\n${BODY}`, initialize: INITIALIZE, finalize: FINALIZE, outputs: config.httpResponse ? 3 : 2, timeout: 1, noerr: 0, libs: [], x: 650, y: 240, wires: config.httpResponse ? [['device'], ['presence-http'], ['response']] : [['device'], ['presence-http']] },
+    { id: 'presence', type: 'function', z: 'tab', name: '采集状态与变化上报', func: `${CONFIG_PREFIX}${JSON.stringify(runtimeConfig)};\nconst observe=msg=>{${observationScript(config.protocol)}};\n${BODY}`, initialize: INITIALIZE, finalize: FINALIZE, outputs: config.httpResponse ? 3 : 2, timeout: 1, noerr: 0, libs: [], x: 650, y: 240, wires: config.httpResponse ? [['device'], ['presence-http'], ['response']] : [['device'], ['presence-http']] },
     { id: 'presence-tick', type: 'inject', z: 'tab', name: '维护采集状态观察', props: [{ p: '_tlePresenceTick', v: 'true', vt: 'bool' }], repeat: '1', crontab: '', once: true, onceDelay: 0.1, x: 160, y: 460, wires: [['presence']] },
     { id: 'presence-status', type: 'status', z: 'tab', name: '现场协议连接状态', scope: config.sourceIds, x: 160, y: 540, wires: [['presence-source']] },
     { id: 'presence-errors', type: 'catch', z: 'tab', name: '现场协议连接异常', scope: config.sourceIds, uncaught: false, x: 160, y: 600, wires: [['presence-source']] },

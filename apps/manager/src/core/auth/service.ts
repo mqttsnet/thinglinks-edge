@@ -5,8 +5,12 @@
  *   口令明文写死在源码、WebSocket 完全无鉴权、containerId 未校验归属。
  */
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import type { Db } from '../db.ts';
-import { hashPassword, verifyPassword, encryptSecret, decryptSecret } from './crypto.ts';
+import { recordAudit, type Db } from '../db.ts';
+import {
+  hashPassword, verifyPassword, verifyPasswordAsync, encryptSecret, decryptSecret,
+  PasswordGate, PasswordBusyError, type PasswordHash,
+} from './crypto.ts';
+import { FailureCounter, FAILURE_CAPACITY, type FailureLimit } from './throttle.ts';
 import { SettingsRepo } from './settings.ts';
 import {
   generateSecret, verifyTotp, otpauthUrl, groupSecret,
@@ -65,22 +69,21 @@ interface Session {
  *
  * ⚠ 部署在**不透传 `X-Forwarded-For`** 的反代后面时，所有请求看起来同源，
  * 这里会退化回按账号锁定（也就是上面那个 DoS 按钮又回来了）。
- * 那种部署必须在反代上开启 XFF —— Fastify 这边已经开了 trustProxy。
+ * 那种部署必须在反代上开启 XFF，并在 Manager 上用 `TRUST_PROXY` 写明代理地址（app.ts `trustProxySetting`，留空时不信任转发头）。
  */
 /*
  * 登录失败阈值与锁定时长由「系统设置」定（`system_setting` 表），
  * 默认值写在 `settings.ts` 的 DEFAULTS 里（5 次 / 5 分钟），本文件不再留副本 ——
  * 两处各存一份必然漂移，而漂移的表现是「界面上改了阈值但不生效」。
  */
-/** 没到阈值时计数的有效期：超过这么久没再失败就重新计 */
-const FAILURE_WINDOW_MS = 15 * 60_000;
 /**
- * 失败记录的条数上限。
+ * 单个来源（IP）在计数窗口内允许的失败次数 = 单账号上限 × 这个倍数。
  *
- * 这张表的键有一半来自请求（用户名随便填），不设上限就是一个
- * 「随便发请求就能把 Manager 内存吃穿」的口子 —— 边缘盒子常常只有 1~2G。
+ * 只按「IP + 用户名」计数时，一个客户端换着用户名试就永远不会被锁，
+ * 每次还都要算一遍 scrypt。按来源再计一层，换用户名也逃不掉；
+ * 倍数留出余量，是为了同一出口 IP 后面的几个人各自输错几次不至于互相连坐。
  */
-const MAX_FAILURE_KEYS = 4096;
+export const SOURCE_FAILURE_FACTOR = 4;
 /**
  * 用户名不存在时拿来空跑一次校验的假哈希。
  *
@@ -95,14 +98,6 @@ const DUMMY_HASH = hashPassword('\u0000no-such-user');
 export const MIN_PASSWORD_LEN = 12;
 /** 与 UserRepo 同一条：字母开头、3~32 位、仅字母数字与 . _ - */
 const USERNAME_RE = /^[a-zA-Z][a-zA-Z0-9._-]{2,31}$/;
-
-interface Failure {
-  count: number;
-  /** 计数窗口到期时刻；到点后重新从 1 开始计 */
-  resetAt: number;
-  /** 锁定到期时刻；0 表示没锁 */
-  lockedUntil: number;
-}
 
 /**
  * 口令过了、但还差第二因子时发的临时票据。
@@ -124,10 +119,22 @@ export type LoginResult =
   /** 口令对了，但这个账号开了两步验证。拿 ticket 去 `verifySecondFactor` */
   | { mfa: true; ticket: string };
 
+export interface AuthServiceOptions {
+  /** 口令校验闸门；不传用默认（同时 2 个、排队 32 个） */
+  gate?: PasswordGate;
+  /** 失败计数表的条数上限 */
+  failureCapacity?: number;
+  /** 登录用的口令校验。单测换成快的假实现，免得每次都真算 scrypt */
+  verify?: (password: string, stored: PasswordHash) => Promise<boolean>;
+}
+
 export class AuthService {
   private readonly db: Db;
   private readonly sessions = new Map<string, Session>();
-  private readonly failures = new Map<string, Failure>();
+  /** 失败计数。字段名保留 failures，单测按它查表的大小 */
+  private readonly failures: FailureCounter;
+  private readonly gate: PasswordGate;
+  private readonly verify: (password: string, stored: PasswordHash) => Promise<boolean>;
   private readonly pending = new Map<string, Pending>();
   private readonly settings: SettingsRepo;
   /**
@@ -139,10 +146,23 @@ export class AuthService {
    */
   private readonly key: Buffer | undefined;
 
-  constructor(db: Db, key?: Buffer) {
+  constructor(db: Db, key?: Buffer, options: AuthServiceOptions = {}) {
     this.db = db;
     this.key = key;
     this.settings = new SettingsRepo(db);
+    this.failures = new FailureCounter({ capacity: options.failureCapacity ?? FAILURE_CAPACITY });
+    this.gate = options.gate ?? new PasswordGate();
+    this.verify = options.verify ?? verifyPasswordAsync;
+  }
+
+  /** 登录、第二因子与口令复核共用的锁定阈值，来自系统设置 */
+  private loginLimit(): FailureLimit {
+    const { loginMaxFailures, loginLockMin } = this.settings.get();
+    return { max: loginMaxFailures, lockMs: loginLockMin * 60_000 };
+  }
+
+  private sourceLimit(limit: FailureLimit): FailureLimit {
+    return { max: limit.max * SOURCE_FAILURE_FACTOR, lockMs: limit.lockMs };
   }
 
   /** 主密钥缺失时不让启用两步验证 —— 密钥明文落库比不开两步验证更糟 */
@@ -205,51 +225,19 @@ export class AuthService {
     return `${client}\u0000${username}`;
   }
 
-  /**
-   * 清掉过期记录，并把表压回上限以内。
-   *
-   * 淘汰时**先丢没锁的**：不然攻击者只要灌满 4096 个随机用户名，
-   * 就能把自己刚被锁上的那条记录挤掉，锁定形同虚设。
-   */
-  private sweepFailures(now: number): void {
-    for (const [k, f] of this.failures) {
-      if (f.lockedUntil <= now && f.resetAt <= now) this.failures.delete(k);
-    }
-    if (this.failures.size < MAX_FAILURE_KEYS) return;
-    for (const [k, f] of this.failures) {
-      if (this.failures.size < MAX_FAILURE_KEYS) break;
-      if (f.lockedUntil <= now) this.failures.delete(k);
-    }
+  /** 只按来源计的那一层。前缀与上面的键不会撞：上面的键里一定有 \u0000 */
+  private static sourceKey(client: string): string {
+    return `source:${client}`;
   }
 
-  private lockRemaining(key: string, now: number): number {
-    const f = this.failures.get(key);
-    if (!f) return 0;
-    return Math.max(0, f.lockedUntil - now);
+  /** 已登录之后的口令复核（改密、关闭两步验证）。按账号计：会话可能是被人捡到的 */
+  private static reauthKey(username: string): string {
+    return `reauth:${username}`;
   }
 
-  /**
-   * 记一次失败。
-   *
-   * 锁定期内再失败**不顺延**锁定时间 —— 顺延的话，一个每隔几分钟试一次的脚本
-   * 就能让账号永远解不开锁，那正是上面要避免的那个拒绝服务按钮。
-   */
-  private noteFailure(key: string, now: number): void {
-    this.sweepFailures(now);
-    const f = this.failures.get(key);
-    if (!f || now >= f.resetAt) {
-      if (this.failures.size >= MAX_FAILURE_KEYS) return; // 表满且全在锁定中，不再新增
-      this.failures.set(key, { count: 1, resetAt: now + FAILURE_WINDOW_MS, lockedUntil: 0 });
-      return;
-    }
-    if (f.lockedUntil > now) return;
-    const { loginMaxFailures, loginLockMin } = this.settings.get();
-    f.count += 1;
-    if (f.count >= loginMaxFailures) {
-      f.lockedUntil = now + loginLockMin * 60_000;
-      // 锁一到期，计数一并清零：重新给满五次，而不是解锁后一次失败又锁上
-      f.resetAt = f.lockedUntil;
-    }
+  private assertReauthOpen(username: string, now: number): void {
+    const wait = this.failures.remaining(AuthService.reauthKey(username), now);
+    if (wait > 0) throw new AuthError(`口令验证失败次数过多，请 ${Math.ceil(wait / 1000)} 秒后重试`);
   }
 
   /**
@@ -258,35 +246,54 @@ export class AuthService {
    * `client` 是来源标识（通常是对端 IP），用于把失败计数分摊到来源上，
    * 见 settings.ts 的 DEFAULTS 说明。取不到时退回 `unknown`，行为等同于旧的按用户名计数。
    */
-  login(username: string, password: string, client = 'unknown'): LoginResult {
+  async login(username: string, password: string, client = 'unknown'): Promise<LoginResult> {
     const now = Date.now();
     const key = AuthService.failureKey(username, client);
-    const remaining = this.lockRemaining(key, now);
+    const source = AuthService.sourceKey(client);
+    const limit = this.loginLimit();
+    const sourceLimit = this.sourceLimit(limit);
+    const sourceWait = this.failures.remaining(source, now);
+    if (sourceWait > 0) {
+      throw new AuthError(`该地址登录失败次数过多，请 ${Math.ceil(sourceWait / 1000)} 秒后重试`);
+    }
+    const remaining = this.failures.remaining(key, now);
     if (remaining > 0) {
       throw new AuthError(`账号已锁定，请 ${Math.ceil(remaining / 1000)} 秒后重试`);
     }
-
-    const row = this.db.prepare('SELECT * FROM app_user WHERE username = ?').get(username) as
-      Record<string, unknown> | undefined;
-
-    /*
-     * 停用的账号一律按「用户名或口令错误」处理，**不单独提示「账号已停用」** ——
-     * 那等于告诉试探者这个用户名存在。口令校验照跑，避免响应时间上的差异泄漏。
-     */
-    const disabled = row !== undefined && Number(row['disabled'] ?? 0) === 1;
-    // 用户不存在时空跑一次校验：不跑的话，「查无此人」会比「口令错误」
-    // 快一个 scrypt 的时间，响应时间本身就成了一个用户名枚举接口
-    if (row === undefined) verifyPassword(password, DUMMY_HASH);
-    const passwordOk = row !== undefined &&
-      verifyPassword(password, { hash: row['pwd_hash'] as string, salt: row['pwd_salt'] as string });
-    const ok = passwordOk && !disabled;
-
-    if (!ok) {
-      this.noteFailure(key, now);
-      throw new AuthError('用户名或口令错误');
+    // 预占：并发发来的一批请求不能在任何一次失败落账之前全部放行
+    if (!this.failures.begin(source, sourceLimit.max, now)) throw new PasswordBusyError('登录尝试过于频繁，请稍后重试');
+    if (!this.failures.begin(key, limit.max, now)) {
+      this.failures.end(source, 'aborted', sourceLimit, now);
+      throw new PasswordBusyError('登录尝试过于频繁，请稍后重试');
     }
 
-    this.failures.delete(key);
+    let outcome: 'failed' | 'passed' | 'aborted' = 'aborted';
+    let row: Record<string, unknown> | undefined;
+    try {
+      row = this.db.prepare('SELECT * FROM app_user WHERE username = ?').get(username) as
+        Record<string, unknown> | undefined;
+      /*
+       * 停用的账号一律按「用户名或口令错误」处理，**不单独提示「账号已停用」** ——
+       * 那等于告诉试探者这个用户名存在。口令校验照跑，避免响应时间上的差异泄漏。
+       *
+       * 用户不存在时拿假哈希空跑一次：不跑的话，「查无此人」会比「口令错误」
+       * 快一个 scrypt 的时间，响应时间本身就成了一个用户名枚举接口。
+       */
+      const disabled = row !== undefined && Number(row['disabled'] ?? 0) === 1;
+      const stored = row === undefined
+        ? DUMMY_HASH
+        : { hash: row['pwd_hash'] as string, salt: row['pwd_salt'] as string };
+      const passwordOk = await this.gate.run(() => this.verify(password, stored));
+      outcome = row !== undefined && passwordOk && !disabled ? 'passed' : 'failed';
+    } finally {
+      const end = Date.now();
+      this.failures.end(source, outcome, sourceLimit, end);
+      this.failures.end(key, outcome, limit, end);
+    }
+
+    if (outcome !== 'passed' || row === undefined) throw new AuthError('用户名或口令错误');
+    // 只清这个账号这条路的计数；来源计数留着，免得用一个已知账号反复登录来洗掉换用户名试探的记录
+    this.failures.clear(key);
 
     /*
      * 开了两步验证就到此为止，**不发会话**，只发一张一次性票据。
@@ -295,10 +302,10 @@ export class AuthService {
      * 后面那一步验不验都无所谓了 —— 拿着 Cookie 直接调接口就行。
      */
     if (Number(row['totp_enabled'] ?? 0) === 1) {
-      return { mfa: true, ticket: this.issuePending(username, now) };
+      return { mfa: true, ticket: this.issuePending(username, Date.now()) };
     }
 
-    return this.issueSession(username, row, now);
+    return this.issueSession(username, row, Date.now());
   }
 
   /** 发会话。登录与第二因子两条路都汇到这里，凭据快照只在这一处取 */
@@ -345,7 +352,13 @@ export class AuthService {
     }
 
     const key = AuthService.failureKey(p.username, client);
-    const remaining = this.lockRemaining(key, now);
+    const source = AuthService.sourceKey(client);
+    const limit = this.loginLimit();
+    const sourceWait = this.failures.remaining(source, now);
+    if (sourceWait > 0) {
+      throw new AuthError(`该地址登录失败次数过多，请 ${Math.ceil(sourceWait / 1000)} 秒后重试`);
+    }
+    const remaining = this.failures.remaining(key, now);
     if (remaining > 0) {
       throw new AuthError(`账号已锁定，请 ${Math.ceil(remaining / 1000)} 秒后重试`);
     }
@@ -373,13 +386,14 @@ export class AuthService {
     }
 
     if (!ok) {
-      this.noteFailure(key, now);
+      this.failures.fail(key, limit, now);
+      this.failures.fail(source, this.sourceLimit(limit), now);
       throw new AuthError('验证码不正确');
     }
 
     // 票据一次性：换到会话就作废，截到也重放不了
     this.pending.delete(ticket);
-    this.failures.delete(key);
+    this.failures.clear(key);
     return this.issueSession(p.username, row, now);
   }
 
@@ -433,15 +447,23 @@ export class AuthService {
     if (sid) this.sessions.delete(sid);
   }
 
+  /**
+   * 改密。原口令校验失败要计数、到上限锁定 —— 否则捡到一个已登录会话的人
+   * 可以拿这个接口无限次猜原口令，登录页的锁定就被绕开了。
+   */
   changePassword(username: string, oldPassword: string, newPassword: string): void {
     if (newPassword.length < MIN_PASSWORD_LEN) {
       throw new AuthError(`新口令至少 ${MIN_PASSWORD_LEN} 位`);
     }
+    const now = Date.now();
+    this.assertReauthOpen(username, now);
     const row = this.db.prepare('SELECT pwd_hash, pwd_salt FROM app_user WHERE username = ?')
       .get(username) as { pwd_hash: string; pwd_salt: string } | undefined;
     if (!row || !verifyPassword(oldPassword, { hash: row.pwd_hash, salt: row.pwd_salt })) {
+      this.failures.fail(AuthService.reauthKey(username), this.loginLimit(), now);
       throw new AuthError('原口令不正确');
     }
+    this.failures.clear(AuthService.reauthKey(username));
     const { hash, salt } = hashPassword(newPassword);
     this.db.prepare('UPDATE app_user SET pwd_hash = ?, pwd_salt = ?, must_change_pwd = 0 WHERE username = ?')
       .run(hash, salt, username);
@@ -536,11 +558,15 @@ export class AuthService {
    * 只凭一个已登录的会话就能关掉两步验证，那这层防护形同虚设。
    */
   disableTotp(username: string, password: string): void {
+    const now = Date.now();
+    this.assertReauthOpen(username, now);
     const row = this.db.prepare('SELECT pwd_hash, pwd_salt FROM app_user WHERE username = ?')
       .get(username) as { pwd_hash: string; pwd_salt: string } | undefined;
     if (!row || !verifyPassword(password, { hash: row.pwd_hash, salt: row.pwd_salt })) {
+      this.failures.fail(AuthService.reauthKey(username), this.loginLimit(), now);
       throw new AuthError('口令不正确');
     }
+    this.failures.clear(AuthService.reauthKey(username));
     if (this.settings.get().require2fa) {
       throw new AuthError('系统已要求全员启用两步验证，不能自行解绑');
     }
@@ -567,6 +593,40 @@ export class AuthService {
       'SELECT COUNT(*) AS n FROM recovery_code WHERE username = ? AND used_at IS NULL',
     ).get(username) as { n: number };
     return r.n;
+  }
+
+  /** Replace recovery codes after password and a fresh second-factor proof, without disabling MFA. */
+  rotateRecoveryCodes(username: string, password: string, code: string, client = ''): string[] {
+    const failureKey = `recovery:${AuthService.failureKey(username, client)}`;
+    const now = Date.now();
+    if (this.failures.remaining(failureKey, now) > 0) throw new AuthError('验证失败次数过多，已锁定，请稍后再试');
+    try {
+      const codes = this.db.transaction(() => {
+        const row = this.db.prepare('SELECT * FROM app_user WHERE username = ?').get(username) as Record<string, unknown> | undefined;
+        if (!row || row['disabled'] === 1 || !verifyPassword(password, { hash: String(row['pwd_hash']), salt: String(row['pwd_salt']) })) {
+          throw new AuthError('口令不正确');
+        }
+        if (row['totp_enabled'] !== 1) throw new AuthError('请先开启两步验证');
+        const result = verifyTotp(this.readSecret(row), code.trim(), { lastStep: Number(row['totp_last_step'] ?? 0) });
+        if (result.ok) {
+          this.db.prepare('UPDATE app_user SET totp_last_step = ? WHERE username = ?').run(result.step, username);
+        } else if (!this.consumeRecoveryCode(username, code.trim())) {
+          throw new AuthError('验证码或恢复码不正确，已使用的验证码不能重复使用');
+        }
+        const replacement = generateRecoveryCodes();
+        this.db.prepare('DELETE FROM recovery_code WHERE username = ?').run(username);
+        const insert = this.db.prepare('INSERT INTO recovery_code (username, code_hash) VALUES (?, ?)');
+        for (const value of replacement) insert.run(username, hashRecoveryCode(value));
+        recordAudit(this.db, { actor: username, action: 'totp-recovery-rotate', target: username,
+          detail: '恢复码已换新，旧恢复码全部失效', result: 'ok' });
+        return replacement;
+      }).immediate();
+      this.failures.clear(failureKey);
+      return codes;
+    } catch (error) {
+      if (error instanceof AuthError) this.failures.fail(failureKey, this.loginLimit(), now);
+      throw error;
+    }
   }
 
   /**

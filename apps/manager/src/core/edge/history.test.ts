@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../db.ts';
 import { FieldRegistry } from './registry.ts';
-import { ValueHistory, shouldStore, limitsFromEnv, DEFAULT_LIMITS } from './history.ts';
+import { ValueHistory, HistoryRangeError, shouldStore, limitsFromEnv, DEFAULT_LIMITS } from './history.ts';
 
 const L = { maxRows: 1000, minGapSec: 300 };
 
@@ -158,4 +158,106 @@ test('环境变量非法时回落默认值而不是让进程起不来', () => {
   assert.equal(limitsFromEnv({ EDGE_HISTORY_MAX_ROWS: 'abc' }).maxRows, DEFAULT_LIMITS.maxRows);
   assert.equal(limitsFromEnv({ EDGE_HISTORY_MAX_ROWS: '0' }).maxRows, 0);
   assert.equal(limitsFromEnv({ EDGE_HISTORY_MIN_GAP_SEC: '60' }).minGapSec, 60);
+});
+
+// ── 区间概况（只在读取时算，不存聚合）────────────────
+
+const at = (hms: string) => `2026-01-01T${hms}Z`;
+const summaryOf = (history: ValueHistory, since: string, until: string, maxRows?: number) =>
+  history.summary({ instanceId: 'a', nodeId: 'n1', tagId: 't1', since, until, ...(maxRows ? { maxRows } : {}) });
+
+test('区间概况按时间加权：每个值一直有效到下一条，坏质量的时段不进平均', () => {
+  const { registry, history } = bed();
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 10, at: at('00:00:00') }]);
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 20, at: at('00:01:00') }]);
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 0, quality: 'bad', at: at('00:03:00') }]);
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 30, at: at('00:04:00') }]);
+  // 之后照常收到相同的值：不入历史，只更新最后收到的时刻
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 30, at: at('00:05:00') }]);
+  const s = summaryOf(history, at('00:00:00'), at('00:05:00'));
+  assert.equal(s.samples, 4);
+  assert.equal(s.valueType, 'number');
+  // 10 持续 60 s、20 持续 120 s、30 持续 60 s；坏质量那 60 s 单独计
+  assert.equal(s.mean, 20);
+  assert.deepEqual(s.min, { value: 10, at: at('00:00:00') });
+  assert.deepEqual(s.max, { value: 30, at: at('00:04:00') });
+  assert.deepEqual([s.goodSec, s.badSec, s.gapSec], [240, 60, 0]);
+  assert.equal(s.first?.value, 10);
+  assert.equal(s.last?.value, 30);
+  assert.equal(s.carriedIn, null);
+  assert.equal(s.holdSec, 450);
+});
+
+test('区间概况把开始前最后一个值带进来，超过保持时长的空档算作没有数据', () => {
+  // minGapSec 300：值不变时也至少 300 s 存一条，所以一条样本最多被信 450 s
+  const { registry, history } = bed();
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 5, at: at('00:00:00') }]);
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 7, at: at('00:15:00') }]);
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 7, at: at('00:20:00') }]);
+  const s = summaryOf(history, at('00:02:00'), at('00:20:00'));
+  // 00:20 那条隔了 300 s，作为锚点存下
+  assert.equal(s.samples, 2);
+  assert.deepEqual(s.carriedIn, { at: at('00:00:00'), value: 5, quality: 'good' });
+  // 5：00:02 → 00:07:30（330 s）；空档 00:07:30 → 00:15（450 s）；7：00:15 → 00:20（300 s）
+  assert.deepEqual([s.goodSec, s.badSec, s.gapSec], [630, 0, 450]);
+  assert.ok(Math.abs(s.mean! - (5 * 330 + 7 * 300) / 630) < 1e-9);
+  assert.deepEqual(s.min, { value: 5, at: at('00:00:00') });
+  assert.deepEqual(s.max, { value: 7, at: at('00:15:00') });
+});
+
+test('开关量与状态字给出各状态累计时长，不算平均值', () => {
+  const { registry, history } = bed();
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 'RUN', at: at('00:00:00') }]);
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 'STOP', at: at('00:10:00') }]);
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 'RUN', at: at('00:12:00') }]);
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 'RUN', at: at('00:15:00') }]);
+  const s = summaryOf(history, at('00:00:00'), at('00:15:00'));
+  assert.equal(s.valueType, 'string');
+  assert.equal(s.mean, null);
+  assert.equal(s.min, null);
+  // 第一个 RUN 只信 450 s，之后 150 s 空档
+  assert.deepEqual(s.states, [{ value: 'RUN', sec: 630 }, { value: 'STOP', sec: 120 }]);
+  assert.equal(s.gapSec, 150);
+
+  const b = bed();
+  b.registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: true, at: at('00:00:00') }]);
+  b.registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: false, at: at('00:01:00') }]);
+  b.registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: false, at: at('00:04:00') }]);
+  const flag = summaryOf(b.history, at('00:00:00'), at('00:04:00'));
+  assert.equal(flag.valueType, 'boolean');
+  assert.deepEqual(flag.states, [{ value: false, sec: 180 }, { value: true, sec: 60 }]);
+});
+
+test('每条都存时（minGapSec 0）一直信到下一条；最后一段不超过最后收到值的时刻', () => {
+  const { registry, history } = bed({ maxRows: 100, minGapSec: 0 });
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 1, at: at('00:00:00') }]);
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 3, at: at('01:00:00') }]);
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: 3, at: at('01:30:00') }]);
+  const s = summaryOf(history, at('00:00:00'), at('02:00:00'));
+  assert.equal(s.holdSec, null);
+  // 1 持续 1 h，3 持续 30 min；01:30 之后再没收到值，最后 30 min 是空档
+  assert.ok(Math.abs(s.mean! - (1 * 3600 + 3 * 1800) / 5400) < 1e-9);
+  assert.deepEqual([s.goodSec, s.gapSec], [5400, 1800]);
+
+  // 设备早就不报了：区间里既没有样本，开头带进来的值也不延续进来
+  const silent = summaryOf(history, at('03:00:00'), at('04:00:00'));
+  assert.equal(silent.samples, 0);
+  assert.deepEqual(silent.carriedIn, { at: at('01:30:00'), value: 3, quality: 'good' });
+  assert.deepEqual([silent.mean, silent.min, silent.goodSec, silent.gapSec], [null, null, 0, 3600]);
+
+  const none = history.summary({ instanceId: 'a', nodeId: 'n1', tagId: 'missing', since: at('00:00:00'), until: at('01:00:00') });
+  assert.deepEqual([none.samples, none.valueType, none.mean, none.gapSec], [0, 'none', null, 3600]);
+
+  // 全是坏质量：有样本，但说不出值的类型
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't2', value: 0, quality: 'bad', at: at('00:00:00') }]);
+  registry.recordValues('a', [{ nodeId: 'n1', tagId: 't2', value: 0, quality: 'bad', at: at('00:10:00') }]);
+  const bad = history.summary({ instanceId: 'a', nodeId: 'n1', tagId: 't2', since: at('00:00:00'), until: at('00:10:00') });
+  assert.deepEqual([bad.samples, bad.valueType, bad.mean, bad.badSec], [2, 'none', null, 600]);
+});
+
+test('区间里样本太多时拒绝计算，提示缩小范围', () => {
+  const { registry, history } = bed({ maxRows: 100, minGapSec: 0 });
+  for (let i = 0; i < 5; i++) registry.recordValues('a', [{ nodeId: 'n1', tagId: 't1', value: i, at: at(`00:00:0${i}`) }]);
+  assert.throws(() => summaryOf(history, at('00:00:00'), at('00:01:00'), 3), HistoryRangeError);
+  assert.equal(summaryOf(history, at('00:00:00'), at('00:01:00'), 5).samples, 5);
 });

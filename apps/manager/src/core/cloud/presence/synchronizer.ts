@@ -1,8 +1,21 @@
+import { DeviceIdentities } from '../../edge/device-identity.ts';
 import type { Db } from '../../db.ts';
 import { ownedDevices, successfulDevices } from './results.ts';
 import { withDeadline } from './deadline.ts';
 
 export type PresenceState = 'ONLINE' | 'OFFLINE';
+export interface PresenceDiagnostic {
+  deviceId: string;
+  desiredStatus: PresenceState | null;
+  confirmedStatus: PresenceState | null;
+  confirmedAt: string | null;
+  failures: number;
+  nextAttemptAt: string | null;
+  observed: number;
+  sourceConflict: boolean;
+  sources: { instanceId: string; state: boolean | null; activity: number }[];
+  lastError: string;
+}
 export interface PresenceCloud {
   status(): { state: string; deviceIdentification: string };
   onStateChange(handler: () => void): () => void;
@@ -32,6 +45,8 @@ interface Options {
   /** Polling only detects actual container stop/removal; it is not a device-silence timeout. */
   intervalMs?: number;
   instanceTimeoutMs?: number;
+  /** 设备编码归属。不传就按同一个库就地建一个 —— 归属检查不能因为装配漏了就跳过 */
+  identities?: DeviceIdentities;
 }
 const MAX_SOURCES = 10_000;
 const REFRESH_MS = 5 * 60_000;
@@ -55,7 +70,11 @@ export class PresenceSynchronizer {
   #abort: AbortController | undefined;
   #lastError = '';
 
-  constructor(options: Options) { this.#o = options; this.#now = options.now ?? Date.now; }
+  readonly #identities: DeviceIdentities;
+  constructor(options: Options) {
+    this.#o = options; this.#now = options.now ?? Date.now;
+    this.#identities = options.identities ?? new DeviceIdentities(options.db);
+  }
 
   start(): void {
     if (this.#closed || this.#timer) return;
@@ -90,6 +109,8 @@ export class PresenceSynchronizer {
     if (this.#closed) return;
     this.#selectGateway();
     if (!this.#gatewayId || !instanceId || !deviceId || deviceId === '_gateway' || deviceId === this.#gatewayId) return;
+    // 编码归别的实例：这个实例的在线判断只留在本机，不能拿去改云端那台设备的状态
+    if (!this.#identities.use(instanceId, deviceId, 'presence')) return;
     let device = this.#devices.get(deviceId);
     if (!device) {
       if (this.#sources >= MAX_SOURCES) { this.#error('子设备状态同步候选达到上限；采集继续，新增状态尚未同步'); return; }
@@ -129,6 +150,38 @@ export class PresenceSynchronizer {
     this.#unsubscribe?.(); this.#unsubscribe = undefined;
     // Cancel transport waits and await the owned round; no timer or late state mutation survives close.
     await this.#round;
+  }
+
+  /** Read-only, per-device cloud-edge evidence for the operator console. */
+  diagnostics(instanceId?: string): PresenceDiagnostic[] {
+    this.#selectGateway();
+    const rows = this.#gatewayId
+      ? this.#o.db.prepare(`SELECT device_id, instance_id, confirmed_status, source_conflict
+          FROM cloud_presence WHERE gateway_id=?${instanceId ? ' AND instance_id=?' : ''}
+          ORDER BY device_id, instance_id`).all(...(instanceId ? [this.#gatewayId, instanceId] : [this.#gatewayId])) as
+          { device_id: string; instance_id: string; confirmed_status: PresenceState | null; source_conflict: number }[]
+      : [];
+    const byDevice = new Map<string, PresenceDiagnostic>();
+    for (const [deviceId, device] of this.#devices) {
+      const sources = [...device.sources.entries()]
+        .filter(([id]) => !instanceId || id === instanceId)
+        .map(([id, source]) => ({ instanceId: id, state: source.online ?? null, activity: source.activity }));
+      if (instanceId && !sources.length) continue;
+      byDevice.set(deviceId, { deviceId, desiredStatus: this.#desired(device) ?? null,
+        confirmedStatus: device.confirmed ?? null,
+        confirmedAt: device.confirmedAt ? new Date(device.confirmedAt).toISOString() : null,
+        failures: device.failures, nextAttemptAt: device.nextAttemptAt ? new Date(device.nextAttemptAt).toISOString() : null,
+        observed: device.observed, sourceConflict: device.offlineBlocked, sources, lastError: this.#lastError });
+    }
+    for (const row of rows) {
+      const current = byDevice.get(row.device_id);
+      if (current) { current.sourceConflict ||= row.source_conflict === 1; continue; }
+      byDevice.set(row.device_id, { deviceId: row.device_id, desiredStatus: null,
+        confirmedStatus: row.confirmed_status, confirmedAt: null, failures: 0, nextAttemptAt: null,
+        observed: 0, sourceConflict: row.source_conflict === 1,
+        sources: [{ instanceId: row.instance_id, state: null, activity: 0 }], lastError: this.#lastError });
+    }
+    return [...byDevice.values()].sort((a, b) => a.deviceId.localeCompare(b.deviceId));
   }
 
   #newDevice(): Device {

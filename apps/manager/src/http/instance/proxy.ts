@@ -321,6 +321,13 @@ export function registerProxy(app: FastifyInstance, ctx: HttpContext): void {
          * 改完之前释放 lease，让迁移快照与仍在飞行的 POST 发生竞态。
          */
         void operationGate.run(id, 'proxy-write', async () => {
+          // Only an admitted native-editor mutation is activity. Flow endpoints,
+          // automatic GET polling and WebSocket traffic must not keep Manager alive.
+          // Renew inside the gate so a blocked deployment cannot prolong a session.
+          if (!flowRequest && !ctx.auth.resolve(sessionId)) {
+            reply.code(401).send({ error: '会话已失效，请重新登录' });
+            return;
+          }
           await new Promise<void>((release) => {
             let released = false;
             const finish = () => {

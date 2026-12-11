@@ -36,4 +36,4 @@ services:
       dockerfile: apps/manager/Dockerfile
       args:
         IMAGE_VERSION: dev
-    image: ${MANAGER_IMAGE:-mqttsnet/thinglinks-edge:1.0.1}
+    image: ${MANAGER_IMAGE:-mqttsnet/thinglinks-edge:1.0.2}

@@ -77,7 +77,7 @@ export function keyFingerprint(key: Buffer): string {
  * share an AES key. HKDF gives this file format an independent, versioned key
  * without requiring the raw MASTER_KEY to be retained by the repository layer.
  */
-function backupEncryptionKey(key: Buffer): Buffer {
+export function backupEncryptionKey(key: Buffer): Buffer {
   return Buffer.from(hkdfSync(
     'sha256',
     key,
@@ -183,9 +183,13 @@ function readManifestFromTar(archive: Buffer, encrypted: boolean): BackupManifes
   const m = entries.find((e) => e.name === 'manifest.json');
   if (!m) throw new BackupError('归档里没有 manifest.json，不是本平台的备份');
   if (m.symlink !== undefined) throw new BackupError('manifest.json 必须是普通文件');
+  return parseBackupManifest(m.content as Buffer, encrypted);
+}
+
+export function parseBackupManifest(content: Buffer, encrypted: boolean): BackupManifest {
   let parsed: BackupManifest;
   try {
-    parsed = JSON.parse((m.content as Buffer).toString('utf8')) as BackupManifest;
+    parsed = JSON.parse(content.toString('utf8')) as BackupManifest;
   } catch {
     throw new BackupError('manifest.json 不是合法 JSON');
   }
@@ -220,6 +224,11 @@ export interface RestoreOptions {
 
 /** Validate every destination before creating a transaction or touching live data. */
 function restoreEntries(archive: Buffer, manifest: BackupManifest): TarEntry[] {
+  return validateRestoreEntries(untar(archive, BACKUP_TAR_OPTIONS), manifest);
+}
+
+/** Validate metadata before any streamed content is written to restore staging. */
+export function validateRestoreEntries(entries: TarEntry[], manifest: BackupManifest): TarEntry[] {
   if (!Array.isArray(manifest.instances)) throw new BackupError('清单 instances 必须为数组');
   const ids = new Set<string>();
   for (const inst of manifest.instances) {
@@ -228,7 +237,6 @@ function restoreEntries(archive: Buffer, manifest: BackupManifest): TarEntry[] {
     if (ids.has(inst.id)) throw new BackupError('清单实例 id 重复');
     ids.add(inst.id);
   }
-  const entries = untar(archive, BACKUP_TAR_OPTIONS);
   const names = new Set<string>();
   for (const entry of entries) {
     const parts = entry.name.split('/');

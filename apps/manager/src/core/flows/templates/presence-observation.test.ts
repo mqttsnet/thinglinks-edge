@@ -50,3 +50,11 @@ test('secure session establishment security failures are explicit candidates, ex
  }
  for(const status of ['OPCUA_QUEUE_FULL','OPCUA_QUEUE_TIMEOUT','BadNodeIdUnknown','BadNotReadable','BadTimeout','BadUnexpectedError'])assert.deepEqual(observe('opcua-secure',{error:{message:'Connect failed: '+status}}),{});
 });
+
+test('SNMP timeouts accumulate toward offline while any agent answer, even an error status, proves reachability', () => {
+  assert.deepEqual(observe('snmp', { error: { message: 'RequestTimedOutError: Request timed out' } }), { unavailable: 'candidate', consecutive: true });
+  assert.deepEqual(observe('snmp', { error: { message: 'NoSuchInstance: 1.3.6.1.2.1.1.9.0' } }), { reachable: true });
+  assert.equal(observe('snmp', { error: { message: 'Error: getaddrinfo ENOTFOUND ups.invalid', code: 'ENOTFOUND' } }).unavailable, 'immediate');
+  for (const message of ['RequestFailedError: NoSuchName: 1.3.6.1.4.1.9.9.0', 'RequestFailedError: TooBig']) assert.deepEqual(observe('snmp', { error: { message } }), { reachable: true });
+  for (const message of ['boom NoSuchObject: x', 'ResponseInvalidError: bad', 'x RequestFailedError: y']) assert.deepEqual(observe('snmp', { error: { message } }), {});
+});

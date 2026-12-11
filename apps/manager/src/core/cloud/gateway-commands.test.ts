@@ -18,6 +18,8 @@ test('raw Cloud Long MID crosses MQTT dispatch, SQLite dedup, lease completion a
     cipher,connectFn:()=>client as never});
   const connecting=gateway.connect();client.emit('connect');await connecting;
   const db=openDb(':memory:');
+  // 命令声明要求设备编码归属于实例，实例行必须存在
+  db.prepare("INSERT INTO instance(id,name,image_tag,mem_limit,cpu_limit,admin_root,cred_secret) VALUES('a','a','test',512,0.5,'/red/a/','test')").run();
   const bridge=new CommandBridge({db,cloud:{status:()=>({deviceIdentification:'gateway'}),onCommand:()=>()=>{},onStateChange:()=>()=>{},
     publishCommandResponse:(mid,body)=>gateway.publishCommandResponse(mid,body)}});
   const pending:Promise<void>[]=[];gateway.onCommand(command=>{pending.push(bridge.receive(command));});

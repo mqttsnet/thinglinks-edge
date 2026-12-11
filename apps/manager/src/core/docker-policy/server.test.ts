@@ -170,20 +170,48 @@ test('persistent recovery failure backs off and server close cancels scheduled r
   let attempts = 0;
   const upstream = createServer((_request, response) => { attempts++; response.writeHead(503).end('{}'); });
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
+  // Keep real HTTP I/O, but advance retries only after the failed response has
+  // finished and queued its next timer. Wall-clock sleeps can close the proxy
+  // after a retry was sent but before the busy upstream has counted it.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const scheduled = t.mock.method(globalThis, 'setTimeout');
+  const cancelled = t.mock.method(globalThis, 'clearTimeout');
+  const retries = () => scheduled.mock.calls.filter(call => [10, 20, 30].includes(Number(call.arguments[1])));
+  const waitForRetry = async (count: number) => {
+    const deadline = performance.now() + 5000;
+    while (retries().length < count) {
+      assert.ok(performance.now() < deadline, `recovery did not schedule retry ${count}`);
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  };
   const proxy = createDockerPolicyServer({ ...NETWORK_POLICY_DEFAULTS, dataRoot: root, networkPrefix: 'tle-test', managerContainer: 'tle-manager',
     imageRepo: 'nodered/node-red', allowedTags: ['5.0.4-24-minimal'], allowedImageIds: [], portRange: { min: 30000, max: 30999 } },
   { hostname: '127.0.0.1', port: (upstream.address() as { port: number }).port },
   { networkGuard: fakeGuard, networkIntents: new NetworkIntentStore(join(root, 'intents')), recoveryRetry: { initialMs: 10, maxMs: 30 } });
   proxy.listen(0, '127.0.0.1'); await once(proxy, 'listening');
   t.after(() => { proxy.closeAllConnections(); proxy.close(); upstream.closeAllConnections(); upstream.close(); });
-  for (let poll = 0; poll < 25 && attempts < 2; poll++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.ok(attempts >= 2);
+  await waitForRetry(1);
+  assert.equal(attempts, 1);
+  for (const [index, delay] of [10, 20, 30].entries()) {
+    t.mock.timers.tick(delay - 1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(attempts, index + 1, 'retry must not run before its backoff deadline');
+    t.mock.timers.tick(1);
+    await waitForRetry(index + 2);
+    assert.equal(attempts, index + 2);
+  }
+  assert.deepEqual(retries().map(call => call.arguments[1]), [10, 20, 30, 30], 'backoff doubles and is capped');
   const result = await fetch(`http://127.0.0.1:${(proxy.address() as { port: number }).port}/healthz`);
   assert.equal(result.status, 503);
+  await result.arrayBuffer();
+  const pendingRetry = retries().at(-1)!.result;
   proxy.closeAllConnections(); await new Promise<void>(resolve => proxy.close(() => resolve()));
   const stoppedAttempts = attempts;
-  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.ok(cancelled.mock.calls.some(call => call.arguments[0] === pendingRetry), 'close cancels the pending recovery timer');
+  t.mock.timers.tick(1000);
+  await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(attempts, stoppedAttempts);
+  assert.equal(retries().length, 4, 'close must not schedule another recovery');
 });
 
 test('real Docker SDK inventory awaits immutable inspect and retains owned Desktop mount aliases', async t => {

@@ -33,7 +33,7 @@ test('Modbus guidance distinguishes the remote port, zero-based range and regist
   assert.match(field('quantity').description!, /16.*1.*32.*2/);
   assert.match(field('points').description!, /相对.*0/);
   assert.match(field('interval').description!, /超时/);
-  assert.equal(modbusRecipe.revision, '1.3.0');
+  assert.equal(modbusRecipe.revision, '1.4.0');
 });
 
 test('old Modbus parameter archives retain the previous timeout and reconnect defaults', () => {
@@ -144,4 +144,27 @@ test('large Modbus read ranges use a serial native reader and publish only a com
   assert.deepEqual(cycle?.wires, [['input'], ['decode']]);
   assert.equal(flows.some(node => node.type === 'modbus-read'), false);
   assert.equal(flows.some(node => node.type === 'exec'), false);
+});
+
+test('RTU over TCP keeps the same acquisition flow and only switches the native client framing', () => {
+  const field = modbusRecipe.parameters.find(item => item.key === 'framing')!;
+  assert.equal(field.default, 'tcp');
+  assert.deepEqual(field.options?.map(option => option.value), ['tcp', 'rtu-over-tcp']);
+  assert.equal(modbusRecipe.revision, '1.4.0');
+  const client = (flows: ReturnType<typeof build>) => flows.find(node => node.type === 'modbus-client')!;
+  assert.equal(client(build()).tcpType, 'DEFAULT');
+  const tcp = build(), rtu = build({ framing: 'rtu-over-tcp', unitId: 17 });
+  assert.equal(client(rtu).tcpType, 'TELNET');
+  assert.equal(client(rtu).unit_id, 17);
+  const shape = (flows: ReturnType<typeof build>) => flows.map(node => `${node.id}:${node.type}`).join(',');
+  assert.equal(shape(rtu), shape(tcp));
+  assert.equal(renderBuiltinTemplate(modbusRecipe.id, input())?.parameterValues?.framing, 'tcp');
+});
+
+test('RTU over TCP rejects broadcast and reserved station numbers instead of waiting for a reply that never comes', () => {
+  for (const unitId of [0, 248, 255]) {
+    assert.throws(() => build({ framing: 'rtu-over-tcp', unitId }), /1–247/);
+    assert.doesNotThrow(() => build({ unitId }));
+  }
+  assert.throws(() => renderBuiltinTemplate(modbusRecipe.id, input({ framing: 'rtu' })));
 });

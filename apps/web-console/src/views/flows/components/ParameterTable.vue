@@ -7,9 +7,9 @@ import { newTableRow } from '../template-model';
 import ParameterScalar from './ParameterScalar.vue';
 import { appendTableRow, deleteTableRow, paginateRows, tableRowLimit, updateTableCell } from './table-pagination';
 import { effectiveService } from '../service-identity';
+import { t } from '../../../i18n/index.ts';
 const props = defineProps<{ field: TemplateParameter; value: unknown; defaultService?: string; disabled?: boolean; optionsFor?: ModelOptionResolver | undefined }>();
 const isCommand = computed(() => props.field.group === 'commands' || props.field.key === 'commands');
-const rowLabel = computed(() => isCommand.value ? '命令映射' : '点位');
 const emit = defineEmits<{ 'update:value': [value: Record<string, unknown>[]] }>();
 const rows = computed<Record<string, unknown>[]>(() => Array.isArray(props.value) ? props.value : []);
 const page = ref(1);
@@ -32,20 +32,20 @@ function remove(index: number) {
 
 <template>
   <div class="table-field">
-    <NEmpty v-if="rows.length === 0" size="small" :description="isCommand ? '还没有命令映射；添加后选择云端命令和设备目标点位' : '还没有点位，添加后填写采集地址与物模型属性'" />
+    <NEmpty v-if="rows.length === 0" size="small" :description="t(isCommand ? 'templates.params.emptyCommands' : 'templates.params.emptyPoints')" />
     <div v-for="{ value: row, index } in visible.items" :key="index" class="point-row">
       <div class="row-title">
-        <b>{{ rowLabel }} {{ index + 1 }}</b>
-        <NTag v-if="field.columns?.some(column => column.key === 'serviceCode')" size="small" :bordered="false">{{ effectiveService(row.serviceCode, defaultService) || '尚未选择服务' }}</NTag>
+        <b>{{ t(isCommand ? 'templates.params.rowTitleCommand' : 'templates.params.rowTitlePoint', { n: index + 1 }) }}</b>
+        <NTag v-if="field.columns?.some(column => column.key === 'serviceCode')" size="small" :bordered="false">{{ effectiveService(row.serviceCode, defaultService) || t('templates.params.noService') }}</NTag>
         <NButton size="tiny" :disabled="disabled" type="error" secondary
-          :aria-label="`删除${field.label}第 ${index + 1} 行`" @click="remove(index)">删除</NButton>
+          :aria-label="t('templates.params.deleteRowAria', { label: field.label, n: index + 1 })" @click="remove(index)">{{ t('common.delete') }}</NButton>
       </div>
       <div class="point-columns">
         <NFormItem v-for="column in field.columns" :key="column.key" :label="column.label"
           :required="column.required ?? false" class="point-cell">
           <div class="cell-input">
             <ParameterScalar :field="column" :value="row[column.key]" :disabled="disabled"
-              :label="`${field.label}第 ${index + 1} 行 ${column.label}`"
+              :label="t('templates.params.cellAria', { label: field.label, n: index + 1, column: column.label })"
               :suggestions="optionsFor?.(column.key, field.key, row) ?? []"
               @update:value="update(index, column.key, $event)" />
             <small v-if="column.disabledReason" class="hint">{{ column.disabledReason }}</small>
@@ -55,11 +55,11 @@ function remove(index: number) {
       </div>
     </div>
     <div v-if="visible.pageCount > 1" class="table-pagination">
-      <span class="hint">第 {{ visible.start + 1 }}–{{ visible.end }} 个，共 {{ rows.length }} 个</span>
-      <NPagination v-model:page="page" :page-count="visible.pageCount" :page-slot="5" size="small" :aria-label="`${field.label}分页`" />
+      <span class="hint">{{ t('templates.params.range', { from: visible.start + 1, to: visible.end, total: rows.length }) }}</span>
+      <NPagination v-model:page="page" :page-count="visible.pageCount" :page-slot="5" size="small" :aria-label="t('templates.params.paginationAria', { label: field.label })" />
     </div>
-    <NButton size="small" :disabled="disabled || rows.length >= rowLimit" @click="add">添加{{ rowLabel }}</NButton>
-    <span class="hint count">{{ rows.length }} / {{ rowLimit }} 个</span>
+    <NButton size="small" :disabled="disabled || rows.length >= rowLimit" @click="add">{{ t(isCommand ? 'templates.params.addCommand' : 'templates.params.addPoint') }}</NButton>
+    <span class="hint count">{{ t('templates.params.rowCount', { count: rows.length, limit: rowLimit }) }}</span>
   </div>
 </template>
 
@@ -69,7 +69,7 @@ function remove(index: number) {
 .row-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .point-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
 .point-cell { margin-bottom: 0; }
-.hint { display: block; color: var(--text-2); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+.hint { display: block; color: var(--text-2); font-size: var(--fs-xs); margin-top: 4px; overflow-wrap: anywhere; }
 .table-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 0; }
 .count { display: inline; margin-left: 12px; }
 @media (max-width: 560px) { .point-columns { grid-template-columns: 1fr; } }

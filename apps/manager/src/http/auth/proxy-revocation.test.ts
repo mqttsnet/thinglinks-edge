@@ -39,15 +39,15 @@ async function fixture(fakeChannels = true, editorPortRange?: { min: number; max
     users.grant('alice', id, 'operate', 'admin');
     users.grant('bob', id, 'operate', 'admin');
   }
-  const login = (username: string) => {
-    const result = auth.login(username, password);
+  const login = async (username: string) => {
+    const result = await auth.login(username, password);
     assert.ok('sid' in result);
     return result.sid;
   };
-  const admin = login('admin');
-  const alice = login('alice');
-  const aliceOther = login('alice');
-  const bob = login('bob');
+  const admin = await login('admin');
+  const alice = await login('alice');
+  const aliceOther = await login('alice');
+  const bob = await login('bob');
   const proxySessions = new ProxySessionRegistry();
   const app = Fastify();
   await app.register(cookie);

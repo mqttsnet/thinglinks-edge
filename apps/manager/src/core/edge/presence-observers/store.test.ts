@@ -199,3 +199,121 @@ for (const budget of ['maxDevicesPerInstance', 'maxObserversPerInstance', 'maxRu
     } finally { f.db.close(); }
   });
 }
+
+test('deploy retirement fences removed collectors, keeps one offline witness and frees their capacity', () => {
+  const f = fixture({ maxObserversPerInstance: 3 }); try {
+    f.db.prepare("INSERT INTO instance(id,name,image_tag,mem_limit,cpu_limit,admin_root,cred_secret) VALUES('j','J','test',512,0.5,'/red/j/','test')").run();
+    const replaced = { ...scope, observerId: 'old-tab' }, current = { ...scope, observerId: 'new-tab' };
+    const removed = { ...scope, nodeId: 'removed-device', observerId: 'removed-tab' };
+    const peer = { ...scope, instanceId: 'j', observerId: 'old-tab' };
+    const old = activate(f.observers, replaced, 'old'); f.observers.accept(replaced, sample('old', old.generation, 1));
+    activate(f.observers, current, 'new');
+    const gone = activate(f.observers, removed, 'gone'); f.observers.accept(removed, sample('gone', gone.generation, 1));
+    const other = activate(f.observers, peer, 'peer'); f.observers.accept(peer, sample('peer', other.generation, 1));
+    assert.equal(f.observers.aggregate('i', 'device'), true, 'the replaced collector still holds its lease');
+    const seen: unknown[] = [];
+    const result = f.observers.retireObservers('i', observer => {
+      seen.push(observer); return observer.observerId !== 'new-tab';
+    });
+    assert.deepEqual(seen.map(item => (item as { observerId: string }).observerId).sort(), ['new-tab', 'old-tab', 'removed-tab']);
+    assert.ok(seen.every(item => (item as { live: boolean }).live));
+    assert.deepEqual(result.sort((a, b) => a.nodeId.localeCompare(b.nodeId)), [
+      { instanceId: 'i', nodeId: 'device', state: undefined },
+      { instanceId: 'i', nodeId: 'removed-device', state: false },
+    ]);
+    assert.equal(f.observers.accept(replaced, sample('old', old.generation, 2)).accepted, false);
+    assert.throws(() => f.observers.renew(replaced, { runNonce: 'old', generation: old.generation }), PresenceObserverError);
+    assert.throws(() => f.observers.renew(removed, { runNonce: 'gone', generation: gone.generation }), PresenceObserverError);
+    const rows = () => f.db.prepare("SELECT node_id,observer_id,lifecycle FROM presence_observer WHERE instance_id='i' ORDER BY node_id,observer_id").all();
+    assert.deepEqual(rows(), [
+      { node_id: 'device', observer_id: 'new-tab', lifecycle: 'active' },
+      { node_id: 'removed-device', observer_id: 'removed-tab', lifecycle: 'retired' },
+    ], 'a device with a remaining collector drops retired rows; an unobserved device keeps one offline witness');
+    assert.equal(f.observers.aggregate('j', 'device'), true, 'another instance with the same ids is untouched');
+    activate(f.observers, { ...scope, observerId: 'third-tab' }, 'third');
+    assert.deepEqual(f.observers.retireObservers('i', () => false), [], 'nothing selected, nothing compacted');
+  } finally { f.db.close(); }
+});
+
+test('deploy retirement compacts repeated undeploys to one witness and lets the same node id start again', () => {
+  const f = fixture(); try {
+    for (const [index, observerId] of ['first', 'second', 'third'].entries()) {
+      const s = { ...scope, observerId };
+      const run = activate(f.observers, s, `run-${index}`); f.observers.accept(s, sample(`run-${index}`, run.generation, 1));
+      assert.deepEqual(f.observers.retireObservers('i', observer => observer.observerId === observerId), [{ instanceId: 'i', nodeId: 'device', state: false }]);
+    }
+    assert.deepEqual(f.db.prepare("SELECT observer_id,lifecycle,state FROM presence_observer WHERE instance_id='i'").all(),
+      [{ observer_id: 'third', lifecycle: 'retired', state: 'offline' }]);
+    assert.equal((f.db.prepare("SELECT count(*) n FROM presence_observer_run WHERE instance_id='i'").get() as { n: number }).n, 1, 'runs of compacted collectors go with them');
+    const again = { ...scope, observerId: 'third' };
+    const restarted = activate(f.observers, again, 'restored');
+    assert.equal(f.observers.accept(again, sample('restored', restarted.generation, 1)).state, true);
+  } finally { f.db.close(); }
+});
+
+test('deploy retirement reports lease liveness so silent collectors absent from the flow can be cleared', () => {
+  const f = fixture(); try {
+    activate(f.observers, { ...scope, observerId: 'silent' }, 'silent');
+    f.observers.stopInstance('i');
+    f.time(1000 + 60000);
+    const live = new Map<string, boolean>();
+    f.observers.retireObservers('i', observer => { live.set(observer.observerId, observer.live); return false; });
+    assert.deepEqual([...live], [['silent', false]], 'stopped and lapsed leases are not live');
+    f.time(1000); const fresh = activate(f.observers, { ...scope, observerId: 'fresh' }, 'fresh');
+    assert.ok(fresh.leaseExpiresAt > 1000);
+    f.observers.retireObservers('i', observer => { live.set(observer.observerId, observer.live); return false; });
+    assert.equal(live.get('fresh'), true);
+  } finally { f.db.close(); }
+});
+
+const runNonces = (db: ReturnType<typeof openDb>, observerId = 'collector-a') => (db.prepare(
+  "SELECT run_nonce FROM presence_observer_run WHERE instance_id='i' AND observer_id=? ORDER BY rowid").all(observerId) as { run_nonce: string }[]).map(row => row.run_nonce);
+
+test('restarts keep the current run and its three newest fences; older nonces are pruned', () => {
+  const f = fixture({ maxRunsPerInstance: 4 }); try {
+    for (let restart = 0; restart < 10; restart++) {
+      const run = activate(f.observers, scope, `run-${restart}`);
+      assert.equal(f.observers.accept(scope, sample(`run-${restart}`, run.generation, 1)).state, true);
+    }
+    assert.deepEqual(runNonces(f.db), ['run-6', 'run-7', 'run-8', 'run-9'], 'restarts never reach the run budget');
+    for (const fenced of ['run-6', 'run-7', 'run-8']) assert.throws(() => f.observers.challenge(scope, fenced), PresenceObserverError);
+    const pending = f.observers.challenge(scope, 'pending');
+    assert.deepEqual(runNonces(f.db), ['run-7', 'run-8', 'run-9', 'pending'], 'a new run counts as one of the three newest');
+    assert.equal(f.observers.renew(scope, { runNonce: 'run-9', generation: 10 }).runNonce, 'run-9', 'the current run is never pruned');
+    const next = f.observers.activate(scope, { runNonce: 'pending', ticket: pending.ticket });
+    assert.equal(f.observers.accept(scope, sample('pending', next.generation, 1)).state, true);
+  } finally { f.db.close(); }
+});
+
+test('a new run prunes excess fences of every collector in its instance only', () => {
+  const f = fixture(); try {
+    f.db.prepare("INSERT INTO instance(id,name,image_tag,mem_limit,cpu_limit,admin_root,cred_secret) VALUES('j','J','test',512,0.5,'/red/j/','test')").run();
+    const other = { ...scope, observerId: 'collector-b' }, peer = { ...scope, instanceId: 'j' };
+    for (let restart = 0; restart < 6; restart++) activate(f.observers, other, `b-${restart}`);
+    f.observers.stopInstance('i');
+    // Rows written before pruning existed: a stopped collector with six old runs.
+    f.db.prepare("INSERT INTO presence_observer_run(instance_id,node_id,observer_id,run_nonce,expected_revision,ticket,ticket_expires_at) VALUES('i','device','collector-b','legacy',0,'legacy-ticket',0)").run();
+    activate(f.observers, peer, 'j-current');
+    for (let legacy = 0; legacy < 6; legacy++) {
+      f.db.prepare("INSERT INTO presence_observer_run(instance_id,node_id,observer_id,run_nonce,expected_revision,ticket,ticket_expires_at) VALUES('j','device','collector-a',?,0,?,0)").run(`j-legacy-${legacy}`, `j-ticket-${legacy}`);
+    }
+    activate(f.observers, scope, 'a-0');
+    assert.deepEqual(runNonces(f.db, 'collector-b'), ['b-4', 'b-5', 'legacy'], 'a stopped collector has no current run: three fences');
+    assert.equal((f.db.prepare("SELECT count(*) n FROM presence_observer_run WHERE instance_id='j'").get() as { n: number }).n, 7, 'other instances are untouched');
+  } finally { f.db.close(); }
+});
+
+test('a confirmed stop clears the unknown-source guard; a restart over capacity sets it again', () => {
+  const f = fixture({ maxObserversPerInstance: 1 }); try {
+    const a = activate(f.observers); f.observers.accept(scope, sample('run-a', a.generation, 1));
+    const before = f.observers.activityVersion('i');
+    assert.throws(() => f.observers.challenge({ ...scope, observerId: 'rejected-b' }, 'b'), PresenceObserverError);
+    assert.ok(f.observers.activityVersion('i') > before, 'a capacity rejection is instance activity, so a stale stop snapshot cannot clear its guard');
+    assert.equal(f.observers.accept(scope, offline('run-a', a.generation, 2)).state, undefined);
+    assert.deepEqual(f.observers.stopInstance('i'), [{ instanceId: 'i', nodeId: 'device', state: false }]);
+    const restarted = activate(f.observers, scope, 'restart');
+    assert.equal(f.observers.accept(scope, offline('restart', restarted.generation, 1)).state, false);
+    assert.throws(() => f.observers.challenge({ ...scope, observerId: 'rejected-b' }, 'b-again'), PresenceObserverError);
+    assert.equal(f.observers.aggregate('i', 'device'), undefined);
+  } finally { f.db.close(); }
+});

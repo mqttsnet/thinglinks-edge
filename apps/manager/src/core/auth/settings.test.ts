@@ -54,3 +54,26 @@ test('DEFAULT_SETTINGS 与库里的默认行一致 —— 两处漂了会让「�
     assert.equal(s[k as keyof typeof DEFAULT_SETTINGS], v, `字段 ${k} 对不上`);
   }
 });
+
+test('optimistic settings writes reject stale revisions and audit before/after atomically', () => {
+  const db = openDb(':memory:'); const repo = new SettingsRepo(db);
+  try {
+    const before = repo.get();
+    const saved = repo.save({ sessionIdleMin: 30 }, 'alice', before.revision);
+    assert.notEqual(saved.revision, before.revision);
+    assert.throws(() => repo.save({ loginLockMin: 9 }, 'bob', before.revision), /已被其他管理员修改/);
+    assert.deepEqual(repo.get(), saved);
+    const audit = db.prepare("SELECT detail FROM audit WHERE action = 'settings'").all() as Array<{ detail: string }>;
+    assert.equal(audit.length, 1);
+    assert.deepEqual(JSON.parse(audit[0]!.detail), { before, after: saved });
+    db.exec("CREATE TRIGGER reject_settings_audit BEFORE INSERT ON audit WHEN NEW.action = 'settings' BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END");
+    assert.throws(() => repo.save({ loginLockMin: 9 }, 'bob', saved.revision), /audit unavailable/);
+    assert.deepEqual(repo.get(), saved);
+  } finally { db.close(); }
+});
+
+test('settings reject non-boolean flags and strip read-only metadata', () => {
+  const repo = fresh();
+  assert.throws(() => repo.save({ require2fa: 'false' as unknown as boolean }, 'a'), /布尔/);
+  assert.equal(repo.save({ updatedBy: 'forged' }, 'actual').updatedBy, 'actual');
+});

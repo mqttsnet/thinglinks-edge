@@ -10,8 +10,11 @@ function unchanged(left: BigIntStats, right: BigIntStats): boolean {
 }
 
 /** No directory or link is traversed to collect its contents through a symlink. */
-export async function snapshotInstance(root: string, prefix: string, excludeNodeModules = false): Promise<{
-  entries: TarEntry[]; directories: string[];
+export async function snapshotInstance(root: string, prefix: string, excludeNodeModules = false, options: {
+  metadataOnly?: boolean;
+  onFile?: (entry: TarEntry & { size: number }, chunks: AsyncIterable<Buffer>) => Promise<void>;
+} = {}): Promise<{
+  entries: TarEntry[]; directories: string[]; bytes: number;
 }> {
   const base = resolve(root);
   const parentFacts = new Map<string, BigIntStats>();
@@ -20,6 +23,7 @@ export async function snapshotInstance(root: string, prefix: string, excludeNode
   const linkFacts = new Map<string, string>();
   const entries: TarEntry[] = [];
   const directories: string[] = [];
+  let bytes = 0;
   let ancestor = parse(base).root;
   for (const segment of base.slice(ancestor.length).split(sep)) {
     ancestor = join(ancestor, segment);
@@ -65,19 +69,39 @@ export async function snapshotInstance(root: string, prefix: string, excludeNode
         await visit(join(path, entry.name));
       }
     } else if (before.isFile()) {
+      const size = Number(before.size);
+      if (!Number.isSafeInteger(size)) throw new Error('备份文件过大');
+      bytes += size;
+      if (options.metadataOnly) {
+        entries.push({ name, content: Buffer.alloc(0), mode: Number(before.mode & 0o777n) });
+        entryFacts.set(path, before);
+        return;
+      }
       const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         const opened = await handle.stat({ bigint: true });
         if (!opened.isFile() || !unchanged(before, opened)) throw new Error('备份文件打开前发生变化');
         await checkAncestors(dirname(path));
-        const size = Number(before.size);
-        if (!Number.isSafeInteger(size)) throw new Error('备份文件过大');
-        const content = Buffer.alloc(size);
-        let offset = 0;
-        while (offset < size) {
-          const { bytesRead } = await handle.read(content, offset, size - offset, offset);
-          if (!bytesRead) throw new Error('备份期间文件被截断');
-          offset += bytesRead;
+        let consumed = 0;
+        async function* chunks(): AsyncGenerator<Buffer> {
+          while (consumed < size) {
+            const buffer = Buffer.alloc(Math.min(64 * 1024, size - consumed));
+            const { bytesRead } = await handle.read(buffer, 0, buffer.length, consumed);
+            if (!bytesRead) throw new Error('备份期间文件被截断');
+            consumed += bytesRead;
+            yield buffer.subarray(0, bytesRead);
+          }
+        }
+        const metadata = { name, content: Buffer.alloc(0), size, mode: Number(before.mode & 0o777n) };
+        let content: Buffer;
+        if (options.onFile) {
+          await options.onFile(metadata, chunks());
+          if (consumed !== size) throw new Error('备份文件未完整写入');
+          content = Buffer.alloc(0);
+        } else {
+          const parts: Buffer[] = [];
+          for await (const part of chunks()) parts.push(part);
+          content = Buffer.concat(parts, size);
         }
         if (!unchanged(before, await handle.stat({ bigint: true }))
           || !unchanged(before, await lstat(path, { bigint: true }))) throw new Error('备份期间文件发生变化');
@@ -97,5 +121,5 @@ export async function snapshotInstance(root: string, prefix: string, excludeNode
     if (target !== undefined && await readlink(path) !== target) throw new Error('备份期间链接目标发生变化');
   }
   await checkAncestors(base);
-  return { entries, directories };
+  return { entries, directories, bytes };
 }

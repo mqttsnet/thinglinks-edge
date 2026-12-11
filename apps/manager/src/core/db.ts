@@ -7,12 +7,21 @@ import { PROTOCOL_DIAGNOSTIC_SCHEMA } from './protocols/diagnostics/schema.ts';
  * 将来用 append-only 分段日志（见 08 文档）。两者职责分离。
  */
 import Database from 'better-sqlite3';
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { closeSync, constants, fsyncSync, mkdirSync, openSync, readdirSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { COMMAND_SCHEMA } from './cloud/commands/schema.ts';
 import { PRESENCE_SCHEMA } from './cloud/presence/schema.ts';
+import { DEVICE_IDENTITY_SCHEMA } from './edge/device-identity.ts';
 import { PRESENCE_OBSERVERS_SCHEMA } from './edge/presence-observers/schema.ts';
 import { SERVICE_SCOPED_FIELDS_SCHEMA } from './edge/service-schema.ts';
+import { DATA_POLICY_SCHEMA } from './system/data-policy/schema.ts';
+import { ALERTS_SCHEMA } from './system/alerts/schema.ts';
+import { AUDIT_SCHEMA } from './audit/schema.ts';
+import { PLATFORM_TENANT_SCHEMA } from './cloud/platform-tenant-schema.ts';
+import { AGENT_SCHEMA } from './agent/schema.ts';
+import { ANOMALY_SCHEMA, POINT_ALARM_SCHEMA } from './alarms/schema.ts';
+import { writeAudit, type AuditEntry } from './audit/write.ts';
+import { VERSION } from './version.ts';
 
 export type Db = Database.Database;
 
@@ -470,14 +479,108 @@ const MIGRATIONS: string[] = [
   `,
   // v23 — existing URL-only bindings fail closed until explicitly recreated.
   `ALTER TABLE device_http_binding ADD COLUMN flow_revision TEXT NOT NULL DEFAULT '';`,
+  // v24 — revisioned data policy and durable operations alerts/outbox.
+  `${DATA_POLICY_SCHEMA}\n${ALERTS_SCHEMA}`,
+  // v25 — queryable audit attribution and durable management request outcomes.
+  AUDIT_SCHEMA,
+  // v26 — one persistent platform tenant, independent of connection credentials.
+  PLATFORM_TENANT_SCHEMA,
+  // v27 — Agent 令牌（MCP 等机器客户端的只读凭据）
+  AGENT_SCHEMA,
+  // v28 — 点位告警：规则、状态、事件（含 Webhook 待发送队列）与 Webhook 设置
+  POINT_ALARM_SCHEMA,
+  // v29 — 设备编码归属：上云的数据、在线状态与命令声明只认获授权的实例
+  DEVICE_IDENTITY_SCHEMA,
+  // v30 — 点位异常检测：规则类型 anomaly、学到的基线、事件里的异常说明
+  ANOMALY_SCHEMA,
 ];
-export function openDb(file: string): Db {
+/** 本程序认识的最高数据库结构版本 */
+export const SCHEMA_VERSION = MIGRATIONS.length;
+
+/** 库比程序新：多半是换回了旧镜像。旧代码按旧结构写新库会悄悄写坏数据，只能拒绝。 */
+export class SchemaTooNewError extends Error {
+  readonly stored: number;
+  constructor(stored: number) {
+    super(`数据库结构版本 v${stored} 比当前程序支持的 v${SCHEMA_VERSION} 新，拒绝打开。`
+      + '回退到旧版本必须用升级前的备份或快照恢复，不能直接换回旧镜像。');
+    this.name = 'SchemaTooNewError';
+    this.stored = stored;
+  }
+}
+
+export interface SchemaUpgrade { from: number; to: number; snapshot: string | null }
+export interface OpenDbOptions { onUpgrade?: (info: SchemaUpgrade) => void }
+
+const PRE_UPGRADE_DIR = 'pre-upgrade';
+const PRE_UPGRADE_KEEP = 3;
+const SNAPSHOT_NAME = /^edge\.\d{8}T\d{6}Z\.v\d+\.db$/;
+
+function storedVersion(db: Db): number | null {
+  const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'").get();
+  if (!table) return null;
+  const row = db.prepare('SELECT version FROM schema_version LIMIT 1').get() as { version: number } | undefined;
+  return row?.version ?? null;
+}
+
+function syncPath(path: string, flags: number): void {
+  const fd = openSync(path, flags);
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+/**
+ * 迁移前把旧库完整拷一份到 `pre-upgrade/`，权限 0600。
+ * 写不出快照就不迁移：没有退路的升级宁可不做，进程退出后由运维腾出空间再启动。
+ */
+function preUpgradeSnapshot(db: Db, file: string, version: number): string {
+  const dir = join(dirname(file), PRE_UPGRADE_DIR);
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const target = join(dir, `edge.${stamp}.v${version}.db`);
+  let created = false;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // 先以 0600 建空文件再 VACUUM INTO，快照从诞生起就不对组和其他用户可读
+    closeSync(openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600));
+    created = true;
+    db.prepare('VACUUM INTO ?').run(target);
+    syncPath(target, constants.O_RDONLY);
+    syncPath(dir, constants.O_RDONLY | constants.O_DIRECTORY);
+  } catch (error) {
+    if (created) { try { unlinkSync(target); } catch { /* 留给运维清理 */ } }
+    throw new Error(`升级前快照失败，未执行数据库迁移（v${version} → v${SCHEMA_VERSION}）：${(error as Error).message}`, { cause: error });
+  }
+  try {
+    const ours = readdirSync(dir).filter((name) => SNAPSHOT_NAME.test(name)).sort();
+    for (const name of ours.slice(0, Math.max(0, ours.length - PRE_UPGRADE_KEEP))) unlinkSync(join(dir, name));
+  } catch (error) {
+    console.warn(`[db] 清理旧的升级前快照失败，不影响本次升级：${(error as Error).message}`);
+  }
+  return target;
+}
+
+export function openDb(file: string, options: OpenDbOptions = {}): Db {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const db = new Database(file);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  migrate(db);
-  return db;
+  try {
+    const before = storedVersion(db);
+    if (before !== null && before > SCHEMA_VERSION) throw new SchemaTooNewError(before);
+    db.pragma('journal_mode = WAL');
+    db.pragma('foreign_keys = ON');
+    const upgrading = before !== null && before > 0 && before < SCHEMA_VERSION;
+    const snapshot = upgrading && file !== ':memory:' ? preUpgradeSnapshot(db, file, before) : null;
+    if (upgrading) console.log(`[db] 数据库结构升级 v${before} → v${SCHEMA_VERSION}${snapshot ? `，升级前快照 ${snapshot}` : ''}`);
+    const after = migrate(db);
+    if (upgrading) {
+      recordAudit(db, {
+        actor: 'system', action: 'schema-upgrade', target: `v${before} → v${after}`, result: 'ok', module: 'other',
+        detail: `数据库结构 v${before} → v${after}，程序版本 ${VERSION}${snapshot ? `；升级前快照 ${snapshot}` : ''}`,
+      });
+      options.onUpgrade?.({ from: before, to: after, snapshot });
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 export function migrate(db: Db, targetVersion = MIGRATIONS.length): number {
@@ -487,6 +590,7 @@ export function migrate(db: Db, targetVersion = MIGRATIONS.length): number {
   db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)');
   const row = db.prepare('SELECT version FROM schema_version LIMIT 1').get() as { version: number } | undefined;
   let current = row?.version ?? 0;
+  if (current > MIGRATIONS.length) throw new SchemaTooNewError(current);
   if (row === undefined) db.prepare('INSERT INTO schema_version (version) VALUES (0)').run();
 
   // targetVersion 只供测试构造旧库，不是降级入口。库比目标新时原样返回。
@@ -502,11 +606,6 @@ export function migrate(db: Db, targetVersion = MIGRATIONS.length): number {
   return current;
 }
 
-export function recordAudit(
-  db: Db,
-  entry: { actor: string; action: string; target?: string; detail?: string; result: string },
-): void {
-  db.prepare(
-    'INSERT INTO audit (actor, action, target, detail, result) VALUES (?, ?, ?, ?, ?)',
-  ).run(entry.actor, entry.action, entry.target ?? '', entry.detail ?? '', entry.result);
+export function recordAudit(db: Db, entry: AuditEntry): void {
+  writeAudit(db, entry);
 }

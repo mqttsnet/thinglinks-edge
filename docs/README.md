@@ -8,10 +8,22 @@
 | 文档 | 内容 |
 | --- | --- |
 | [部署说明](architecture/deployment.md) | 在线启动、不同现场的部署方式、数据与交付边界 |
+| [首页仪表盘](guides/dashboard.md) | 实例、设备、资源、云连接、缓存和告警总览及指标口径 |
 | [协议组件与采集控制](guides/protocol-components.md) | 组件准备、设备点位配置、物模型映射与控制限制 |
+| [单设备采集维护](guides/acquisition-updates.md) | 定向更新参数、差异预览、人工修改保护及恢复上一版 |
 | [现场设备状态](guides/field-device-presence.md) | 多采集来源、在线判断、流程失联与云端状态同步 |
+| [云平台统一租户](guides/cloud-tenant.md) | 固定租户归属、连接一致性校验、升级隔离及联动取值约定 |
+| [自动诊断](guides/diagnosis.md) | 离线规则库：实例、节点安装、代理、磁盘、时钟、云链路、缓存与现场设备的已知问题，给出根因与处理步骤 |
+| [云边联动诊断](guides/cloud-edge-diagnostics.md) | 子设备状态证据、命令回执关联和跨云闭环边界 |
+| [系统设置](guides/system-settings.md) | 会话与两步验证、设置保存保护、数据空间策略及运维事件云端联动 |
+| [界面语言与时区](guides/localization.md) | 中英文切换、显示时区、开发者添加文案与语言、术语表 |
+| [审计日志](guides/audit-log.md) | 管理操作追溯、字段差异、导出、权限与保留边界 |
+| [Agent 接入（MCP）](guides/agent-mcp.md) | AI 助手只读访问、工具与提示词模板、令牌签发与吊销、协议版本、审计范围 |
+| [点位告警](guides/point-alarms.md) | 本地阈值 / 变化率 / 失联规则、免阈值的异常检测（突变、卡死、时段偏离）、确认与抑制、签名 Webhook、权限边界 |
 | [设备 HTTP 接入](guides/device-http-ingress.md) | 固定流程入口、设备签名、重放防护与转发边界 |
 | [备份与恢复](guides/backup-restore.md) | 密钥保管、恢复范围、停机前提与中断恢复 |
+| [升级与回退](guides/upgrade.md) | 升级前检查、自动快照与版本保护、升级后验证、回退步骤 |
+| [缓存损坏保护](guides/spool-recovery.md) | 坏段阻断、写满保护、故障定位及离线恢复边界 |
 | [实例隔离与编辑器访问](guides/instance-isolation.md) | 宿主隔离、独立编辑器口令与端口、升级维护和当前边界 |
 | [品牌与关于页配置](guides/product-branding.md) | 产品名称、Logo、版权、社区与更新记录配置 |
 | [离线安装](../scripts/offline/README.md) | 离线交付包安装与运行要求 |

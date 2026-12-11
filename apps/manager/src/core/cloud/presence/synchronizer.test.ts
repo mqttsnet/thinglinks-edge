@@ -6,6 +6,11 @@ import { PresenceSynchronizer, type PresenceCloud } from './synchronizer.ts';
 const queryItem = (deviceId: string, gatewayId = 'g', nodeType = 2) => ({ deviceId, statusCode: 0, deviceInfo: { gatewayId, nodeType, productIdentification: 'p' } });
 const result = (ids: string[]) => ({ statusCode: 0, data: ids.map(deviceId => ({ deviceId, statusCode: 0 })) });
 function fixture(db = openDb(':memory:')) {
+  // 在线状态只同步获授权实例的设备（core/edge/device-identity.ts）；d 授权给 i、j 两个实例，保留多来源合并的覆盖
+  for (const id of ['i', 'j']) {
+    db.prepare("INSERT OR IGNORE INTO instance(id,name,image_tag,mem_limit,cpu_limit,admin_root,cred_secret) VALUES(?,?,'test',512,0.5,?,'test')").run(id, id, `/red/${id}/`);
+    db.prepare("INSERT OR IGNORE INTO device_identity(node_id,instance_id,source,granted_by) VALUES('d',?,'admin','fixture')").run(id);
+  }
   let now = 1_000;
   const state = { deviceIdentification: 'g', state: 'online' };
   let instances = [{ id: 'i', running: true }, { id: 'j', running: true }];
@@ -120,6 +125,22 @@ test('observer aggregate keeps healthy peers but cached evidence cannot revive a
     assert.equal(f.updates.length, 2, 'unknown is not an online observation');
     f.sync.observeAggregate('i', 'd', true, true); await f.sync.runOnce();
     assert.equal(f.updates.at(-1)?.[0]?.status, 'ONLINE');
+  } finally { await f.sync.close(); f.db.close(); }
+});
+
+test('diagnostics exposes per-device local evidence and cloud confirmation without triggering a probe', async () => {
+  const f = fixture();
+  try {
+    f.sync.observeUplink('i', 'd'); await f.sync.runOnce();
+    const rows = f.sync.diagnostics();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.deviceId, 'd');
+    assert.equal(rows[0]?.desiredStatus, 'ONLINE');
+    assert.equal(rows[0]?.confirmedStatus, 'ONLINE');
+    assert.equal(rows[0]?.sources[0]?.instanceId, 'i');
+    const before = f.queries.length;
+    assert.equal(f.sync.diagnostics('missing').length, 0);
+    assert.equal(f.queries.length, before);
   } finally { await f.sync.close(); f.db.close(); }
 });
 
@@ -367,5 +388,17 @@ test('inactive-source reconciliation cannot occupy every batch and starve a fres
     assert.equal(f.updates.flat().filter(item => item.deviceId === 'active' && item.status === 'ONLINE').length, 2);
     assert.equal(f.updates.flat().filter(item => item.deviceId.startsWith('idle-')).length, 100);
     const queries = f.queries.length; await f.sync.runOnce(); assert.equal(f.queries.length, queries);
+  } finally { await f.sync.close(); f.db.close(); }
+});
+
+test('an instance cannot change the Cloud status of a device code owned by another instance', async () => {
+  const f = fixture();
+  try {
+    f.sync.observeUplink('i', 'pump'); await f.sync.runOnce();
+    assert.deepEqual(f.updates.at(-1), [{ deviceId: 'pump', status: 'ONLINE' }]);
+    const before = f.updates.length;
+    f.sync.observeOffline('j', 'pump'); await f.sync.runOnce();
+    assert.equal(f.updates.length, before, '别的实例报离线不应发出状态更新');
+    assert.equal((f.db.prepare("SELECT COUNT(*) AS n FROM cloud_presence WHERE instance_id='j' AND device_id='pump'").get() as { n: number }).n, 0);
   } finally { await f.sync.close(); f.db.close(); }
 });

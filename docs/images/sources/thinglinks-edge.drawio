@@ -125,10 +125,10 @@
         <mxCell id="proto-1-icon-node3" style="shape=ellipse;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#087F79;strokeWidth=2.4;" vertex="1" parent="proto-1-icon">
           <mxGeometry as="geometry" x="33.75" y="33.75" width="9.0" height="9.0" />
         </mxCell>
-        <mxCell id="proto-1-title" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#087F79;fontStyle=1;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="HTTP 定时 / 推送">
+        <mxCell id="proto-1-title" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#087F79;fontStyle=1;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="HTTP / MQTT">
           <mxGeometry as="geometry" x="709" y="250" width="464" height="29" />
         </mxCell>
-        <mxCell id="proto-1-sub" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=16.5;fontColor=#607789;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="采样与事件数据入口">
+        <mxCell id="proto-1-sub" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=16.5;fontColor=#607789;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="定时拉取、推送与主题订阅">
           <mxGeometry as="geometry" x="709" y="280" width="464" height="23" />
         </mxCell>
         <mxCell id="proto-2" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#CDDEDf;strokeWidth=1.3;arcSize=6;" vertex="1" parent="1">
@@ -176,10 +176,10 @@
         <mxCell id="proto-2-icon-node3" style="shape=ellipse;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#087F79;strokeWidth=2.4;" vertex="1" parent="proto-2-icon">
           <mxGeometry as="geometry" x="33.75" y="33.75" width="9.0" height="9.0" />
         </mxCell>
-        <mxCell id="proto-2-title" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#087F79;fontStyle=1;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="Modbus TCP / S7">
+        <mxCell id="proto-2-title" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#087F79;fontStyle=1;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="Modbus TCP / S7 / MC / FINS">
           <mxGeometry as="geometry" x="1284" y="250" width="464" height="29" />
         </mxCell>
-        <mxCell id="proto-2-sub" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=16.5;fontColor=#607789;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="工业设备采集模板">
+        <mxCell id="proto-2-sub" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=16.5;fontColor=#607789;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="PLC 与工业设备采集模板">
           <mxGeometry as="geometry" x="1284" y="280" width="464" height="23" />
         </mxCell>
         <mxCell id="proto-3" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#CDDEDf;strokeWidth=1.3;arcSize=6;" vertex="1" parent="1">
@@ -332,7 +332,7 @@
         <mxCell id="proto-5-title" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#A56C18;fontStyle=1;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="Modbus RTU">
           <mxGeometry as="geometry" x="709" y="322" width="464" height="29" />
         </mxCell>
-        <mxCell id="proto-5-sub" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=16.5;fontColor=#607789;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="串口交付与控制仍有边界">
+        <mxCell id="proto-5-sub" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=16.5;fontColor=#607789;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="串口服务器透传可用；本机串口待完善">
           <mxGeometry as="geometry" x="709" y="352" width="464" height="23" />
         </mxCell>
         <mxCell id="proto-6" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#CDDEDf;strokeWidth=1.3;arcSize=6;" vertex="1" parent="1">
@@ -341,49 +341,49 @@
         <mxCell id="proto-6-icon" style="group;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1224" y="335" width="45" height="45" />
         </mxCell>
-        <mxCell id="proto-6-icon-core" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=#F0F6FF;strokeColor=#A56C18;strokeWidth=2.4;" vertex="1" parent="proto-6-icon">
+        <mxCell id="proto-6-icon-core" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=#F0F6FF;strokeColor=#087F79;strokeWidth=2.4;" vertex="1" parent="proto-6-icon">
           <mxGeometry as="geometry" x="15.75" y="15.75" width="13.5" height="13.5" />
         </mxCell>
-        <mxCell id="proto-6-icon-wire0" edge="1" parent="proto-6-icon" style="edgeStyle=none;rounded=0;endArrow=none;endFill=1;strokeColor=#A56C18;strokeWidth=2.7;">
+        <mxCell id="proto-6-icon-wire0" edge="1" parent="proto-6-icon" style="edgeStyle=none;rounded=0;endArrow=none;endFill=1;strokeColor=#087F79;strokeWidth=2.7;">
           <mxGeometry as="geometry" relative="1">
             <mxPoint as="sourcePoint" x="22.5" y="22.5" />
             <mxPoint as="targetPoint" x="6.75" y="6.75" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="proto-6-icon-node0" style="shape=ellipse;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#A56C18;strokeWidth=2.4;" vertex="1" parent="proto-6-icon">
+        <mxCell id="proto-6-icon-node0" style="shape=ellipse;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#087F79;strokeWidth=2.4;" vertex="1" parent="proto-6-icon">
           <mxGeometry as="geometry" x="2.25" y="2.25" width="9.0" height="9.0" />
         </mxCell>
-        <mxCell id="proto-6-icon-wire1" edge="1" parent="proto-6-icon" style="edgeStyle=none;rounded=0;endArrow=none;endFill=1;strokeColor=#A56C18;strokeWidth=2.7;">
+        <mxCell id="proto-6-icon-wire1" edge="1" parent="proto-6-icon" style="edgeStyle=none;rounded=0;endArrow=none;endFill=1;strokeColor=#087F79;strokeWidth=2.7;">
           <mxGeometry as="geometry" relative="1">
             <mxPoint as="sourcePoint" x="22.5" y="22.5" />
             <mxPoint as="targetPoint" x="38.25" y="6.75" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="proto-6-icon-node1" style="shape=ellipse;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#A56C18;strokeWidth=2.4;" vertex="1" parent="proto-6-icon">
+        <mxCell id="proto-6-icon-node1" style="shape=ellipse;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#087F79;strokeWidth=2.4;" vertex="1" parent="proto-6-icon">
           <mxGeometry as="geometry" x="33.75" y="2.25" width="9.0" height="9.0" />
         </mxCell>
-        <mxCell id="proto-6-icon-wire2" edge="1" parent="proto-6-icon" style="edgeStyle=none;rounded=0;endArrow=none;endFill=1;strokeColor=#A56C18;strokeWidth=2.7;">
+        <mxCell id="proto-6-icon-wire2" edge="1" parent="proto-6-icon" style="edgeStyle=none;rounded=0;endArrow=none;endFill=1;strokeColor=#087F79;strokeWidth=2.7;">
           <mxGeometry as="geometry" relative="1">
             <mxPoint as="sourcePoint" x="22.5" y="22.5" />
             <mxPoint as="targetPoint" x="6.75" y="38.25" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="proto-6-icon-node2" style="shape=ellipse;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#A56C18;strokeWidth=2.4;" vertex="1" parent="proto-6-icon">
+        <mxCell id="proto-6-icon-node2" style="shape=ellipse;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#087F79;strokeWidth=2.4;" vertex="1" parent="proto-6-icon">
           <mxGeometry as="geometry" x="2.25" y="33.75" width="9.0" height="9.0" />
         </mxCell>
-        <mxCell id="proto-6-icon-wire3" edge="1" parent="proto-6-icon" style="edgeStyle=none;rounded=0;endArrow=none;endFill=1;strokeColor=#A56C18;strokeWidth=2.7;">
+        <mxCell id="proto-6-icon-wire3" edge="1" parent="proto-6-icon" style="edgeStyle=none;rounded=0;endArrow=none;endFill=1;strokeColor=#087F79;strokeWidth=2.7;">
           <mxGeometry as="geometry" relative="1">
             <mxPoint as="sourcePoint" x="22.5" y="22.5" />
             <mxPoint as="targetPoint" x="38.25" y="38.25" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="proto-6-icon-node3" style="shape=ellipse;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#A56C18;strokeWidth=2.4;" vertex="1" parent="proto-6-icon">
+        <mxCell id="proto-6-icon-node3" style="shape=ellipse;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#087F79;strokeWidth=2.4;" vertex="1" parent="proto-6-icon">
           <mxGeometry as="geometry" x="33.75" y="33.75" width="9.0" height="9.0" />
         </mxCell>
-        <mxCell id="proto-6-title" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#A56C18;fontStyle=1;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="CoAP / BACnet / IEC104">
+        <mxCell id="proto-6-title" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#087F79;fontStyle=1;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="CoAP / SNMP">
           <mxGeometry as="geometry" x="1284" y="322" width="464" height="29" />
         </mxCell>
-        <mxCell id="proto-6-sub" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=16.5;fontColor=#607789;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="扩展候选，模板待完善">
+        <mxCell id="proto-6-sub" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=16.5;fontColor=#607789;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="物联网资源与网络设备采集">
           <mxGeometry as="geometry" x="1284" y="352" width="464" height="23" />
         </mxCell>
         <mxCell id="proto-7" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#CDDEDf;strokeWidth=1.3;arcSize=6;" vertex="1" parent="1">
@@ -431,10 +431,10 @@
         <mxCell id="proto-7-icon-node3" style="shape=ellipse;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#215C9F;strokeWidth=2.4;" vertex="1" parent="proto-7-icon">
           <mxGeometry as="geometry" x="33.75" y="33.75" width="9.0" height="9.0" />
         </mxCell>
-        <mxCell id="proto-7-title" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#215C9F;fontStyle=1;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="设备与仪表">
+        <mxCell id="proto-7-title" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#215C9F;fontStyle=1;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="BACnet / DL/T 645 / IEC 104">
           <mxGeometry as="geometry" x="1859" y="322" width="464" height="29" />
         </mxCell>
-        <mxCell id="proto-7-sub" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=16.5;fontColor=#607789;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="协议能力需结合现场型号验证">
+        <mxCell id="proto-7-sub" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=16.5;fontColor=#607789;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="楼宇、电能表与电力子站采集">
           <mxGeometry as="geometry" x="1859" y="352" width="464" height="23" />
         </mxCell>
         <mxCell id="capabilities" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=#F0F8F5;strokeColor=#CDDEDf;strokeWidth=1.3;arcSize=6;" vertex="1" parent="1">
@@ -1375,7 +1375,7 @@
         <mxCell id="present-protocols-title" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=26;fontColor=#087F79;fontStyle=1;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="现有采集模板">
           <mxGeometry as="geometry" x="140" y="1266" width="644" height="40" />
         </mxCell>
-        <mxCell id="present-protocols-body" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#19384A;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="TCP · UDP&#10;HTTP 定时 · HTTP 推送&#10;Modbus TCP · S7&#10;OPC UA 兼容采集模板">
+        <mxCell id="present-protocols-body" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#19384A;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="TCP · UDP · HTTP · MQTT · CoAP&#10;Modbus TCP / RTU over TCP · S7 · MC · FINS&#10;OPC UA · BACnet/IP · SNMP&#10;DL/T 645 电能表 · IEC 60870-5-104">
           <mxGeometry as="geometry" x="82" y="1330" width="700" height="161" />
         </mxCell>
         <mxCell id="conditional-protocols" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#CDDEDf;strokeWidth=1.3;arcSize=6;" vertex="1" parent="1">
@@ -1450,7 +1450,7 @@
         <mxCell id="protocol-limits-title" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=26;fontColor=#A56C18;fontStyle=1;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="受限与待完善">
           <mxGeometry as="geometry" x="1676" y="1266" width="644" height="40" />
         </mxCell>
-        <mxCell id="protocol-limits-body" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#19384A;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="Modbus TCP 新模板：控制关闭&#10;RTU 控制 / 通用串口透传：待完善&#10;CoAP · BACnet · IEC104：扩展候选&#10;组件安装与完整设备验收分开判定">
+        <mxCell id="protocol-limits-body" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=22;fontColor=#19384A;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="Modbus TCP · PLC · BACnet · 电力规约：只读&#10;RTU 控制 / 本机串口透传：待完善&#10;CoAP DTLS / Observe：暂不支持&#10;组件安装与完整设备验收分开判定">
           <mxGeometry as="geometry" x="1618" y="1330" width="700" height="161" />
         </mxCell>
         <mxCell id="protocol-note" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=21;fontColor=#607789;fontStyle=0;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="控制范围按协议和模板开放；结果未知不代表设备未执行。&#10;HTTPS 参数化证书交付、通用 RTU 模板及安全串口映射仍需完善。">
@@ -1965,7 +1965,7 @@
         <mxCell id="protocol-read-title" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=23;fontColor=#087F79;fontStyle=1;align=center;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="协议节点">
           <mxGeometry as="geometry" x="405" y="885" width="185" height="32" />
         </mxCell>
-        <mxCell id="protocol-read-sub" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=18;fontColor=#607789;fontStyle=0;align=center;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="TCP / UDP / HTTP&#10;Modbus / S7&#10;OPC UA">
+        <mxCell id="protocol-read-sub" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=none;strokeColor=none;strokeWidth=1.3;whiteSpace=nowrap;fontFamily=PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif;fontSize=18;fontColor=#607789;fontStyle=0;align=center;verticalAlign=middle;spacing=0;" vertex="1" parent="1" value="TCP / UDP / HTTP&#10;Modbus / S7 / OPC UA&#10;MC / FINS / BACnet 等">
           <mxGeometry as="geometry" x="405" y="926" width="185" height="66" />
         </mxCell>
         <mxCell id="protocol-map" style="shape=rect;rounded=1;arcSize=10;html=0;fillColor=#FFFFFF;strokeColor=#CDDEDf;strokeWidth=1.3;arcSize=6;" vertex="1" parent="1">
