@@ -25,6 +25,35 @@ export interface HostStats {
   uptimeSec: number;
 }
 
+interface DiskStatfs {
+  bsize: number | bigint;
+  /** Available on Node 24.16+; optional for the supported older Node releases. */
+  frsize?: number | bigint | undefined;
+  blocks: number | bigint;
+  bavail: number | bigint;
+}
+type DiskUsage = Pick<HostStats, 'diskTotalGb' | 'diskUsedGb' | 'diskPercent'>;
+
+/** Capacity uses fundamental blocks, which may differ from preferred I/O blocks. */
+export function diskUsageFromStatfs(fs: DiskStatfs): DiskUsage {
+  const unknown: DiskUsage = { diskTotalGb: null, diskUsedGb: null, diskPercent: null };
+  const fundamental = Number(fs.frsize);
+  // https://nodejs.org/docs/latest-v24.x/api/fs.html#statfsfrsize
+  // Older Node exposes only bsize; do not guess a filesystem-specific multiplier.
+  const blockSize = Number.isSafeInteger(fundamental) && fundamental > 0 ? fundamental : Number(fs.bsize);
+  const blocks = Number(fs.blocks), availableBlocks = Number(fs.bavail);
+  if (!Number.isSafeInteger(blockSize) || blockSize <= 0
+    || !Number.isSafeInteger(blocks) || blocks <= 0
+    || !Number.isSafeInteger(availableBlocks) || availableBlocks < 0 || availableBlocks > blocks) return unknown;
+  const totalBytes = blocks * blockSize, freeBytes = availableBlocks * blockSize;
+  if (!Number.isFinite(totalBytes) || !Number.isFinite(freeBytes)) return unknown;
+  return {
+    diskTotalGb: Math.round(totalBytes / 1073741824 * 10) / 10,
+    diskUsedGb: Math.round((totalBytes - freeBytes) / 1073741824 * 10) / 10,
+    diskPercent: Math.round((totalBytes - freeBytes) / totalBytes * 1000) / 10,
+  };
+}
+
 export async function readHostStats(dataDir = '/'): Promise<HostStats> {
   const cpuCount = cpus().length || 1;
   const total = totalmem();
@@ -46,19 +75,9 @@ export async function readHostStats(dataDir = '/'): Promise<HostStats> {
     ? Math.round((load1 / cpuCount) * 1000) / 10
     : null;
 
-  let diskTotalGb: number | null = null;
-  let diskUsedGb: number | null = null;
-  let diskPercent: number | null = null;
+  let disk: DiskUsage = { diskTotalGb: null, diskUsedGb: null, diskPercent: null };
   try {
-    const fs = await statfs(dataDir);
-    const blockSize = Number(fs.bsize);
-    const totalBytes = Number(fs.blocks) * blockSize;
-    const freeBytes = Number(fs.bavail) * blockSize;
-    if (totalBytes > 0) {
-      diskTotalGb = Math.round((totalBytes / 1073741824) * 10) / 10;
-      diskUsedGb = Math.round(((totalBytes - freeBytes) / 1073741824) * 10) / 10;
-      diskPercent = Math.round(((totalBytes - freeBytes) / totalBytes) * 1000) / 10;
-    }
+    disk = diskUsageFromStatfs(await statfs(dataDir));
   } catch {
     // 某些平台或容器内可能拿不到，留 null 而非报错
   }
@@ -70,7 +89,7 @@ export async function readHostStats(dataDir = '/'): Promise<HostStats> {
     memUsedMb: Math.round(used / 1048576),
     memPercent: Math.round((used / total) * 1000) / 10,
     memReliable,
-    diskTotalGb, diskUsedGb, diskPercent,
+    ...disk,
     uptimeSec: Math.round(uptime()),
   };
 }

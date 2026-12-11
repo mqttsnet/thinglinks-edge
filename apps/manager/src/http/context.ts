@@ -1,3 +1,4 @@
+import type { ProtocolDiagnosticService } from '../core/protocols/diagnostics/service.ts';
 /**
  * HTTP 层共享上下文。
  *
@@ -5,8 +6,11 @@
  * 这三件事必须全站一致，散在各处迟早会出现某条路由漏掉 CSRF 的情况。
  */
 import type { FastifyInstance } from 'fastify';
+import { createHash } from 'node:crypto';
 import type { EdgeConfig } from '../core/config.ts';
 import { AuthService } from '../core/auth/service.ts';
+import { EditorAccessStore } from '../core/auth/editor-access.ts';
+import { EditorOrigins } from '../core/instance/editor-origins.ts';
 import { InstanceRepo } from '../core/instance/repo.ts';
 import type { InstanceService } from '../core/instance/service.ts';
 import { containerName } from '../core/instance/container-spec.ts';
@@ -15,6 +19,10 @@ import type { Spool } from '../core/spool/spool.ts';
 import type { SpoolDrainer } from '../core/spool/drainer.ts';
 import type { OutageLog } from '../core/cloud/outage.ts';
 import type { CloudRuntime } from '../core/cloud/runtime.ts';
+import type { CommandBridge } from '../core/cloud/commands/bridge.ts';
+import type { PresenceSynchronizer } from '../core/cloud/presence/synchronizer.ts';
+import type { DeviceIdentities } from '../core/edge/device-identity.ts';
+import { PresenceObservers } from '../core/edge/presence-observers/index.ts';
 import type { CloudConfigRepo } from '../core/cloud/config-repo.ts';
 import { UserRepo } from '../core/auth/user-repo.ts';
 import { can, canInstance, isInstanceScoped, type Action } from '../core/auth/authz.ts';
@@ -25,16 +33,39 @@ import type { NodeCatalog } from '../core/nodes/catalog.ts';
 import type { ValueHistory } from '../core/edge/history.ts';
 import type { UpstreamRegistry } from '../core/nodes/upstream.ts';
 import type { NpmSourceRepo } from '../core/nodes/sources.ts';
+import type { PlatformPackageService } from '../core/nodes/platform-package.ts';
+import { InstanceBusyError, type InstanceOperationGate } from '../core/instance/operation-gate.ts';
+import type { ProxySessionRegistry } from '../core/instance/proxy-session-registry.ts';
+import type { InstanceAdminRuntime } from '../core/instance/admin-runtime.ts';
+import type { PlatformMigrationService } from '../core/nodes/platform-migration.ts';
+import type { DataPolicyService } from '../core/system/data-policy/service.ts';
+import type { AlertsService } from '../core/system/alerts/service.ts';
+import type { AgentTokenStore } from '../core/agent/tokens.ts';
+import type { PointAlarmService } from '../core/alarms/service.ts';
 
 export const SID = 'tle_sid';
 export const CSRF = 'tle_csrf';
 
 export interface ServerDeps {
+  dataPolicy?: DataPolicyService;
+  alerts?: AlertsService;
+  /** Agent 令牌（MCP）。未提供则不挂令牌管理与 MCP 端点 */
+  agentTokens?: AgentTokenStore;
+  /** 点位告警。未提供则不挂告警接口，采集也不求值 */
+  pointAlarms?: PointAlarmService;
   config: EdgeConfig;
   db: Db;
   auth: AuthService;
   repo: InstanceRepo;
   service: InstanceService;
+  /** Core 与 HTTP 共用的同一个 Admin API runtime；路由只做错误映射。 */
+  adminRuntime: InstanceAdminRuntime;
+  /** 所有运行期实例写操作共用的唯一闸门；路由不得自行构造。 */
+  operationGate: InstanceOperationGate;
+  /** Task9 构造的唯一平台节点迁移服务；路由只使用此实例。 */
+  migrationService: PlatformMigrationService;
+  /** 反代层现存 WebSocket 的唯一登记表；迁移核心只依赖这个 core port。 */
+  proxySessions: ProxySessionRegistry;
   /** 实例上游地址；默认按容器名解析（Manager 与实例同处一个 docker 网络） */
   upstreamFor?: (instanceId: string) => string;
   /** 控制台前端产物目录。留空则不托管（宿主开发态走 Vite） */
@@ -50,6 +81,12 @@ export interface ServerDeps {
    * 配置可以热改，cloudSink 是个恒定的转发闭包，判断不了当前配没配。
    */
   cloud?: CloudRuntime | undefined;
+  commandBridge?: CommandBridge | undefined;
+  protocolDiagnostics?: ProtocolDiagnosticService | undefined;
+  presence?: PresenceSynchronizer | undefined;
+  presenceObservers?: PresenceObservers | undefined;
+  /** 设备编码归属。上云的三条路（数据、在线状态、命令声明）共用一份，冲突记录才看得全 */
+  deviceIdentities?: DeviceIdentities | undefined;
   /** 云对接参数仓储。留空表示这个部署不提供云配置界面（如单测装配） */
   cloudConfig?: CloudConfigRepo | undefined;
   /**
@@ -75,6 +112,8 @@ export interface ServerDeps {
    */
   nodeStore?: NodeStore | undefined;
   nodeCatalog?: NodeCatalog | undefined;
+  /** 启动时已校验并建立基线的唯一平台包服务；固定包 HTTP 响应必须复用它。 */
+  platformPackages: PlatformPackageService;
   /** 实例容器视角的私有源地址，用于生成 packument 里的包体 URL */
   npmRegistryUrl?: string | undefined;
   /**
@@ -94,19 +133,32 @@ export interface ServerDeps {
 const defaultUpstream = (id: string) => `http://${containerName(id)}:1880`;
 
 export interface HttpContext {
+  editorAccess: EditorAccessStore;
+  editorOrigins: EditorOrigins;
+  disposeEditorSessions: () => void;
   config: EdgeConfig;
   cloudSink: ((payload: unknown) => Promise<void>) | undefined;
   cloud: CloudRuntime | undefined;
+  presence: PresenceSynchronizer | undefined;
+  presenceObservers: PresenceObservers;
+  deviceIdentities: DeviceIdentities | undefined;
+  protocolDiagnostics: ProtocolDiagnosticService | undefined;
   cloudConfig: CloudConfigRepo | undefined;
   spool: Spool | undefined;
   drainer: SpoolDrainer | undefined;
   outages: OutageLog | undefined;
   metrics: MetricsHistory | undefined;
   valueHistory: ValueHistory | undefined;
+  /** 点位告警；采集入口写完当前值后交给它求值 */
+  pointAlarms: PointAlarmService | undefined;
   db: Db;
   auth: AuthService;
   repo: InstanceRepo;
   service: InstanceService;
+  adminRuntime: InstanceAdminRuntime;
+  operationGate: InstanceOperationGate;
+  migrationService: PlatformMigrationService;
+  proxySessions: ProxySessionRegistry;
   upstreamFor: (instanceId: string) => string;
   currentUser: (req: { cookies: Record<string, string | undefined> }) => ReturnType<AuthService['resolve']>;
   /**
@@ -154,25 +206,57 @@ export function createContext(deps: ServerDeps): HttpContext {
   const users = new UserRepo(deps.db);
   const settings = new SettingsRepo(deps.db);
   const currentUser = (req: { cookies: Record<string, string | undefined> }) =>
-    auth.resolve(req.cookies[SID]);
+    auth.peek(req.cookies[SID]);
+  const editorAccess = new EditorAccessStore({ credentialFor: id => {
+    const credential = deps.repo.credentials(id)[0];
+    const instance = deps.repo.get(id);
+    return credential && instance ? { ...credential, revision: instance.credSecret } : undefined;
+  } });
+  const editorOrigins = new EditorOrigins(deps.db, {
+    externalUrl: config.externalUrl, basePath: config.basePath,
+    portRange: config.editorPortRange, allowedMainOrigins: config.allowedOrigins,
+    generationFor: id => {
+      const instance = deps.repo.get(id);
+      return instance ? createHash('sha256').update(instance.credSecret).digest('hex') : undefined;
+    },
+  });
+  const disposeEditorSessions = deps.proxySessions.onRevoked(event => {
+    if ('username' in event) {
+      editorAccess.revokeUser(event.username, event.instanceId);
+      editorOrigins.revokeUser(event.username, event.instanceId);
+    } else {
+      editorAccess.revokeSession(event.sessionId, event.instanceId);
+      editorOrigins.revokeSession(event.sessionId, event.instanceId);
+    }
+  });
 
   return {
+    editorAccess, editorOrigins, disposeEditorSessions,
     config,
     users,
     settings,
     can: (user, action) => can(user.role, action),
     cloudSink: deps.cloudSink,
     cloud: deps.cloud,
+    presence: deps.presence,
+    presenceObservers: deps.presenceObservers ?? new PresenceObservers(deps.db),
+    deviceIdentities: deps.deviceIdentities,
+    protocolDiagnostics: deps.protocolDiagnostics,
     cloudConfig: deps.cloudConfig,
     spool: deps.spool,
     drainer: deps.drainer,
     outages: deps.outages,
     metrics: deps.metrics,
     valueHistory: deps.valueHistory,
+    pointAlarms: deps.pointAlarms,
     db: deps.db,
     auth,
     repo: deps.repo,
     service: deps.service,
+    adminRuntime: deps.adminRuntime,
+    operationGate: deps.operationGate,
+    migrationService: deps.migrationService,
+    proxySessions: deps.proxySessions,
     upstreamFor: deps.upstreamFor ?? defaultUpstream,
     currentUser,
     canSeeInstance: (user, instanceId) =>
@@ -237,6 +321,7 @@ export function createContext(deps: ServerDeps): HttpContext {
           reply.code(403).send({ error: `权限不足：${opts.need} 于实例 ${opts.instance}` });
           return undefined;
         }
+        if (opts.csrf) auth.resolve(req.cookies[SID]);
         return user;
       }
 
@@ -244,9 +329,15 @@ export function createContext(deps: ServerDeps): HttpContext {
         reply.code(403).send({ error: `权限不足：${opts.need}` });
         return undefined;
       }
+      if (opts.csrf) auth.resolve(req.cookies[SID]);
       return user;
     },
-    fail: (reply, e) => reply.code(400).send({ error: (e as Error).message }),
+    fail: (reply, e) => reply
+      .code(e instanceof InstanceBusyError ? 409 : 400)
+      .send({
+        error: (e as Error).message,
+        ...(e instanceof InstanceBusyError ? { code: e.code } : {}),
+      }),
     instanceIdFromUrl: (url: string) => {
       const re = new RegExp(`^${config.basePath}/red/([^/?]+)`);
       return re.exec(url)?.[1];

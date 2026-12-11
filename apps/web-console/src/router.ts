@@ -1,6 +1,8 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router';
 import { api, ApiError, basePath } from './api/client';
 import { can, loadPermissions } from './api/permissions';
+import { safeReturnPath } from './auth/navigation';
+import { gatewayTimeZone } from './i18n/index.ts';
 
 const routes: RouteRecordRaw[] = [
   { path: '/login', name: 'login', component: () => import('./views/auth/LoginView.vue'), meta: { anon: true } },
@@ -8,14 +10,25 @@ const routes: RouteRecordRaw[] = [
     path: '/',
     component: () => import('./layout/AppShell.vue'),
     children: [
-      { path: '', redirect: '/instances' },
+      { path: '', redirect: '/dashboard' },
+      { path: 'dashboard', name: 'dashboard', component: () => import('./views/dashboard/DashboardView.vue') },
+      { path: 'audit', name: 'audit', component: () => import('./views/audit/AuditView.vue'), meta: { need: 'system:manage' } },
+      { path: 'about', name: 'about', component: () => import('./views/about/AboutView.vue') },
       { path: 'instances', name: 'instances', component: () => import('./views/instance/InstancesView.vue') },
       { path: 'health', name: 'health', component: () => import('./views/health/HealthView.vue') },
       {
         path: 'field', name: 'field', component: () => import('./views/edge/FieldView.vue'),
         meta: { need: 'field:view' },
       },
+      {
+        path: 'alarms', name: 'alarms', component: () => import('./views/alarms/AlarmsView.vue'),
+        meta: { need: 'field:view' },
+      },
       { path: 'cloud', name: 'cloud', component: () => import('./views/cloud/CloudView.vue') },
+      {
+        path: 'agents', name: 'agents', component: () => import('./views/agents/AgentsView.vue'),
+        meta: { need: 'agent:manage' },
+      },
       {
         path: 'users', name: 'users', component: () => import('./views/auth/UsersView.vue'),
         meta: { need: 'user:manage' },
@@ -61,9 +74,10 @@ export const router = createRouter({ history: createWebHistory(basePath || '/'),
 router.beforeEach(async (to) => {
   if (to.meta['anon']) return true;
   try {
-    const { user } = await api.me();
+    const { user, gateway } = await api.me();
+    if (gateway?.timeZone) gatewayTimeZone.value = gateway.timeZone;
     if (user.mustChangePassword && to.name !== 'login') {
-      return { name: 'login', query: { mustChange: '1' } };
+      return { name: 'login', query: { mustChange: '1', redirect: safeReturnPath(to.fullPath) ?? '/dashboard' } };
     }
     /*
      * 全站强制两步验证、而这个人还没绑：只放行设置页（绑定就在那儿）。
@@ -76,17 +90,19 @@ router.beforeEach(async (to) => {
       return { name: 'settings' };
     }
     /*
-     * 权限不够的页面直接送回实例页，而不是让它渲染出来再满屏 403。
+     * 权限不够的页面直接送回仪表盘，而不是让它渲染出来再满屏 403。
      * 这只是**导航体验**：后端每条路由仍然自己判权，绕过这里也拿不到数据。
      */
     const need = to.meta['need'];
     if (typeof need === 'string') {
       await loadPermissions();
-      if (!can(need)) return { name: 'instances' };
+      if (!can(need)) return { name: 'dashboard' };
     }
     return true;
   } catch (e) {
-    if (e instanceof ApiError && e.status === 401) return { name: 'login' };
+    if (e instanceof ApiError && e.status === 401) {
+      return { name: 'login', query: { redirect: safeReturnPath(to.fullPath) ?? '/dashboard' } };
+    }
     throw e;
   }
 });

@@ -4,7 +4,7 @@
  * 单行表，一台边缘网关只接一个租户 —— 上行必须有唯一出口，否则断网缓存与微批
  * 就没有落点（`08-数据面与断网续传.md` 第 2 节）。
  *
- * 三条硬约束：
+ * 四条硬约束：
  *
  *   1. **口令与密钥材料加密入库**，与实例凭据同一套主密钥派生。
  *      读回来给界面的一律是掩码版本（`toRedacted`），明文只在拉起网关时取。
@@ -13,8 +13,13 @@
  *      deviceIdentification 里不能有斜杠、密钥长度，全在这里挡住。
  *   3. **密钥长度规则不在这里重写**，转调 envelope 的 `validateCipherParams`。
  *      同一条规则写两遍必然漂移。
+ *   4. **租户归属固定且只有一处来源**，首次有效配置与绑定同一事务提交；
+ *      清除连接或重填 MQTT 凭据都不能改变已有租户归属。
  */
 import type { Db } from '../db.ts';
+import {
+  PlatformTenantStore, validateTenantId, assertClientTenant, type PlatformTenantSettings,
+} from './platform-tenant.ts';
 import { encryptSecret, decryptSecret } from '../auth/crypto.ts';
 import { validateCipherParams, type CipherFlag, type CipherParams } from './envelope.ts';
 import {
@@ -47,6 +52,7 @@ export class CloudConfigError extends Error {
 
 /** 落库并解密后的完整配置 —— 只在拉起网关时取，不进 HTTP 响应 */
 export interface CloudConfig {
+  tenantId: string;
   enabled: boolean;
   brokerUrl: string;
   clientId: string;
@@ -64,6 +70,7 @@ export interface CloudConfig {
 
 /** 给界面看的版本：密文字段一律换成「是否已设置」，绝不回传明文 */
 export interface RedactedCloudConfig {
+  tenantId: string;
   enabled: boolean;
   brokerUrl: string;
   clientId: string;
@@ -106,6 +113,7 @@ export interface RedactedCloudConfig {
  * 要清空得显式传空串。
  */
 export interface CloudConfigInput {
+  tenantId: string;
   enabled: boolean;
   brokerUrl: string;
   clientId: string;
@@ -201,7 +209,7 @@ function assertBrokerUrl(raw: string): string {
  * 同一台网关实测差 1）。再严就有误伤真实租户格式的风险。
  */
 function assertClientId(raw: string): string {
-  const value = raw.trim();
+  const value = raw;
   if (value === '') throw new CloudConfigError('clientId 不能为空');
   if (!/^[^\s@]+@[^\s@]+$/.test(value)) {
     throw new CloudConfigError(
@@ -233,14 +241,36 @@ function assertProtocolVersion(raw: string | undefined): string {
 export class CloudConfigRepo {
   #db: Db;
   #key: Buffer;
+  #tenant: PlatformTenantStore;
 
   constructor(db: Db, key: Buffer) {
     this.#db = db;
     this.#key = key;
+    this.#tenant = new PlatformTenantStore(db);
   }
 
   #row(): Row | undefined {
     return this.#db.prepare('SELECT * FROM cloud_config WHERE id = 1').get() as Row | undefined;
+  }
+
+  tenantSettings(): PlatformTenantSettings {
+    return this.#tenant.settings();
+  }
+
+  /** Startup-only ownership check for legacy offline data stored outside SQLite. */
+  checkSpoolOwnership(pending: number): void {
+    this.#tenant.checkSpoolOwnership(pending);
+  }
+
+  /** Shared source for any future Cloud HTTP integration; callers cannot override tenant headers. */
+  getCloudTenantHeaders(extraHeaders: Record<string, string> = {}): Record<string, string> {
+    return this.#tenant.getCloudTenantHeaders(extraHeaders);
+  }
+
+  #tenantIdFor(clientId: string): string {
+    const tenantId = this.#tenant.requireTenantId();
+    assertClientTenant(clientId, tenantId);
+    return tenantId;
   }
 
   /** 完整配置（含明文密钥）。没配过时返回 undefined */
@@ -250,6 +280,7 @@ export class CloudConfigRepo {
     const dec = (v: string) => (v === '' ? '' : decryptSecret(v, this.#key));
     const cipherFlag = r.cipher_flag as CipherFlag;
     return {
+      tenantId: this.#tenantIdFor(r.client_id),
       enabled: r.enabled === 1,
       brokerUrl: r.broker_url,
       clientId: r.client_id,
@@ -283,6 +314,7 @@ export class CloudConfigRepo {
     const r = this.#row();
     if (!r) return undefined;
     return {
+      tenantId: this.#tenantIdFor(r.client_id),
       enabled: r.enabled === 1,
       brokerUrl: r.broker_url,
       clientId: r.client_id,
@@ -318,6 +350,12 @@ export class CloudConfigRepo {
    * 校验在写库**之前**全部跑完：写一半再失败会留下一个连不上又说不清哪儿错的配置。
    */
   save(input: CloudConfigInput, actor: string): CloudConfig {
+    return this.#db.transaction(() => this.#save(input, actor))();
+  }
+
+  #save(input: CloudConfigInput, actor: string): CloudConfig {
+    const tenantId = validateTenantId(input.tenantId);
+    this.#tenant.assertCompatible(tenantId);
     const prev = this.#row();
     const enc = (next: string | undefined, old: string): string => {
       if (next === undefined) return old;
@@ -329,6 +367,7 @@ export class CloudConfigRepo {
 
     const brokerUrl = assertBrokerUrl(input.brokerUrl);
     const clientId = assertClientId(input.clientId);
+    assertClientTenant(clientId, tenantId);
     const deviceIdentification = assertDeviceIdentification(input.deviceIdentification);
     const protocolVersion = assertProtocolVersion(input.protocolVersion);
 
@@ -390,6 +429,7 @@ export class CloudConfigRepo {
       throw new CloudConfigError((e as Error).message);
     }
 
+    this.#tenant.bind(tenantId, actor);
     this.#db.prepare(`
       INSERT INTO cloud_config (
         id, enabled, broker_url, client_id, device_identification, username, password_enc,
@@ -456,7 +496,7 @@ export class CloudConfigRepo {
     return saved;
   }
 
-  /** 清空配置。用于「不再接入云平台」，比留着一份禁用配置更干净 */
+  /** Clear only the connection and credentials; fixed tenant ownership must survive. */
   clear(): void {
     this.#db.prepare('DELETE FROM cloud_config WHERE id = 1').run();
   }

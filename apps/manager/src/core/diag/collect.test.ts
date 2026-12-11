@@ -29,6 +29,7 @@ const config = (): EdgeConfig => ({
   dataDir: '/data01/edge/manager',
   instanceDataRoot: '/data01/edge/instances',
   portRange: { min: 30000, max: 30999 },
+  editorPortRange: { min: 19200, max: 19263 },
   timezone: 'Asia/Shanghai',
   updateCheckUrl: 'https://api.github.com/repos/x/y/releases/latest',
 });
@@ -242,4 +243,15 @@ test('文件权限是 0600 —— 诊断包落地后不该人人可读', async (
   // tar 头的 mode 字段在偏移 100，占 8 字节：7 位八进制 + NUL
   const mode = archive.subarray(100, 107).toString('utf8');
   assert.equal(mode, '0000600', `期望 0600，实际 ${mode}`);
+});
+
+test('没有系统管理权限的人导出诊断包时不带审计日志，并在清单里写明', async () => {
+  const { archive, manifest } = await collectDiagnostics(source(), { actor: 'lineop', includeAudit: false });
+  const files = unpack(archive);
+  assert.equal(files.has('audit.json'), false);
+  assert.ok(!manifest.files.includes('audit.json'));
+  assert.deepEqual(manifest.omitted, ['audit.json：需要系统管理权限']);
+  const full = await collectDiagnostics(source(), { actor: 'admin' });
+  assert.ok(unpack(full.archive).has('audit.json'));
+  assert.deepEqual(full.manifest.omitted, []);
 });

@@ -11,10 +11,74 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Spool } from './spool.ts';
 import { SpoolDrainer } from './drainer.ts';
+import { readFile, writeFile } from 'node:fs/promises';
 
 const freshSpool = () => Spool.open({
   dir: join(mkdtempSync(join(tmpdir(), 'tle-drain-')), 'spool'),
   flushIntervalMs: 5, fullPolicy: 'drop-oldest',
+});
+
+test('缓存损坏后不沿用之前成功补传的速率和预计时间', async t => {
+  const spool = await freshSpool();
+  t.after(async () => { await spool.close(); });
+  for (let n = 0; n < 4; n++) await spool.enqueue({ n });
+  const drainer = new SpoolDrainer({ spool, ready: () => true, maxRecords: 1, ratePerSec: 100,
+    send: async () => { await new Promise(resolve => setTimeout(resolve, 2)); } });
+  await drainer.trigger();
+  assert.ok(drainer.progress(3).etaSec !== null);
+  const file = join(spool.dir, '00000001.seg');
+  const bytes = await readFile(file); const next = 8 + bytes.readUInt32BE(0);
+  bytes[next + 8] = bytes[next + 8]! ^ 1; await writeFile(file, bytes);
+  assert.equal((await drainer.trigger()).failed, 1);
+  const progress = drainer.progress(3);
+  assert.equal(progress.etaSec, null); assert.equal(progress.ratePerSec, null);
+  assert.match(progress.reason, /损坏/);
+  assert.equal(progress.reasonCode, 'storage-error');
+});
+
+test('热改限速只影响下一轮，不改变当前已经开始的轮次', async () => {
+  const spool = await freshSpool();
+  for (let i = 0; i < 3; i++) await spool.enqueue({ i });
+  let enter: () => void = () => {};
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  let release: () => void = () => {};
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  const rates: number[] = [];
+  const replay = spool.replay.bind(spool);
+  spool.replay = (send, options) => {
+    rates.push(options?.ratePerSec ?? 0);
+    return replay(send, options);
+  };
+  let first = true;
+  const drainer = new SpoolDrainer({ spool, ready: () => true, maxRecords: 1, ratePerSec: 50,
+    send: async () => { if (first) { first = false; enter(); await hold; } } });
+  try {
+    const running = drainer.trigger();
+    await entered;
+    drainer.configure(100);
+    assert.equal(drainer.running, true);
+    assert.equal(drainer.ratePerSec, 100);
+    release();
+    await running;
+    await drainer.trigger();
+    assert.deepEqual(rates, [50, 100]);
+    assert.equal((await spool.metrics()).pending, 1);
+  } finally { release(); await spool.close(); }
+});
+
+test('补传存储异常不能记成空成功，失败轮次可见且下轮可恢复', async (t) => {
+  const spool = await freshSpool();
+  t.after(async () => { await spool.close(); });
+  const { drainer, state } = harness(spool);
+  state.up = true;
+  const failed = t.mock.method(spool, 'replay', async () => { throw new Error('fixture IO failure'); });
+  assert.deepEqual(await drainer.trigger(), { sent: 0, failed: 1 });
+  assert.equal(drainer.lastRound?.failed, 1);
+  assert.equal(drainer.running, false);
+  failed.mock.restore();
+  await spool.enqueue({ n: 1 });
+  assert.deepEqual(await drainer.trigger(), { sent: 1, failed: 0 });
+  assert.equal(drainer.lastRound?.failed, 0);
 });
 
 /** 造一个可控的链路：ready 与 send 都能随时切换 */
@@ -198,6 +262,7 @@ test('没有待补传数据时不给 eta，并说明原因', async () => {
   const p = drainer.progress(0);
   assert.equal(p.etaSec, null);
   assert.match(p.reason, /没有待补传/);
+  assert.equal(p.reasonCode, 'nothing-pending');
   await spool.close();
 });
 
@@ -208,6 +273,7 @@ test('链路没恢复时不给 eta —— 补传根本没开始', async () => {
   assert.equal(p.etaSec, null);
   assert.equal(p.ratePerSec, null);
   assert.match(p.reason, /链路未恢复/);
+  assert.equal(p.reasonCode, 'link-down');
   await spool.close();
 });
 
@@ -218,6 +284,7 @@ test('还没补过时不给 eta，不拿配置里的限速冒充实测速率', a
   const p = drainer.progress(100);
   assert.equal(p.etaSec, null);
   assert.match(p.reason, /还没有补传样本/);
+  assert.equal(p.reasonCode, 'no-samples');
   await spool.close();
 });
 
@@ -236,6 +303,7 @@ test('补过之后按实测速率给出 eta', async () => {
   assert.ok(p.ratePerSec !== null && p.ratePerSec > 0, `应有实测速率，实际 ${p.ratePerSec}`);
   assert.ok(p.etaSec !== null && p.etaSec > 0, `应给出 eta，实际 ${p.etaSec}`);
   assert.equal(p.reason, '', '有 eta 时不该再带原因');
+  assert.equal(p.reasonCode, '');
   assert.equal(p.pending, pending);
   await spool.close();
 });
@@ -248,5 +316,6 @@ test('空轮不计入速率 —— 否则速率会被算到天上', async () => 
   const p = drainer.progress(50);
   assert.equal(p.ratePerSec, null, '空轮不该产生速率样本');
   assert.match(p.reason, /还没有补传样本/);
+  assert.equal(p.reasonCode, 'no-samples');
   await spool.close();
 });

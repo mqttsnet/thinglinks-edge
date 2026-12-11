@@ -1,3 +1,4 @@
+import { PROTOCOL_DIAGNOSTIC_SCHEMA } from './protocols/diagnostics/schema.ts';
 /**
  * SQLite —— 只承担平台元数据。
  *
@@ -6,8 +7,21 @@
  * 将来用 append-only 分段日志（见 08 文档）。两者职责分离。
  */
 import Database from 'better-sqlite3';
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { closeSync, constants, fsyncSync, mkdirSync, openSync, readdirSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { COMMAND_SCHEMA } from './cloud/commands/schema.ts';
+import { PRESENCE_SCHEMA } from './cloud/presence/schema.ts';
+import { DEVICE_IDENTITY_SCHEMA } from './edge/device-identity.ts';
+import { PRESENCE_OBSERVERS_SCHEMA } from './edge/presence-observers/schema.ts';
+import { SERVICE_SCOPED_FIELDS_SCHEMA } from './edge/service-schema.ts';
+import { DATA_POLICY_SCHEMA } from './system/data-policy/schema.ts';
+import { ALERTS_SCHEMA } from './system/alerts/schema.ts';
+import { AUDIT_SCHEMA } from './audit/schema.ts';
+import { PLATFORM_TENANT_SCHEMA } from './cloud/platform-tenant-schema.ts';
+import { AGENT_SCHEMA } from './agent/schema.ts';
+import { ANOMALY_SCHEMA, POINT_ALARM_SCHEMA } from './alarms/schema.ts';
+import { writeAudit, type AuditEntry } from './audit/write.ts';
+import { VERSION } from './version.ts';
 
 export type Db = Database.Database;
 
@@ -343,23 +357,244 @@ const MIGRATIONS: string[] = [
     created_by TEXT    NOT NULL DEFAULT ''
   );
   `,
+  /*
+   * v13 —— Node-RED 平台节点运行模式与可恢复迁移日志。
+   *
+   * instance 上的状态只是列表/UI 投影；instance_node_migration 才是崩溃恢复依据。
+   * 两者的每次推进必须在同一事务中完成，启动时发现不一致就转人工处理，不能猜。
+   */
+  `
+  ALTER TABLE instance ADD COLUMN node_runtime_mode TEXT NOT NULL DEFAULT 'legacy'
+    CHECK (node_runtime_mode IN ('legacy', 'npm'));
+  ALTER TABLE instance ADD COLUMN platform_node_version TEXT NOT NULL DEFAULT '';
+  ALTER TABLE instance ADD COLUMN node_migration_state TEXT NOT NULL DEFAULT 'idle'
+    CHECK (node_migration_state IN (
+      'idle','preparing','checkpointed','staged','cutover','verifying',
+      'pending_start_verification','rolling_back','committed',
+      'rolled_back','rolled_back_dirty','manual_required'
+    ));
+  ALTER TABLE instance ADD COLUMN node_migration_error TEXT NOT NULL DEFAULT 'none'
+    CHECK (node_migration_error IN (
+      'none','preflight','checkpoint','install','cutover','verification',
+      'rollback','compensation','state-inconsistent'
+    ));
+
+  CREATE TABLE instance_node_migration (
+    instance_id TEXT PRIMARY KEY REFERENCES instance(id) ON DELETE CASCADE,
+    tx_id TEXT NOT NULL UNIQUE,
+    operation_kind TEXT NOT NULL CHECK (operation_kind IN ('bootstrap','migration')),
+    phase TEXT NOT NULL CHECK (phase IN (
+      'preparing','checkpointed','staged','cutover','verifying',
+      'pending_start_verification','rolling_back','committed',
+      'rolled_back','rolled_back_dirty','manual_required'
+    )),
+    original_running INTEGER NOT NULL CHECK (original_running IN (0,1)),
+    staged_before INTEGER NOT NULL CHECK (staged_before IN (0,1)),
+    mode_before TEXT NOT NULL,
+    image_id_before TEXT NOT NULL,
+    target_integrity TEXT NOT NULL,
+    checkpoint_dir TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    execution_owner TEXT NOT NULL DEFAULT '',
+    execution_lease_expires_at INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT 'none' CHECK (error IN (
+      'none','preflight','checkpoint','install','cutover','verification',
+      'rollback','compensation','state-inconsistent'
+    )),
+    CHECK (
+      (execution_owner = '' AND execution_lease_expires_at = 0)
+      OR (
+        operation_kind = 'migration'
+        AND length(execution_owner) BETWEEN 16 AND 128
+        AND substr(execution_owner, 1, 1) GLOB '[A-Za-z0-9]'
+        AND execution_owner NOT GLOB '*[^A-Za-z0-9._-]*'
+        AND typeof(execution_lease_expires_at) = 'integer'
+        AND execution_lease_expires_at > 0
+      )
+    )
+  );
+  `,
+  // v14 —— custom template categories and protocol tags; builtins stay versioned in source.
+  `
+  ALTER TABLE flow_template ADD COLUMN category TEXT NOT NULL DEFAULT 'custom';
+  ALTER TABLE flow_template ADD COLUMN protocols TEXT NOT NULL DEFAULT '[]';
+  `,
+  // v15 —— trusted dependency/provenance metadata on configured builtin copies.
+  `
+  ALTER TABLE flow_template ADD COLUMN trusted_metadata TEXT NOT NULL DEFAULT '{}';
+  `,
+  // v16 —— bounded command bindings, delivery leases and execution receipts.
+  COMMAND_SCHEMA,
+  // v17 — confirmed child presence sources, isolated by gateway.
+  PRESENCE_SCHEMA,
+  // v18 — never recycle a browser origin across instance generations: storage and
+  // service workers can survive an instance deletion in users' browsers.
+  `CREATE TABLE editor_origin (
+    instance_id TEXT NOT NULL,
+    generation TEXT NOT NULL,
+    port INTEGER NOT NULL UNIQUE CHECK (port BETWEEN 1 AND 65535),
+    PRIMARY KEY (instance_id, generation)
+  );`,
+  // v19 — durable single-read cleanup intents; never replay after restart.
+  PROTOCOL_DIAGNOSTIC_SCHEMA,
+  // v20 — observer identity and persistent generation/sequence fences for live device presence.
+  PRESENCE_OBSERVERS_SCHEMA,
+  // v21 — service-qualified point identities; preserve ambiguous legacy history separately.
+  SERVICE_SCOPED_FIELDS_SCHEMA,
+  // v22 —— device HTTP ingress bindings and durable replay/rate-limit state.
+  `
+  CREATE TABLE device_http_binding (
+    id                    TEXT PRIMARY KEY,
+    instance_id           TEXT NOT NULL REFERENCES instance(id) ON DELETE CASCADE,
+    target_path           TEXT NOT NULL,
+    device_id             TEXT NOT NULL,
+    secret_enc            TEXT NOT NULL,
+    enabled               INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
+    max_body_bytes        INTEGER NOT NULL DEFAULT 1048576 CHECK (max_body_bytes BETWEEN 1024 AND 8388608),
+    rate_limit_per_minute INTEGER NOT NULL DEFAULT 60 CHECK (rate_limit_per_minute BETWEEN 1 AND 6000),
+    created_by            TEXT NOT NULL DEFAULT '',
+    created_at            TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at            TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (instance_id, target_path, device_id)
+  );
+  CREATE INDEX idx_device_http_binding_instance ON device_http_binding(instance_id);
+
+  CREATE TABLE device_http_nonce (
+    binding_id TEXT NOT NULL REFERENCES device_http_binding(id) ON DELETE CASCADE,
+    nonce      TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (binding_id, nonce)
+  );
+  CREATE INDEX idx_device_http_nonce_expiry ON device_http_nonce(expires_at);
+
+  CREATE TABLE device_http_rate (
+    binding_id    TEXT PRIMARY KEY REFERENCES device_http_binding(id) ON DELETE CASCADE,
+    window_start  INTEGER NOT NULL,
+    request_count INTEGER NOT NULL
+  );
+  `,
+  // v23 — existing URL-only bindings fail closed until explicitly recreated.
+  `ALTER TABLE device_http_binding ADD COLUMN flow_revision TEXT NOT NULL DEFAULT '';`,
+  // v24 — revisioned data policy and durable operations alerts/outbox.
+  `${DATA_POLICY_SCHEMA}\n${ALERTS_SCHEMA}`,
+  // v25 — queryable audit attribution and durable management request outcomes.
+  AUDIT_SCHEMA,
+  // v26 — one persistent platform tenant, independent of connection credentials.
+  PLATFORM_TENANT_SCHEMA,
+  // v27 — Agent 令牌（MCP 等机器客户端的只读凭据）
+  AGENT_SCHEMA,
+  // v28 — 点位告警：规则、状态、事件（含 Webhook 待发送队列）与 Webhook 设置
+  POINT_ALARM_SCHEMA,
+  // v29 — 设备编码归属：上云的数据、在线状态与命令声明只认获授权的实例
+  DEVICE_IDENTITY_SCHEMA,
+  // v30 — 点位异常检测：规则类型 anomaly、学到的基线、事件里的异常说明
+  ANOMALY_SCHEMA,
 ];
-export function openDb(file: string): Db {
-  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
-  const db = new Database(file);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  migrate(db);
-  return db;
+/** 本程序认识的最高数据库结构版本 */
+export const SCHEMA_VERSION = MIGRATIONS.length;
+
+/** 库比程序新：多半是换回了旧镜像。旧代码按旧结构写新库会悄悄写坏数据，只能拒绝。 */
+export class SchemaTooNewError extends Error {
+  readonly stored: number;
+  constructor(stored: number) {
+    super(`数据库结构版本 v${stored} 比当前程序支持的 v${SCHEMA_VERSION} 新，拒绝打开。`
+      + '回退到旧版本必须用升级前的备份或快照恢复，不能直接换回旧镜像。');
+    this.name = 'SchemaTooNewError';
+    this.stored = stored;
+  }
 }
 
-export function migrate(db: Db): number {
+export interface SchemaUpgrade { from: number; to: number; snapshot: string | null }
+export interface OpenDbOptions { onUpgrade?: (info: SchemaUpgrade) => void }
+
+const PRE_UPGRADE_DIR = 'pre-upgrade';
+const PRE_UPGRADE_KEEP = 3;
+const SNAPSHOT_NAME = /^edge\.\d{8}T\d{6}Z\.v\d+\.db$/;
+
+function storedVersion(db: Db): number | null {
+  const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'").get();
+  if (!table) return null;
+  const row = db.prepare('SELECT version FROM schema_version LIMIT 1').get() as { version: number } | undefined;
+  return row?.version ?? null;
+}
+
+function syncPath(path: string, flags: number): void {
+  const fd = openSync(path, flags);
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+/**
+ * 迁移前把旧库完整拷一份到 `pre-upgrade/`，权限 0600。
+ * 写不出快照就不迁移：没有退路的升级宁可不做，进程退出后由运维腾出空间再启动。
+ */
+function preUpgradeSnapshot(db: Db, file: string, version: number): string {
+  const dir = join(dirname(file), PRE_UPGRADE_DIR);
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const target = join(dir, `edge.${stamp}.v${version}.db`);
+  let created = false;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // 先以 0600 建空文件再 VACUUM INTO，快照从诞生起就不对组和其他用户可读
+    closeSync(openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600));
+    created = true;
+    db.prepare('VACUUM INTO ?').run(target);
+    syncPath(target, constants.O_RDONLY);
+    syncPath(dir, constants.O_RDONLY | constants.O_DIRECTORY);
+  } catch (error) {
+    if (created) { try { unlinkSync(target); } catch { /* 留给运维清理 */ } }
+    throw new Error(`升级前快照失败，未执行数据库迁移（v${version} → v${SCHEMA_VERSION}）：${(error as Error).message}`, { cause: error });
+  }
+  try {
+    const ours = readdirSync(dir).filter((name) => SNAPSHOT_NAME.test(name)).sort();
+    for (const name of ours.slice(0, Math.max(0, ours.length - PRE_UPGRADE_KEEP))) unlinkSync(join(dir, name));
+  } catch (error) {
+    console.warn(`[db] 清理旧的升级前快照失败，不影响本次升级：${(error as Error).message}`);
+  }
+  return target;
+}
+
+export function openDb(file: string, options: OpenDbOptions = {}): Db {
+  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+  const db = new Database(file);
+  try {
+    const before = storedVersion(db);
+    if (before !== null && before > SCHEMA_VERSION) throw new SchemaTooNewError(before);
+    db.pragma('journal_mode = WAL');
+    db.pragma('foreign_keys = ON');
+    const upgrading = before !== null && before > 0 && before < SCHEMA_VERSION;
+    const snapshot = upgrading && file !== ':memory:' ? preUpgradeSnapshot(db, file, before) : null;
+    if (upgrading) console.log(`[db] 数据库结构升级 v${before} → v${SCHEMA_VERSION}${snapshot ? `，升级前快照 ${snapshot}` : ''}`);
+    const after = migrate(db);
+    if (upgrading) {
+      recordAudit(db, {
+        actor: 'system', action: 'schema-upgrade', target: `v${before} → v${after}`, result: 'ok', module: 'other',
+        detail: `数据库结构 v${before} → v${after}，程序版本 ${VERSION}${snapshot ? `；升级前快照 ${snapshot}` : ''}`,
+      });
+      options.onUpgrade?.({ from: before, to: after, snapshot });
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+export function migrate(db: Db, targetVersion = MIGRATIONS.length): number {
+  if (!Number.isInteger(targetVersion) || targetVersion < 0 || targetVersion > MIGRATIONS.length) {
+    throw new Error(`无效的数据库迁移目标版本 ${targetVersion}，应为 0..${MIGRATIONS.length} 的整数`);
+  }
   db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)');
   const row = db.prepare('SELECT version FROM schema_version LIMIT 1').get() as { version: number } | undefined;
   let current = row?.version ?? 0;
+  if (current > MIGRATIONS.length) throw new SchemaTooNewError(current);
   if (row === undefined) db.prepare('INSERT INTO schema_version (version) VALUES (0)').run();
 
-  for (let v = current; v < MIGRATIONS.length; v++) {
+  // targetVersion 只供测试构造旧库，不是降级入口。库比目标新时原样返回。
+  for (let v = current; v < targetVersion; v++) {
     const sql = MIGRATIONS[v];
     if (sql === undefined) continue;
     db.transaction(() => {
@@ -371,11 +606,6 @@ export function migrate(db: Db): number {
   return current;
 }
 
-export function recordAudit(
-  db: Db,
-  entry: { actor: string; action: string; target?: string; detail?: string; result: string },
-): void {
-  db.prepare(
-    'INSERT INTO audit (actor, action, target, detail, result) VALUES (?, ?, ?, ?, ?)',
-  ).run(entry.actor, entry.action, entry.target ?? '', entry.detail ?? '', entry.result);
+export function recordAudit(db: Db, entry: AuditEntry): void {
+  writeAudit(db, entry);
 }

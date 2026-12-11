@@ -1,3 +1,10 @@
+import { runDiagnosis } from '../core/diagnosis/run.ts';
+import { diagnosisSource } from './diag/diagnose.ts';
+import { registerProtocolDiagnostics } from './instance/protocol-diagnostics.ts';
+import { registerAgentTokens } from './agents/tokens.ts';
+import { registerMcp } from './agents/mcp.ts';
+import { registerPointAlarms } from './alarms/routes.ts';
+import { registerEdgeProtocolDiagnostics } from './edge/protocol-diagnostics.ts';
 /**
  * Manager HTTP 服务装配。
  *
@@ -8,6 +15,11 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { AuditStore } from '../core/audit/store.ts';
+import { registerAudit } from './system/audit.ts';
+import { registerAuditHooks } from './system/audit-hooks.ts';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { createContext, type ServerDeps } from './context.ts';
 import { registerSession } from './auth/session.ts';
@@ -15,9 +27,14 @@ import { registerInstances } from './instance/crud.ts';
 import { registerMetrics } from './health/metrics.ts';
 import { registerSso } from './instance/sso.ts';
 import { registerIngest } from './edge/ingest.ts';
+import { registerDeviceIdentities } from './edge/identities.ts';
+import { registerDeviceIngress } from './edge/device-ingress.ts';
 import { registerField } from './edge/field.ts';
 import { registerBackup } from './archive/backup.ts';
 import { registerCloud } from './cloud/config.ts';
+import { registerCloudModel } from './cloud/model.ts';
+import { registerCloudPresence } from './cloud/presence.ts';
+import { registerEdgeCommands } from './edge/commands.ts';
 import { registerDiag } from './diag/index.ts';
 import { registerTemplates } from './instance/templates.ts';
 import { registerFlows } from './instance/flows.ts';
@@ -25,18 +42,59 @@ import { registerUsers } from './auth/users.ts';
 import { registerSettings } from './auth/settings.ts';
 import { registerSetup } from './auth/setup.ts';
 import { registerVersion } from './version.ts';
+import { registerProduct } from './product.ts';
 import { registerProxy } from './instance/proxy.ts';
 import { registerConsole } from './console.ts';
 import { registerNpmRegistry } from './nodes/registry.ts';
 import { registerNodeCatalog } from './nodes/catalog.ts';
+import { registerProtocols } from './protocols/catalog.ts';
+import { registerEditorOriginGate } from './editor-origin-server.ts';
+import { registerEditorOriginEntry } from './instance/editor-origin-entry.ts';
+import { registerEditorAccess } from './instance/editor-access.ts';
+import { registerDataPolicyRoutes } from './system/data-policy.ts';
+import { registerSystemAlerts } from './system/alerts.ts';
+import { registerDashboard } from './system/dashboard.ts';
 
 export type { ServerDeps } from './context.ts';
 
+/**
+ * Trust forwarded client addresses only when the deployment names its proxy.
+ * An omitted value is fail-closed so a directly exposed Manager cannot accept attacker supplied
+ * X-Forwarded-For values as login-rate-limit identities.
+ */
+export function trustProxySetting(env: NodeJS.ProcessEnv = process.env): boolean | string[] {
+  const raw = env['TRUST_PROXY']?.trim();
+  if (!raw || raw.toLowerCase() === 'false') return false;
+  const values = [...new Set(raw.split(',').map(value => value.trim().toLowerCase()))];
+  const valid = values.length > 0 && values.every(value => {
+    if (['loopback', 'linklocal', 'uniquelocal'].includes(value.toLowerCase())) return true;
+    const slash = value.indexOf('/');
+    const address = slash < 0 ? value : value.slice(0, slash);
+    if (isIP(address) === 0) return false;
+    if (slash < 0) return true;
+    const suffix = value.slice(slash + 1);
+    if (!/^\d{1,3}$/.test(suffix)) return false;
+    const prefix = Number(suffix);
+    // /0 等价于信任所有转发来源，无法形成可审计的代理边界。
+    return Number.isInteger(prefix) && prefix > 0 && prefix <= (isIP(address) === 4 ? 32 : 128);
+  });
+  if (!valid) throw new Error('TRUST_PROXY 必须填写代理的 IP、非零 CIDR 或 loopback/linklocal/uniquelocal；不能设为 true 或任意网段');
+  return values;
+}
+
 export function buildServer(deps: ServerDeps): FastifyInstance {
   const ctx = createContext(deps);
-  const app = Fastify({ logger: false, trustProxy: true });
+  const app = Fastify({ logger: false, trustProxy: trustProxySetting() });
 
   app.register(cookie);
+  const audit = new AuditStore(deps.db, randomUUID());
+  registerAuditHooks(app, ctx, audit);
+  let auditTimer: NodeJS.Timeout | undefined;
+  const maintainAudit = () => { try { audit.prune(); } catch { app.log.error('审计自动清理失败，原记录已保留'); } };
+  app.addHook('onReady', async () => { maintainAudit(); auditTimer = setInterval(maintainAudit, 60_000); auditTimer.unref(); });
+  app.addHook('onClose', async () => { if (auditTimer) clearInterval(auditTimer); });
+  registerEditorOriginGate(app, ctx);
+  registerEditorOriginEntry(app, ctx);
 
   /*
    * API 与免密跳转放在独立插件作用域内。
@@ -62,18 +120,46 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     registerSetup(api, ctx);
     registerSession(api, ctx);
     registerSettings(api, ctx);
+    registerAudit(api, ctx, audit);
+    if (deps.dataPolicy) registerDataPolicyRoutes(api, ctx, deps.dataPolicy);
+    if (deps.alerts) registerSystemAlerts(api, ctx, deps.alerts);
+    registerDashboard(api, ctx, { alerts: deps.alerts });
+    if (deps.pointAlarms) registerPointAlarms(api, ctx, deps.pointAlarms);
+    if (deps.agentTokens) {
+      registerAgentTokens(api, ctx, deps.agentTokens);
+      registerMcp(api, ctx, {
+        tokens: deps.agentTokens,
+        tools: {
+          db: deps.db, history: ctx.valueHistory, observers: ctx.presenceObservers,
+          listInstances: () => ctx.service.list(AbortSignal.timeout(4000)),
+          health: (id) => ctx.service.health(id),
+          latestMetrics: ctx.metrics ? () => ctx.metrics!.latest() : undefined,
+          alerts: deps.alerts,
+          pointAlarms: deps.pointAlarms,
+          diagnose: (options) => runDiagnosis(diagnosisSource(ctx), { ...options, excerpts: false }),
+        },
+      });
+    }
     registerInstances(api, ctx);
     registerMetrics(api, ctx);
     registerSso(api, ctx);
+    registerEditorAccess(api, ctx);
     registerIngest(api, ctx);
+    registerDeviceIdentities(api, ctx);
+    registerDeviceIngress(api, ctx);
     registerField(api, ctx);
     registerBackup(api, ctx);
     registerCloud(api, ctx);
+    registerCloudModel(api, ctx);
+    registerCloudPresence(api, ctx);
+    if (deps.commandBridge) registerEdgeCommands(api, ctx, deps.commandBridge);
+    if (deps.protocolDiagnostics) { registerProtocolDiagnostics(api, ctx); registerEdgeProtocolDiagnostics(api, ctx); }
     registerDiag(api, ctx);
     registerTemplates(api, ctx);
     registerFlows(api, ctx);
     registerUsers(api, ctx);
     registerVersion(api, ctx);
+    registerProduct(api, ctx);
 
     /*
      * 节点管理（01 号文 5.7）。没配私有源就整套不挂 —— 见 ServerDeps.nodeStore。
@@ -81,20 +167,28 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
      * /api/nodes/** 是管理面（node:view / node:manage）。
      */
     if (deps.nodeStore && deps.nodeCatalog) {
+      registerProtocols(api, ctx, { store: deps.nodeStore, catalog: deps.nodeCatalog });
       registerNpmRegistry(api, ctx, {
         store: deps.nodeStore,
         catalog: deps.nodeCatalog,
         internalBase: deps.npmRegistryUrl ?? `${ctx.config.basePath}/npm/`,
         upstream: deps.nodeUpstream,
+        platformPackages: deps.platformPackages,
       });
       registerNodeCatalog(api, ctx, {
         store: deps.nodeStore, catalog: deps.nodeCatalog,
+        migrationService: ctx.migrationService,
         sources: deps.nodeSources, upstream: deps.nodeUpstream,
       });
     }
   });
 
   registerProxy(app, ctx);
+  if (deps.alerts) app.addHook('preClose', async () => { await deps.alerts!.close(); });
+  app.addHook('onClose', async () => { ctx.disposeEditorSessions(); });
+  if (deps.commandBridge) app.addHook('onClose', async () => { await deps.commandBridge!.close(); });
+  if (deps.protocolDiagnostics) app.addHook('onClose', async () => { await deps.protocolDiagnostics!.close(); });
+  if (deps.presence) app.addHook('onClose', async () => { await deps.presence!.close(); });
 
   /*
    * 存活探针。带前缀的那个是给外层反代/负载均衡探的。

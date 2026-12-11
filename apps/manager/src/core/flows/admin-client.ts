@@ -15,7 +15,10 @@
  * 实测 5.0.4：`POST /flows` 成功返回的是 **204** 而不是 200（验收标准里的
  * 「200」是宽泛说法）。所以判断成功要看 2xx，写死 200 会把正常部署判成失败。
  */
+import { parseFlows } from './parse.ts';
+import type { FlowNode } from './types.ts';
 import { authTokenKeyFor } from '../config.ts';
+import { PLATFORM_NODE_TYPES } from '../nodes/platform-contract.ts';
 
 export class AdminApiError extends Error {
   readonly status: number;
@@ -23,6 +26,15 @@ export class AdminApiError extends Error {
     super(message);
     this.name = 'AdminApiError';
     this.status = status;
+  }
+}
+
+export const MANAGED_FLOW_RESPONSE_MAX_BYTES = 1_048_576;
+
+export class ManagedFlowResponseTooLargeError extends AdminApiError {
+  constructor() {
+    super('实例流程数据超过本次可安全读取的大小限制');
+    this.name = 'ManagedFlowResponseTooLargeError';
   }
 }
 
@@ -39,6 +51,7 @@ export interface AdminTarget {
 export type FetchLike = typeof fetch;
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+const PLATFORM_TYPES = new Set<string>(PLATFORM_NODE_TYPES);
 
 function withTimeout(timeoutMs: number): { signal: AbortSignal; done: () => void } {
   const ac = new AbortController();
@@ -120,6 +133,176 @@ export async function getFlows(
   }
 }
 
+export interface FlowSnapshot { rev: string; flows: FlowNode[] }
+
+export interface SingleFlowConfig {
+  id?: string;
+  label?: string;
+  disabled?: boolean;
+  info?: string;
+  env?: unknown[];
+  nodes: FlowNode[];
+  configs?: FlowNode[];
+  [key: string]: unknown;
+}
+
+function singleFlowId(id: unknown): asserts id is string {
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_.-]{1,128}$/.test(id) || id === 'global') {
+    throw new AdminApiError('单个流程标识不合法');
+  }
+}
+
+async function singleFlowRequest(
+  target: AdminTarget, method: 'GET' | 'POST' | 'DELETE', path: string,
+  flow: SingleFlowConfig | undefined, fetchImpl: FetchLike, timeoutMs: number,
+  responseLimit = MANAGED_FLOW_RESPONSE_MAX_BYTES,
+): Promise<unknown> {
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const readBounded = async (response: Response, limit: number, flowList = false): Promise<unknown> => {
+    const reader = response.body?.getReader();
+    if (!reader) throw new AdminApiError('受管实例响应格式无效');
+    let size = 0;
+    const chunks: Uint8Array[] = [];
+    for (;;) {
+      const item = await reader.read();
+      if (item.done) break;
+      size += item.value.length;
+      if (size > limit) {
+        await reader.cancel();
+        throw flowList ? new ManagedFlowResponseTooLargeError() : new AdminApiError('受管实例响应超过大小限制');
+      }
+      chunks.push(item.value);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  };
+  try {
+    // Bound authentication and operation by one absolute deadline, without anonymous fallback.
+    const auth = await fetchImpl(`${target.upstream}${target.adminRoot}auth/token`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, signal,
+      body: JSON.stringify({ client_id: 'node-red-editor', grant_type: 'password', scope: '*', username: target.username, password: target.password }),
+    });
+    if (!auth.ok) throw new AdminApiError(`向实例换取令牌失败（HTTP ${auth.status}）`, auth.status);
+    const body = await readBounded(auth, 32_768) as { access_token?: unknown } | null;
+    const token = body?.access_token;
+    if (typeof token !== 'string' || !token || token.length > 8192 || /[\s\r\n]/.test(token)) {
+      throw new AdminApiError('实例返回的令牌格式无效');
+    }
+    const response = await fetchImpl(`${target.upstream}${target.adminRoot}${path}`, {
+      method, headers: { authorization: `Bearer ${token}`, accept: 'application/json', 'content-type': 'application/json' },
+      ...(flow ? { body: JSON.stringify(flow) } : {}), signal,
+    });
+    if (!response.ok) throw new AdminApiError(`单个流程操作失败（HTTP ${response.status}）`, response.status);
+    if (method === 'DELETE') return undefined;
+    return await readBounded(response, responseLimit, path === 'flows');
+  } catch (error) {
+    if (error instanceof AdminApiError) throw error;
+    throw new AdminApiError('单个流程操作失败或响应格式无效');
+  } finally {
+    clearTimeout(timer);
+    // Non-success and DELETE responses can have an unread body. Release that connection too.
+    controller.abort();
+  }
+}
+
+/** Node-RED serializes this operation and deploys only changed tabs. Its returned tab ID is authoritative. */
+export async function createSingleFlow(
+  target: AdminTarget, flow: SingleFlowConfig, fetchImpl: FetchLike = fetch, timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<{ id: string }> {
+  if (!Array.isArray(flow.nodes)) throw new AdminApiError('单个流程格式无效');
+  const value = await singleFlowRequest(target, 'POST', 'flow', flow, fetchImpl, timeoutMs) as { id?: unknown } | null;
+  singleFlowId(value?.id);
+  return { id: value.id };
+}
+
+export async function getSingleFlow(
+  target: AdminTarget, id: string, fetchImpl: FetchLike = fetch, timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<SingleFlowConfig & { id: string }> {
+  singleFlowId(id);
+  const value = await singleFlowRequest(target, 'GET', `flow/${encodeURIComponent(id)}`, undefined, fetchImpl, timeoutMs) as SingleFlowConfig | null;
+  if (!value || value.id !== id) throw new AdminApiError('单个流程响应标识不一致');
+  if (!Array.isArray(value.nodes) || (value.configs !== undefined && !Array.isArray(value.configs))) {
+    throw new AdminApiError('单个流程响应格式无效');
+  }
+  return value as SingleFlowConfig & { id: string };
+}
+
+/** The caller must verify persisted ownership against getSingleFlow before deleting this exact tab. */
+export async function deleteSingleFlow(
+  target: AdminTarget, id: string, fetchImpl: FetchLike = fetch, timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<void> {
+  singleFlowId(id);
+  await singleFlowRequest(target, 'DELETE', `flow/${encodeURIComponent(id)}`, undefined, fetchImpl, timeoutMs);
+}
+
+/** Read-only discovery for crash recovery. It never accepts an anonymous authentication fallback. */
+export async function listFlowsAuthenticated(
+  target: AdminTarget, fetchImpl: FetchLike = fetch, timeoutMs = DEFAULT_TIMEOUT_MS,
+  reservedBytes = 0,
+): Promise<FlowNode[]> {
+  if (!Number.isSafeInteger(reservedBytes) || reservedBytes < 0 || reservedBytes > MANAGED_FLOW_RESPONSE_MAX_BYTES) {
+    throw new AdminApiError('流程读取预留容量无效');
+  }
+  const value = await singleFlowRequest(target, 'GET', 'flows', undefined, fetchImpl, timeoutMs,
+    MANAGED_FLOW_RESPONSE_MAX_BYTES - reservedBytes);
+  try { return parseFlows(value); }
+  catch { throw new AdminApiError('受管实例流程清单格式无效'); }
+}
+
+/** v2 revision is mandatory here: omitting it would force an editor overwrite. */
+export async function getFlowSnapshot(
+  t: AdminTarget,
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<FlowSnapshot> {
+  const headers = await authHeaders(t, fetchImpl, timeoutMs);
+  const { signal, done } = withTimeout(timeoutMs);
+  try {
+    const response = await fetchImpl(`${t.upstream}${t.adminRoot}flows`, {
+      headers: { ...headers, accept: 'application/json', 'Node-RED-API-Version': 'v2' }, signal,
+    });
+    if (!response.ok) throw new AdminApiError(`读取实例流程失败（HTTP ${response.status}）`, response.status);
+    const value = await response.json() as { rev?: unknown; flows?: unknown } | null;
+    if (!value || typeof value.rev !== 'string' || value.rev === '') {
+      throw new AdminApiError('实例未返回流程版本 revision，无法安全追加；请确认 Node-RED Admin API 支持 v2');
+    }
+    return { rev: value.rev, flows: parseFlows(value.flows) };
+  } catch (error) {
+    if (error instanceof AdminApiError) throw error;
+    throw new AdminApiError(`读取实例流程失败：${(error as Error).message}`);
+  } finally { done(); }
+}
+
+/** Revision conflict is returned once. The caller must obtain a new preview. */
+export async function setFlowSnapshot(
+  t: AdminTarget,
+  snapshot: FlowSnapshot,
+  deploymentType: 'flows' | 'full',
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<{ status: number }> {
+  if (typeof snapshot.rev !== 'string' || !snapshot.rev) throw new AdminApiError('部署必须带有流程版本 revision');
+  const headers = await authHeaders(t, fetchImpl, timeoutMs);
+  const { signal, done } = withTimeout(timeoutMs);
+  try {
+    const response = await fetchImpl(`${t.upstream}${t.adminRoot}flows`, {
+      method: 'POST',
+      headers: {
+        ...headers, 'content-type': 'application/json',
+        'Node-RED-API-Version': 'v2', 'Node-RED-Deployment-Type': deploymentType,
+      },
+      body: JSON.stringify(snapshot), signal,
+    });
+    if (response.status === 409) throw new AdminApiError('实例流程已被编辑器或其他操作修改，请重新预览后部署', 409);
+    if (!response.ok) throw new AdminApiError(`部署流程失败（HTTP ${response.status}）`, response.status);
+    return { status: response.status };
+  } catch (error) {
+    if (error instanceof AdminApiError) throw error;
+    throw new AdminApiError(`部署流程失败：${(error as Error).message}`);
+  } finally { done(); }
+}
+
 /** 读取实例已安装的全部节点类型，用于套用前的兼容性比对 */
 export async function getInstalledTypes(
   t: AdminTarget,
@@ -134,8 +317,8 @@ export async function getInstalledTypes(
       signal,
     });
     if (!res.ok) throw new AdminApiError(`读取实例节点清单失败（HTTP ${res.status}）`, res.status);
-    const modules = await res.json() as Array<{ types?: string[] }>;
-    return [...new Set(modules.flatMap((m) => m.types ?? []))].sort();
+    const sets = parseNodeSets(await res.text());
+    return [...new Set(sets.flatMap((set) => set.types))].sort();
   } catch (e) {
     if (e instanceof AdminApiError) throw e;
     throw new AdminApiError(`读取实例节点清单失败：${(e as Error).message}`);
@@ -144,10 +327,29 @@ export async function getInstalledTypes(
   }
 }
 
-/** 实例上装着的一个节点模块 */
-export interface InstalledModule {
+/** Node-RED Admin API 返回的一条 node set；`file` 是可选观察证据，不是所有权证明。 */
+export interface InstalledNodeSet {
+  id: string;
+  name: string;
   module: string;
   version: string;
+  types: string[];
+  enabled: boolean;
+  /** Present only when older/malformed API output omitted the enabled flag. */
+  enabledKnown?: false;
+  err: string;
+  file?: string;
+  /** Node-RED 5 返回的实际字段；缺失时不猜测其安装来源。 */
+  local?: boolean;
+}
+
+/** 实例上装着的一个节点模块。 */
+export interface InstalledModule {
+  module: string;
+  /** 唯一观察版本；多个版本时为空，完整证据见 observedVersions。 */
+  version: string;
+  /** Admin API node set 中观察到的全部版本，按字典序稳定排序。 */
+  observedVersions: string[];
   /**
    * 是否**不是**镜像自带的。
    *
@@ -160,6 +362,105 @@ export interface InstalledModule {
   types: string[];
   /** 是否全部节点都处于启用状态 */
   enabled: boolean;
+  /** 每个 node set 的原始加载错误；空数组才表示没有观察到加载错误。 */
+  errors: string[];
+  /** 原始 node set，不能只靠扁平 types 推断加载或所有权状态。 */
+  nodeSets: InstalledNodeSet[];
+  /** Admin API 实际提供的 file 字段；可能为空，且不是 npm 路径证明。 */
+  observedFiles: string[];
+  source: 'builtin' | 'raw' | 'npm' | 'mixed' | 'unknown';
+  health: 'healthy' | 'conflict' | 'failed';
+}
+
+type NodeSetResponse = {
+  id?: unknown; name?: unknown; module?: unknown; version?: unknown; types?: unknown;
+  enabled?: unknown; err?: unknown; file?: unknown; local?: unknown;
+};
+
+function asNodeSet(value: unknown, fallbackModule = '', fallbackVersion = ''): InstalledNodeSet {
+  const set = (value ?? {}) as NodeSetResponse;
+  return {
+    id: typeof set.id === 'string' ? set.id : '',
+    name: typeof set.name === 'string' ? set.name : '',
+    module: typeof set.module === 'string' ? set.module : fallbackModule,
+    version: typeof set.version === 'string' ? set.version : fallbackVersion,
+    types: Array.isArray(set.types) ? set.types.filter((type): type is string => typeof type === 'string').sort() : [],
+    enabled: set.enabled !== false,
+    ...(typeof set.enabled !== 'boolean' ? { enabledKnown: false as const } : {}),
+    err: typeof set.err === 'string' ? set.err : '',
+    ...(typeof set.file === 'string' ? { file: set.file } : {}),
+    ...(typeof set.local === 'boolean' ? { local: set.local } : {}),
+  };
+}
+
+function parseNodeSets(text: string, fallbackModule = '', fallbackVersion = ''): InstalledNodeSet[] {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new AdminApiError('实例返回的节点清单不是 JSON');
+  }
+  const record = body as { name?: unknown; version?: unknown; nodes?: unknown };
+  const module = typeof record?.name === 'string' ? record.name : fallbackModule;
+  const version = typeof record?.version === 'string' ? record.version : fallbackVersion;
+  const entries = Array.isArray(body) ? body : Array.isArray(record?.nodes) ? record.nodes : undefined;
+  if (!entries) throw new AdminApiError('实例返回的节点清单格式不正确');
+  return entries.map((entry) => asNodeSet(entry, module, version));
+}
+
+function sourceForNodeSets(module: string, types: string[]): InstalledModule['source'] {
+  if (!module) return 'unknown';
+  if (module !== 'node-red') return 'npm';
+  const hasPlatformType = types.some((type) => PLATFORM_TYPES.has(type));
+  const hasBuiltinType = types.some((type) => !PLATFORM_TYPES.has(type));
+  if (hasPlatformType && hasBuiltinType) return 'mixed';
+  return hasPlatformType ? 'raw' : 'builtin';
+}
+
+/** 将同一模块的原始 node set 归并；更严格的来源与冲突判定由 inventory.ts 完成。 */
+export function moduleFromNodeSets(module: string, nodeSets: InstalledNodeSet[]): InstalledModule {
+  const orderedSets = [...nodeSets].sort((a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
+  const versions = [...new Set(orderedSets.map((set) => set.version).filter(Boolean))].sort();
+  const errors = orderedSets.map((set) => set.err).filter(Boolean);
+  const types = [...new Set(orderedSets.flatMap((set) => set.types))].sort();
+  const observedFiles = [...new Set(orderedSets.flatMap((set) => set.file ? [set.file] : []))].sort();
+  return {
+    module,
+    // A disagreement is evidence, not a tie to break. Do not silently select one version.
+    version: versions.length === 1 ? versions[0]! : '',
+    observedVersions: versions,
+    local: orderedSets.some((set) => set.local === true),
+    types,
+    enabled: orderedSets.every((set) => set.enabled),
+    errors,
+    nodeSets: orderedSets,
+    observedFiles,
+    source: sourceForNodeSets(module, types),
+    health: errors.length > 0 || versions.length > 1 ? 'failed' : 'healthy',
+  };
+}
+
+/** 读 Admin API 的原始 node set，保留每条加载错误和可选 file 观察字段。 */
+export async function getInstalledNodeSets(
+  t: AdminTarget,
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<InstalledNodeSet[]> {
+  const headers = await authHeaders(t, fetchImpl, timeoutMs);
+  const { signal, done } = withTimeout(timeoutMs);
+  try {
+    const res = await fetchImpl(`${t.upstream}${t.adminRoot}nodes`, {
+      headers: { ...headers, accept: 'application/json' }, signal,
+    });
+    const text = await res.text();
+    if (!res.ok) throw new AdminApiError(`读取实例节点清单失败（HTTP ${res.status}）`, res.status);
+    return parseNodeSets(text);
+  } catch (e) {
+    if (e instanceof AdminApiError) throw e;
+    throw new AdminApiError(`读取实例节点清单失败：${(e as Error).message}`);
+  } finally {
+    done();
+  }
 }
 
 /**
@@ -174,40 +475,35 @@ export async function getInstalledModules(
   fetchImpl: FetchLike = fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
 ): Promise<InstalledModule[]> {
-  const headers = await authHeaders(t, fetchImpl, timeoutMs);
-  const { signal, done } = withTimeout(timeoutMs);
-  try {
-    const res = await fetchImpl(`${t.upstream}${t.adminRoot}nodes`, {
-      headers: { ...headers, accept: 'application/json' },
-      signal,
-    });
-    if (!res.ok) throw new AdminApiError(`读取实例节点清单失败（HTTP ${res.status}）`, res.status);
-    const sets = await res.json() as Array<{
-      module?: string; version?: string; local?: boolean; types?: string[]; enabled?: boolean;
-    }>;
-
-    // 一个模块可以含多个节点集（每个 .js 一个），按模块归并
-    const byModule = new Map<string, InstalledModule>();
-    for (const s of sets) {
-      if (!s.module) continue;
-      const cur = byModule.get(s.module) ?? {
-        module: s.module, version: s.version ?? '', local: s.local === true,
-        types: [], enabled: true,
-      };
-      cur.types = [...new Set([...cur.types, ...(s.types ?? [])])];
-      // 有任意一个节点集被停用，就不算「全部启用」——现场要看到这个差别
-      cur.enabled = cur.enabled && s.enabled !== false;
-      byModule.set(s.module, cur);
-    }
-    return [...byModule.values()]
-      .map((m) => ({ ...m, types: m.types.sort() }))
-      .sort((a, b) => a.module.localeCompare(b.module));
-  } catch (e) {
-    if (e instanceof AdminApiError) throw e;
-    throw new AdminApiError(`读取实例节点清单失败：${(e as Error).message}`);
-  } finally {
-    done();
+  const sets = await getInstalledNodeSets(t, fetchImpl, timeoutMs);
+  const byModule = new Map<string, InstalledNodeSet[]>();
+  for (const set of sets) {
+    if (!set.module) continue;
+    const current = byModule.get(set.module) ?? [];
+    current.push(set);
+    byModule.set(set.module, current);
   }
+  return [...byModule.entries()]
+    .map(([module, moduleSets]) => moduleFromNodeSets(module, moduleSets))
+    .sort((a, b) => a.module.localeCompare(b.module));
+}
+
+/** Diagnostics cannot treat a failed authentication or unbounded response as module readiness evidence. */
+export async function getInstalledModulesAuthenticated(
+  target: AdminTarget, fetchImpl: FetchLike = fetch, timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<InstalledModule[]> {
+  const value = await singleFlowRequest(target, 'GET', 'nodes', undefined, fetchImpl, timeoutMs);
+  const sets = parseNodeSets(JSON.stringify(value));
+  const byModule = new Map<string, InstalledNodeSet[]>();
+  for (const set of sets) {
+    if (!set.module) continue;
+    const current = byModule.get(set.module) ?? [];
+    current.push(set);
+    byModule.set(set.module, current);
+  }
+  return [...byModule.entries()]
+    .map(([module, moduleSets]) => moduleFromNodeSets(module, moduleSets))
+    .sort((a, b) => a.module.localeCompare(b.module));
 }
 
 /**
@@ -228,7 +524,30 @@ export async function installModule(
   version: string | undefined,
   fetchImpl: FetchLike = fetch,
   timeoutMs = 120_000,          // 装包要下载与解压，比其它调用慢得多
-): Promise<{ module: string; version: string; types: string[] }> {
+): Promise<InstalledModule> {
+  const installed = await stageModule(t, module, version, fetchImpl, timeoutMs);
+  if (installed.errors.length > 0) {
+    // HTTP 200 only says the installer answered. A node-set err means Node-RED did not load it.
+    throw new AdminApiError(
+      `装 ${module} 后节点未成功加载：${installed.errors.join('; ')}`,
+      409,
+    );
+  }
+  return installed;
+}
+
+/**
+ * 调用 Node-RED 安装接口并保留它返回的原始 node-set 证据。
+ *
+ * 迁移流程可用它记录重复注册等现场状态；只有 installModule 才把这种状态收紧为失败。
+ */
+export async function stageModule(
+  t: AdminTarget,
+  module: string,
+  version: string | undefined,
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = 120_000,
+): Promise<InstalledModule> {
   const headers = await authHeaders(t, fetchImpl, timeoutMs);
   const { signal, done } = withTimeout(timeoutMs);
   try {
@@ -240,16 +559,65 @@ export async function installModule(
     });
     const text = await res.text();
     if (!res.ok) throw new AdminApiError(explainInstallError(module, res.status, text), res.status);
-
-    const info = JSON.parse(text) as { name?: string; version?: string; nodes?: Array<{ types?: string[] }> };
-    return {
-      module: info.name ?? module,
-      version: info.version ?? '',
-      types: [...new Set((info.nodes ?? []).flatMap((n) => n.types ?? []))].sort(),
-    };
+    const nodeSets = parseNodeSets(text, module, version ?? '');
+    const responseModule = nodeSets.find((set) => set.module)?.module || module;
+    return moduleFromNodeSets(responseModule, nodeSets);
   } catch (e) {
     if (e instanceof AdminApiError) throw e;
     throw new AdminApiError(`装节点包失败：${(e as Error).message}`);
+  } finally {
+    done();
+  }
+}
+
+/** 读取一个模块的 Admin API 详情；不把缺少的 file 字段伪造成 node_modules 路径。 */
+export async function getModuleDetail(
+  t: AdminTarget,
+  module: string,
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<InstalledModule> {
+  const headers = await authHeaders(t, fetchImpl, timeoutMs);
+  const { signal, done } = withTimeout(timeoutMs);
+  try {
+    const res = await fetchImpl(`${t.upstream}${t.adminRoot}nodes/${encodeURIComponent(module)}`, {
+      headers: { ...headers, accept: 'application/json' }, signal,
+    });
+    const text = await res.text();
+    if (!res.ok) throw new AdminApiError(`读取节点模块 ${module} 失败（HTTP ${res.status}）`, res.status);
+    const nodeSets = parseNodeSets(text, module);
+    return moduleFromNodeSets(module, nodeSets);
+  } catch (e) {
+    if (e instanceof AdminApiError) throw e;
+    throw new AdminApiError(`读取节点模块 ${module} 失败：${(e as Error).message}`);
+  } finally {
+    done();
+  }
+}
+
+/** 卸载只能以 Node-RED 的非 2xx 响应为失败，成功不猜测其重载或文件清理结果。 */
+export async function uninstallModule(
+  t: AdminTarget,
+  module: string,
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = 120_000,
+): Promise<void> {
+  const headers = await authHeaders(t, fetchImpl, timeoutMs);
+  const { signal, done } = withTimeout(timeoutMs);
+  try {
+    const res = await fetchImpl(`${t.upstream}${t.adminRoot}nodes/${encodeURIComponent(module)}`, {
+      method: 'DELETE', headers, signal,
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new AdminApiError(
+        `卸载 ${module} 失败（HTTP ${res.status}）${detail ? `：${detail.slice(0, 300)}` : ''}`,
+        res.status,
+      );
+    }
+  } catch (e) {
+    if (e instanceof AdminApiError) throw e;
+    throw new AdminApiError(`卸载 ${module} 失败：${(e as Error).message}`);
   } finally {
     done();
   }

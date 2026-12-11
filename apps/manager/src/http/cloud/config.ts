@@ -9,13 +9,14 @@
  *   2. **改配置立刻生效**，不要求重启 Manager。现场调参数往往要试好几轮，
  *      每轮重启会把正在跑的实例一并带断。
  */
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { recordAudit } from '../../core/db.ts';
 import { CloudConfigError, type CloudConfigInput } from '../../core/cloud/config-repo.ts';
 import type { HttpContext } from '../context.ts';
 import type { CipherFlag } from '../../core/cloud/envelope.ts';
 import type { TlsConfigInput, TlsMode } from '../../core/cloud/tls.ts';
 import type { ConnectionOptions } from '../../core/cloud/connection.ts';
+import { PlatformTenantError } from '../../core/cloud/platform-tenant.ts';
 
 /** 请求体里可能缺字段，逐个取而不是整体断言，缺什么就报什么 */
 function readInput(body: unknown): CloudConfigInput {
@@ -95,6 +96,7 @@ function readInput(body: unknown): CloudConfigInput {
   }
 
   return {
+    tenantId: str('tenantId'),
     enabled: b['enabled'] !== false,
     brokerUrl: str('brokerUrl'),
     clientId: str('clientId'),
@@ -115,16 +117,28 @@ function readInput(body: unknown): CloudConfigInput {
 export function registerCloud(api: FastifyInstance, ctx: HttpContext): void {
   const { config, db, guard, cloud, cloudConfig, spool, drainer, outages } = ctx;
 
+  // Runs before the HTTP listener accepts a first binding. A legacy queue with
+  // no attributable Cloud identity must never be adopted by a new tenant.
+  if (cloudConfig && spool) {
+    api.addHook('onReady', async () => { cloudConfig.checkSpoolOwnership(spool.pendingCount); });
+  }
+
   /** 这个部署没装云配置能力时，路由如实回 501 而不是假装成功 */
   const unavailable = (reply: any) =>
     reply.code(501).send({ error: '该部署未启用云对接配置' });
+  const tenantFailure = (reply: FastifyReply, error: PlatformTenantError) => reply
+    .code(error.code === 'locked' || error.code === 'unresolved' ? 409 : 400)
+    .send({ error: error.message, code: `TENANT_${error.code.toUpperCase()}` });
 
   api.get(`${config.basePath}/api/cloud`, async (req, reply) => {
     if (!guard(req, reply, { csrf: false, need: 'cloud:view' })) return;
     if (!cloudConfig || !cloud) return unavailable(reply);
+    reply.header('cache-control', 'no-store');
+    const tenant = cloudConfig.tenantSettings();
     const m = spool ? await spool.metrics() : null;
     return reply.send({
-      config: cloudConfig.getRedacted() ?? null,
+      tenant,
+      config: tenant.source === 'unresolved' ? null : cloudConfig.getRedacted() ?? null,
       status: cloud.status(),
       spool: m,
       /*
@@ -153,12 +167,13 @@ export function registerCloud(api: FastifyInstance, ctx: HttpContext): void {
     try {
       saved = cloudConfig.save(readInput(req.body), user.username);
     } catch (e) {
-      if (e instanceof CloudConfigError) {
+      if (e instanceof CloudConfigError || e instanceof PlatformTenantError) {
         recordAudit(db, {
           actor: user.username, action: 'cloud-config', target: 'cloud',
           detail: (e as Error).message, result: 'fail',
         });
-        return reply.code(400).send({ error: (e as Error).message });
+        return e instanceof PlatformTenantError
+          ? tenantFailure(reply, e) : reply.code(400).send({ error: e.message });
       }
       throw e;
     }
@@ -172,7 +187,7 @@ export function registerCloud(api: FastifyInstance, ctx: HttpContext): void {
      */
     recordAudit(db, {
       actor: user.username, action: 'cloud-config', target: saved.brokerUrl,
-      detail: `enabled=${saved.enabled} device=${saved.deviceIdentification} ` +
+      detail: `tenant=${saved.tenantId} enabled=${saved.enabled} device=${saved.deviceIdentification} ` +
         `cipherFlag=${saved.cipher.cipherFlag} mqtt=${saved.connection.mqttVersion} ` +
         `tls=${saved.tls.mode}` +
         // 关掉证书校验是一次安全降级，审计里必须留下痕迹，而不是只在界面上闪一下
@@ -181,6 +196,7 @@ export function registerCloud(api: FastifyInstance, ctx: HttpContext): void {
     });
 
     return reply.send({
+      tenant: cloudConfig.tenantSettings(),
       config: cloudConfig.getRedacted(),
       status: cloud.status(),
     });
@@ -197,7 +213,12 @@ export function registerCloud(api: FastifyInstance, ctx: HttpContext): void {
     if (!user) return;
     if (!cloudConfig || !cloud) return unavailable(reply);
 
-    const current = cloudConfig.get();
+    let current;
+    try { current = cloudConfig.get(); }
+    catch (error) {
+      if (error instanceof PlatformTenantError) return tenantFailure(reply, error);
+      throw error;
+    }
     if (!current) return reply.code(400).send({ error: '尚未配置云对接' });
 
     await cloud.apply(current);
@@ -209,7 +230,7 @@ export function registerCloud(api: FastifyInstance, ctx: HttpContext): void {
     return reply.send({ status: cloud.status() });
   });
 
-  /** 解除对接。清配置并拆连接 —— 比留一份禁用配置干净，也避免凭据继续留在库里 */
+  /** 清除连接与凭据，但保留整个 Edge 的固定租户归属。 */
   api.delete(`${config.basePath}/api/cloud`, async (req, reply) => {
     const user = guard(req, reply, { csrf: true, need: 'cloud:manage' });
     if (!user) return;
@@ -219,7 +240,7 @@ export function registerCloud(api: FastifyInstance, ctx: HttpContext): void {
     await cloud.apply(undefined);
     recordAudit(db, {
       actor: user.username, action: 'cloud-config', target: 'cleared',
-      detail: '已解除云平台对接并清除接入凭据', result: 'ok',
+      detail: '已解除云平台对接并清除接入凭据，固定租户归属保留', result: 'ok',
     });
     return reply.send({ status: cloud.status() });
   });

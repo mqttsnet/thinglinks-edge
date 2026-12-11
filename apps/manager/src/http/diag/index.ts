@@ -10,9 +10,11 @@ import type { HttpContext } from '../context.ts';
 import { registerDiagBundle } from './bundle.ts';
 import { registerDiagProbe } from './probe.ts';
 import { registerPreflight } from './preflight.ts';
+import { registerDiagnose } from './diagnose.ts';
 
 export function registerDiag(api: FastifyInstance, ctx: HttpContext): void {
   registerDiagBundle(api, ctx);
   registerDiagProbe(api, ctx);
   registerPreflight(api, ctx);
+  registerDiagnose(api, ctx);
 }

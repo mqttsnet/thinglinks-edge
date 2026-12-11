@@ -12,6 +12,7 @@ import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { NButton, NTag, NSelect, NInput, NEmpty, NSpin, useMessage } from 'naive-ui';
 import { basePath } from '../../api/client';
+import { formatNumber, t } from '../../i18n/index.ts';
 
 /** 超过这个行数就丢最旧的 —— 现场机器长期挂着不能无限吃内存 */
 const MAX_LINES = 5000;
@@ -77,7 +78,7 @@ function connect() {
     // readyState 为 CLOSED 说明浏览器已放弃重连（401/404 都会走到这里）
     if (source?.readyState === EventSource.CLOSED) {
       connecting.value = false;
-      message.error('日志连接已断开，可能是登录态失效或实例已删除');
+      message.error(t('instances.logs.connectionLost'));
     }
   };
 }
@@ -116,7 +117,7 @@ function exportLogs() {
   a.download = `${id}-${stamp}.log`;
   a.click();
   URL.revokeObjectURL(url);
-  message.success(`已导出 ${visible.value.length} 行`);
+  message.success(t('instances.logs.exported', { count: visible.value.length }));
 }
 
 const levelOptions = [...LEVELS, 'other' as const].map((l) => ({ label: l, value: l }));
@@ -131,44 +132,44 @@ const counts = computed(() => ({
     <div class="bar">
       <div>
         <h2>
-          <NButton text @click="router.push('/instances')">实例</NButton>
+          <NButton text @click="router.push('/instances')">{{ t('instances.title') }}</NButton>
           <span class="sep">/</span>
           <span class="mono">{{ id }}</span>
-          <span class="sub">日志</span>
+          <span class="sub">{{ t('instances.logs.title') }}</span>
         </h2>
         <p class="hint">
-          实时跟随，最多保留 {{ MAX_LINES.toLocaleString() }} 行
-          <template v-if="counts.error"> · <span class="e">{{ counts.error }} 条错误</span></template>
-          <template v-if="counts.warn"> · <span class="w">{{ counts.warn }} 条告警</span></template>
+          {{ t('instances.logs.summary', { max: formatNumber(MAX_LINES) }) }}
+          <template v-if="counts.error"> · <span class="e">{{ t('instances.logs.errors', { count: counts.error }) }}</span></template>
+          <template v-if="counts.warn"> · <span class="w">{{ t('instances.logs.warnings', { count: counts.warn }) }}</span></template>
         </p>
       </div>
       <NTag :type="connected ? 'success' : connecting ? 'warning' : 'error'" size="small" round>
-        {{ connected ? '已连接' : connecting ? '连接中' : '已断开' }}
+        {{ connected ? t('instances.logs.connected') : connecting ? t('instances.logs.connecting') : t('instances.logs.disconnected') }}
       </NTag>
     </div>
 
     <div class="tools">
       <NSelect v-model:value="levelFilter" multiple clearable :options="levelOptions"
-               placeholder="按级别过滤（默认全部）" style="min-width: 260px" size="small" />
-      <NInput v-model:value="keyword" clearable placeholder="关键字" size="small" style="max-width: 240px" />
+               :placeholder="t('instances.logs.levelFilter')" style="min-width: 260px" size="small" />
+      <NInput v-model:value="keyword" clearable :placeholder="t('instances.logs.keyword')" size="small" style="max-width: 240px" />
       <div class="spacer" />
       <NButton v-if="paused" size="small" type="primary" @click="resume">
-        继续{{ pendingCount ? `（${pendingCount} 行待入）` : '' }}
+        {{ pendingCount ? t('instances.logs.resumePending', { count: pendingCount }) : t('instances.logs.resume') }}
       </NButton>
-      <NButton v-else size="small" @click="paused = true">暂停</NButton>
-      <NButton size="small" @click="lines = []">清空</NButton>
-      <NButton size="small" :disabled="visible.length === 0" @click="exportLogs">导出</NButton>
+      <NButton v-else size="small" @click="paused = true">{{ t('instances.logs.pause') }}</NButton>
+      <NButton size="small" @click="lines = []">{{ t('instances.logs.clear') }}</NButton>
+      <NButton size="small" :disabled="visible.length === 0" @click="exportLogs">{{ t('instances.logs.export') }}</NButton>
     </div>
 
     <div ref="body" class="body mono" @scroll="onScroll">
       <NSpin v-if="connecting && lines.length === 0" size="small" style="margin: 40px auto; display: block" />
-      <NEmpty v-else-if="visible.length === 0" description="没有匹配的日志" style="margin: 48px 0" />
+      <NEmpty v-else-if="visible.length === 0" :description="t('instances.logs.noMatch')" style="margin: 48px 0" />
       <div v-for="l in visible" :key="l.seq" class="line" :class="[l.level, l.stream]">{{ l.text }}</div>
     </div>
 
     <div v-if="!follow" class="jump">
       <NButton size="tiny" round @click="follow = true; body && (body.scrollTop = body.scrollHeight)">
-        回到底部
+        {{ t('instances.logs.backToBottom') }}
       </NButton>
     </div>
   </div>
@@ -177,10 +178,10 @@ const counts = computed(() => ({
 <style scoped>
 .page { display: flex; flex-direction: column; height: 100%; position: relative; }
 .bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-h2 { margin: 0; font-size: 20px; display: flex; align-items: baseline; gap: 8px; }
+h2 { margin: 0; font-size: var(--fs-xl); display: flex; align-items: baseline; gap: 8px; }
 .sep { color: var(--muted); }
-.sub { font-size: 14px; color: var(--text-2); font-weight: 400; }
-.hint { margin: 4px 0 0; color: var(--text-2); font-size: 13px; }
+.sub { font-size: var(--fs-md); color: var(--text-2); font-weight: 400; }
+.hint { margin: 4px 0 0; color: var(--text-2); font-size: var(--fs-sm); }
 .e { color: var(--error); }
 .w { color: var(--warning); }
 .tools { display: flex; align-items: center; gap: 10px; margin: 16px 0 12px; flex-wrap: wrap; }
@@ -188,7 +189,7 @@ h2 { margin: 0; font-size: 20px; display: flex; align-items: baseline; gap: 8px;
 .body {
   flex: 1; min-height: 0; overflow: auto; padding: 12px 14px;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--r);
-  box-shadow: var(--shadow); font-size: 12.5px; line-height: 1.65;
+  box-shadow: var(--shadow); font-size: var(--fs-sm); line-height: 1.65;
 }
 .line { white-space: pre-wrap; word-break: break-all; padding: 1px 0; border-left: 3px solid transparent; padding-left: 8px; }
 .line.error, .line.fatal { color: var(--error); border-left-color: var(--error); background: var(--l-error); }

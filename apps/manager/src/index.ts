@@ -1,3 +1,8 @@
+import { stopOnSignals } from './shutdown.ts';
+import { diagnosticRemovalLifecycle } from './core/protocols/diagnostics/removal.ts';
+import { ProtocolDiagnosticService } from './core/protocols/diagnostics/service.ts';
+import { ProtocolDiagnosticStore } from './core/protocols/diagnostics/store.ts';
+import { diagnosticAdmin, diagnosticGeneration, diagnosticRuntime } from './core/protocols/diagnostics/adapters.ts';
 /**
  * ThingLinks Edge Manager —— 入口。
  *
@@ -5,18 +10,40 @@
  * 其余能力（南向接入、云边协同、告警）按实施计划后置。
  */
 import { loadConfig } from './core/config.ts';
+import { startEditorOriginServers } from './http/editor-origin-server.ts';
 import { openDb } from './core/db.ts';
-import { requireMasterKey, deriveKey } from './core/auth/crypto.ts';
+import { deriveKey } from './core/auth/crypto.ts';
+import { loadMasterKey } from './core/auth/master-key.ts';
+import { AgentTokenStore, agentTokenKey } from './core/agent/tokens.ts';
+import { PointAlarmService } from './core/alarms/service.ts';
+import { initializeAdministrator } from './core/auth/initialization.ts';
 import { AuthService } from './core/auth/service.ts';
 import { InstanceRepo } from './core/instance/repo.ts';
-import { InstanceService } from './core/instance/service.ts';
+import { allowedNodeRedImageTags } from './core/instance/image-policy.ts';
+import { InstanceService, type InstanceServiceOptions } from './core/instance/service.ts';
+import {
+  InstanceOperationGate,
+  InstanceRepositoryOperationPolicy,
+} from './core/instance/operation-gate.ts';
+import { ProxySessionRegistry } from './core/instance/proxy-session-registry.ts';
 import { DockerClient } from './core/instance/docker-client.ts';
+import { containerName } from './core/instance/container-spec.ts';
+import {
+  RepositoryInstanceAdminRuntime,
+  type InstanceAdminRuntime,
+} from './core/instance/admin-runtime.ts';
 import { reconcileInstanceNetworks } from './core/instance/network-reconcile.ts';
-import { buildServer } from './http/app.ts';
+import { buildServer, type ServerDeps } from './http/app.ts';
 import { Spool, type FullPolicy } from './core/spool/spool.ts';
 import { SpoolDrainer } from './core/spool/drainer.ts';
 import { CloudConfigRepo } from './core/cloud/config-repo.ts';
 import { CloudRuntime } from './core/cloud/runtime.ts';
+import { CommandBridge } from './core/cloud/commands/bridge.ts';
+import { PresenceSynchronizer } from './core/cloud/presence/synchronizer.ts';
+import { DeviceIdentities } from './core/edge/device-identity.ts';
+import { PresenceObservers } from './core/edge/presence-observers/index.ts';
+import { PresenceObserverRuntime } from './core/edge/presence-observers/runtime.ts';
+import { FieldRegistry } from './core/edge/registry.ts';
 import { OutageLog } from './core/cloud/outage.ts';
 import { runPreflight, renderReport, adaptDocker } from './core/preflight/run.ts';
 import { readHostStats } from './core/health/host-stats.ts';
@@ -27,22 +54,134 @@ import { buildPolicy, installModeFromEnv } from './core/nodes/policy.ts';
 import { UpstreamRegistry } from './core/nodes/upstream.ts';
 import { NpmSourceRepo } from './core/nodes/sources.ts';
 import { seedFromDir, describeSeed } from './core/nodes/seed.ts';
-import { ValueHistory, limitsFromEnv } from './core/edge/history.ts';
+import { PlatformPackageService } from './core/nodes/platform-package.ts';
 import {
-  readProxySettings, proxyConfigured, proxyEnvFor, proxyHasCredentials, missingInternalNoProxy,
+  NOOP_PLATFORM_NODE_BARRIER,
+  type PlatformNodeOperationBarrier,
+} from './core/nodes/platform-operation-barrier.ts';
+import { MigrationCheckpointStore } from './core/nodes/migration-checkpoint.ts';
+import {
+  NodeRedPlatformMigrationAdminActions,
+  PlatformMigrationService,
+} from './core/nodes/platform-migration.ts';
+import type { RegistryDeps } from './http/nodes/registry.ts';
+import { ValueHistory, limitsFromEnv } from './core/edge/history.ts';
+import { DataPolicyRepo } from './core/system/data-policy/repo.ts';
+import { DataPolicyService } from './core/system/data-policy/service.ts';
+import { AlertsService } from './core/system/alerts/service.ts';
+import { AlertCloudAdapter } from './core/system/alerts/cloud.ts';
+import { createAlertSampler } from './core/system/alert-sample.ts';
+import {
+  readProxySettings, proxyConfigured, proxyForLog, proxyEnvFor, proxyHasCredentials,
 } from './core/proxy.ts';
 import { recordAudit } from './core/db.ts';
-import { join } from 'node:path';
-import { readFile } from 'node:fs/promises';
-import { restoreBackup } from './core/archive/backup.ts';
+import { join, resolve } from 'node:path';
+import { restoreBackupFile } from './core/archive/backup-file.ts';
+import { preflightBackupRestore } from './core/archive/restore-preflight.ts';
+import { assertNoRestoreTransaction, recoverRestoreTransaction } from './core/archive/restore-transaction.ts';
 import { existsSync } from 'node:fs';
 import { hostname } from 'node:os';
+import { request as httpRequest } from 'node:http';
+import { directHttpAgent, routeInternalDirect } from './core/proxy-route.ts';
+import { RESTORE_WRITERS_PATH } from './core/docker-policy/restore-maintenance.ts';
 
 // 版本定义搬到 core/version.ts，让 http 层能直接引用而不成环。
 // 本文件内部也要用 describe()，所以先 import 再复导出 —— 只写 export…from
 // 不会把名字带进本模块作用域。
 import { VERSION, describe } from './core/version.ts';
 export { VERSION, describe };
+
+/**
+ * 装配平台节点包的唯一运行期信任服务。
+ *
+ * generic seed 必须由调用方先导入；这里随即校验固定字节并建立 Edge 基线批准。
+ * 返回的两个依赖片段刻意都持有同一对象，避免 HTTP 层或后续实例服务各造一个
+ * 信任根，导致启动校验和请求时校验读到不同状态。
+ */
+export function assemblePlatformNodeServices(deps: {
+  store: NodeStore;
+  catalog: NodeCatalog;
+}): {
+  platformPackages: PlatformPackageService;
+  serverDeps: Pick<ServerDeps, 'platformPackages'>;
+  registryDeps: Pick<RegistryDeps, 'platformPackages'> & {
+    platformPackages: PlatformPackageService;
+  };
+} {
+  const platformPackages = new PlatformPackageService(deps);
+  platformPackages.bootstrap('system');
+  return {
+    platformPackages,
+    serverDeps: { platformPackages },
+    registryDeps: { platformPackages },
+  };
+}
+
+export function assembleInstanceAdminRuntime(deps: {
+  repo: InstanceRepo;
+  upstreamFor: (instanceId: string) => string;
+}): {
+  adminRuntime: InstanceAdminRuntime;
+  instanceServiceDeps: Pick<InstanceServiceOptions, 'adminRuntime'>;
+  serverDeps: Pick<ServerDeps, 'adminRuntime'>;
+} {
+  const adminRuntime = new RepositoryInstanceAdminRuntime(deps);
+  return {
+    adminRuntime,
+    instanceServiceDeps: { adminRuntime },
+    serverDeps: { adminRuntime },
+  };
+}
+
+export interface InternalManagerOverrides {
+  /** In-process verifier seam only; never sourced from env/HTTP/DB/UI. */
+  barrier?: PlatformNodeOperationBarrier;
+}
+
+export function assemblePlatformOperationBarrier(overrides: InternalManagerOverrides = {}): {
+  barrier: PlatformNodeOperationBarrier;
+  instanceServiceDeps: Pick<InstanceServiceOptions, 'barrier'>;
+  migrationServiceDeps: { barrier: PlatformNodeOperationBarrier };
+} {
+  const keys = Object.keys(overrides);
+  if (keys.some((key) => key !== 'barrier')) throw new Error('unsupported internal Manager override');
+  const barrier = overrides.barrier ?? NOOP_PLATFORM_NODE_BARRIER;
+  return {
+    barrier,
+    instanceServiceDeps: { barrier },
+    migrationServiceDeps: { barrier },
+  };
+}
+
+export interface ManagerStartupHooks<Context, Server = unknown> {
+  initializeData: () => Promise<Context> | Context;
+  bootstrapTrust: (context: Context) => Promise<void> | void;
+  constructServices: (context: Context) => Promise<void> | void;
+  reconcileNetworks: (context: Context) => Promise<void>;
+  recoverInterrupted: (context: Context) => Promise<void>;
+  startBackground: (context: Context) => Promise<void> | void;
+  buildServer: (context: Context) => Promise<{
+    server: Server;
+    listen: () => Promise<void>;
+  }> | {
+    server: Server;
+    listen: () => Promise<void>;
+  };
+}
+
+export async function startManagerRuntime<Context, Server>(
+  hooks: ManagerStartupHooks<Context, Server>,
+): Promise<Server> {
+  const context = await hooks.initializeData();
+  await hooks.bootstrapTrust(context);
+  await hooks.constructServices(context);
+  await hooks.reconcileNetworks(context);
+  await hooks.recoverInterrupted(context);
+  await hooks.startBackground(context);
+  const built = await hooks.buildServer(context);
+  await built.listen();
+  return built.server;
+}
 
 /**
  * 解析 Manager 自身的容器标识，用于把自己接入每个实例的独立网络。
@@ -69,7 +208,7 @@ function resolveManagerContainer(): string | undefined {
  * 这里显式解析而不是依赖 dockerode 对 DOCKER_HOST 的隐式支持：配错了会静默
  * 回落到裸 socket，而「以为走了代理、其实挂着裸 socket」正是这一步要消灭的状态。
  */
-function dockerConnection(): { host: string; port: number } | { socketPath: string } | undefined {
+function dockerConnection(): { host: string; port: number; agent: typeof directHttpAgent } | { socketPath: string } | undefined {
   const raw = process.env['DOCKER_HOST']?.trim();
   if (!raw) return undefined;
   let url: URL;
@@ -79,7 +218,8 @@ function dockerConnection(): { host: string; port: number } | { socketPath: stri
     throw new Error(`DOCKER_HOST 不是合法 URL：${raw}`);
   }
   if (url.protocol === 'tcp:' || url.protocol === 'http:') {
-    return { host: url.hostname, port: Number(url.port || '2375') };
+    // 显式直连：开了出网代理时全局 agent 会被接管，docker 端点不能依赖 NO_PROXY 的写法
+    return { host: url.hostname, port: Number(url.port || '2375'), agent: directHttpAgent };
   }
   if (url.protocol === 'unix:') return { socketPath: url.pathname };
   throw new Error(`DOCKER_HOST 只支持 tcp:// 或 unix://，收到 ${url.protocol}`);
@@ -135,22 +275,93 @@ function resolveMetricsIntervalSec(): number {
   return n;
 }
 
+/** Only the policy endpoint can authenticate a stopped Manager's Compose restore oneoff. */
+async function readRestoreWriterSnapshot(): Promise<unknown> {
+  const connection = dockerConnection();
+  if (!connection || 'socketPath' in connection) {
+    throw new Error('恢复须通过部署的 Docker 策略代理；请按离线恢复文档使用 Compose 维护命令');
+  }
+  return new Promise((resolve, reject) => {
+    const request = httpRequest({ ...connection, method: 'GET', path: RESTORE_WRITERS_PATH,
+      signal: AbortSignal.timeout(10_000) }, response => {
+      void (async () => {
+        if (response.statusCode !== 200) { response.destroy(); throw new Error('维护身份或写入者状态未通过策略服务校验'); }
+        const chunks: Buffer[] = []; let bytes = 0;
+        for await (const chunk of response) {
+          bytes += chunk.length;
+          if (bytes > 1024 * 1024) { response.destroy(); throw new Error('写入者状态响应过大'); }
+          chunks.push(Buffer.from(chunk));
+        }
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown);
+      })().catch(reject);
+    });
+    request.once('error', reject);
+    request.end();
+  });
+}
+
+/** Fail closed for paused/restarting/unknown writers, not only Docker's running flag. */
+export async function assertRestoreWritersStopped(config: Pick<ReturnType<typeof loadConfig>,
+  'instanceDataRoot' | 'portRange' | 'timezone'>, readSnapshot = readRestoreWriterSnapshot): Promise<void> {
+  let raw: unknown;
+  try { raw = await readSnapshot(); }
+  catch (error) {
+    if (error instanceof Error && error.message.startsWith('恢复须通过部署的 Docker 策略代理')) throw error;
+    throw new Error('恢复前无法核实 Manager 与实例写入者已停止，已拒绝恢复', { cause: error });
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('恢复写入者状态不完整，已拒绝恢复');
+  const snapshot = raw as { version?: unknown; instanceDataRoot?: unknown; writers?: unknown };
+  if (snapshot.version !== 1 || snapshot.instanceDataRoot !== config.instanceDataRoot || !Array.isArray(snapshot.writers)) {
+    throw new Error('恢复写入者状态与当前部署不匹配，已拒绝恢复');
+  }
+  for (const item of snapshot.writers) {
+    const writer = item as { id?: unknown; name?: unknown; state?: unknown; stopped?: unknown } | null;
+    if (!writer || typeof writer.id !== 'string' || !/^[a-f0-9]{64}$/.test(writer.id)
+      || typeof writer.name !== 'string' || writer.stopped !== true || !['exited', 'created'].includes(String(writer.state))) {
+      throw new Error('恢复要求先停止所有 Manager、实例及其他挂载本部署数据的写入者；暂停或重启中仍不允许恢复');
+    }
+  }
+}
+
 /**
- * 恢复子命令：`node dist/index.js restore <备份文件> [--force]`
+ * 恢复子命令：`node dist/index.js restore <备份文件> [--force | --allow-legacy-plaintext]`
  *
  * 刻意做成 CLI 而不是在线接口：恢复要覆盖正被 Manager 打开的库，
- * 在线做等于自找损坏。正确姿势是停服务 → 恢复 → 再启动。
+ * 在线做等于自找损坏。正确姿势是停止 Manager 和全部目标实例 → 恢复 → 再启动。
  */
 async function runRestore(argv: string[]): Promise<void> {
-  const file = argv.find((a) => !a.startsWith('--'));
-  if (!file) throw new Error('用法：node dist/index.js restore <备份文件> [--force]');
+  const usage = '用法：node dist/index.js restore <备份文件> [--check|--force|--allow-legacy-plaintext] 或 restore --recover';
+  const files = argv.filter((arg) => !arg.startsWith('--'));
+  const recover = argv.includes('--recover');
+  if (argv.some((arg) => arg.startsWith('--') && !['--check', '--force', '--recover', '--allow-legacy-plaintext'].includes(arg))
+    || (argv.includes('--check') && argv.includes('--force'))
+    || (argv.includes('--force') && argv.includes('--allow-legacy-plaintext'))
+    || (recover ? argv.length !== 1 : files.length !== 1)) throw new Error(usage);
   const config = loadConfig();
-  const key = deriveKey(requireMasterKey(), 'thinglinks-edge:instance-cred');
-  const archive = await readFile(file);
-
-  const manifest = await restoreBackup({
-    archive, dataRoot: config.dataRoot, key,
+  if (resolve(config.dataDir) !== resolve(config.dataRoot, 'manager')
+    || resolve(config.instanceDataRoot) !== resolve(config.dataRoot, 'instances')) {
+    throw new Error('恢复要求 DATA_DIR 和 INSTANCE_DATA_ROOT 使用 EDGE_DATA_ROOT 下的标准布局');
+  }
+  if (recover) {
+    await assertRestoreWritersStopped(config);
+    await recoverRestoreTransaction(config.dataRoot);
+    console.log('[restore] 中断事务已处理；未提交事务已回滚，已提交事务已清理。');
+    return;
+  }
+  await assertNoRestoreTransaction(config.dataRoot);
+  const key = deriveKey(loadMasterKey(), 'thinglinks-edge:instance-cred');
+  if (argv.includes('--check')) {
+    const result = await preflightBackupRestore({ path: files[0]!, key, dataRoot: config.dataRoot,
+      assertQuiesced: () => assertRestoreWritersStopped(config) });
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+  const manifest = await restoreBackupFile({
+    path: files[0]!, dataRoot: config.dataRoot, key,
     ignoreKeyMismatch: argv.includes('--force'),
+    allowLegacyPlaintext: argv.includes('--allow-legacy-plaintext'),
+    assertQuiesced: () => assertRestoreWritersStopped(config),
   });
   console.log(`[restore] 已恢复到 ${config.dataRoot}`);
   console.log(`[restore] 备份时间 ${manifest.createdAt} · schema v${manifest.schemaVersion}`);
@@ -194,8 +405,8 @@ async function runPreflightCli(argv: string[]): Promise<void> {
     listenPort: config.listenPort,
     dataDir: config.dataDir,
     portRange: config.portRange,
-    images: (process.env['ALLOWED_IMAGE_TAGS'] ?? '5.0.4-24-minimal,4.1.13-22-minimal')
-      .split(',').map((t) => `nodered/node-red:${t.trim()}`).filter(Boolean),
+    images: allowedNodeRedImageTags(process.env['ALLOWED_IMAGE_TAGS'])
+      .map(tag => `nodered/node-red:${tag}`),
     corporateCidrs: (process.env['CORPORATE_CIDRS'] ?? '')
       .split(',').map((c) => c.trim()).filter(Boolean),
     ntpServer: process.env['NTP_SERVER']?.trim() ?? '',
@@ -207,14 +418,72 @@ async function runPreflightCli(argv: string[]): Promise<void> {
   if (!report.ok) process.exitCode = 1;
 }
 
-export async function main(): Promise<void> {
-  const config = loadConfig();
-  const key = deriveKey(requireMasterKey(), 'thinglinks-edge:instance-cred');
-  const db = openDb(join(config.dataDir, 'edge.db'));
+interface ProductionManagerStartupContext {
+  config: ReturnType<typeof loadConfig>;
+  key: Buffer;
+  db: ReturnType<typeof openDb>;
+  nodeStore: NodeStore;
+  nodeCatalog: NodeCatalog;
+  platformNodeServices?: ReturnType<typeof assemblePlatformNodeServices>;
+  reconcileNetworks?: () => Promise<void>;
+  recoverInterrupted?: () => Promise<void>;
+  startBackground?: () => Promise<void>;
+  buildServer?: () => {
+    server: ReturnType<typeof buildServer>;
+    listen: () => Promise<void>;
+  };
+}
 
+function requireStartupPhase<T>(value: T | undefined, phase: string): T {
+  if (value === undefined) throw new Error(`Manager startup phase ${phase} was not constructed`);
+  return value;
+}
+
+/** 返回正在监听的服务；直接运行时用它在收到停止信号后走关闭流程 */
+export async function main(overrides: InternalManagerOverrides = {}): Promise<{ close(): Promise<unknown> }> {
+  return await startManagerRuntime<ProductionManagerStartupContext, ReturnType<typeof buildServer>>({
+    initializeData: async () => {
+      const config = loadConfig();
+      await assertNoRestoreTransaction(config.dataRoot);
+      // Resolve before openDb: a missing key must never be replaced after data exists.
+      const key = deriveKey(loadMasterKey(process.env, {
+        databasePath: join(config.dataDir, 'edge.db'),
+        instanceDataRoot: config.instanceDataRoot,
+      }), 'thinglinks-edge:instance-cred');
+      const db = openDb(join(config.dataDir, 'edge.db'));
+      const nodeStore = new NodeStore(join(config.dataDir, 'npm'));
+      const nodeCatalog = new NodeCatalog(db);
+      for (const seedDir of [
+        join(config.dataDir, 'npm-seed'), process.env['NODE_SEED_DIR'] ?? '',
+      ]) {
+        const line = describeSeed(seedDir, seedFromDir(nodeStore, seedDir));
+        if (line) console.log(`[nodes] ${line}`);
+      }
+      return { config, key, db, nodeStore, nodeCatalog };
+    },
+    bootstrapTrust: (context) => {
+      context.platformNodeServices = assemblePlatformNodeServices({
+        store: context.nodeStore,
+        catalog: context.nodeCatalog,
+      });
+    },
+    constructServices: async (context) => {
+  const { config, key, db, nodeStore, nodeCatalog } = context;
+  const platformNodeServices = requireStartupPhase(
+    context.platformNodeServices, 'bootstrapTrust',
+  );
   // 主密钥同时用于两步验证的 TOTP 密钥加密，与实例凭据同一套
   const auth = new AuthService(db, key);
+  // Agent 令牌摘要的密钥与实例凭据密钥同源，按用途再派生一层，互不通用
+  const agentTokens = new AgentTokenStore(db, agentTokenKey(key));
+  // 点位告警：Webhook 签名密钥与实例凭据同一把钥匙加密
+  const pointAlarms = new PointAlarmService({ db, key });
   const repo = new InstanceRepo(db, key);
+  const platformOperation = assemblePlatformOperationBarrier(overrides);
+  const operationGate = new InstanceOperationGate(new InstanceRepositoryOperationPolicy(repo));
+  const proxySessions = new ProxySessionRegistry();
+  const instanceUpstreamFor = (id: string) => `http://${containerName(id)}:1880`;
+  const instanceAdmin = assembleInstanceAdminRuntime({ repo, upstreamFor: instanceUpstreamFor });
 
   /*
    * 账号从哪来，两条路：
@@ -227,12 +496,12 @@ export async function main(): Promise<void> {
    * 那样口令会跟着日志跑：进日志聚合、进备份、进随手截的一张图 ——
    * 诊断包的脱敏模块里专门为它留了一条规则，就是这个原因。
    */
-  const initialPassword = process.env['INITIAL_PASSWORD']?.trim();
-  if (initialPassword) {
-    if (auth.ensureInitialUser('admin', initialPassword)) {
-      console.log('[init] 已按 INITIAL_PASSWORD 创建初始账号 admin，首次登录后必须改密。');
-    }
-  } else if (auth.needsSetup()) {
+  const administrator = initializeAdministrator(auth);
+  if (administrator === 'configured') {
+    console.log('[init] 已创建管理员 admin，请使用部署时配置的密码登录。');
+  } else if (administrator === 'initial') {
+    console.log('[init] 已按 INITIAL_PASSWORD 创建初始账号 admin，首次登录后必须改密。');
+  } else if (administrator === 'browser') {
     console.log(`[init] 这台设备还没有账号，请打开 ${config.externalUrl} 设置管理员账号与口令。`);
   }
 
@@ -251,7 +520,7 @@ export async function main(): Promise<void> {
     network: instanceNetwork,
   });
   if (proxyConfigured(proxy)) {
-    console.log(`[proxy] 出网走企业代理 ${proxy.httpProxy || proxy.httpsProxy}，已透传给实例容器`);
+    console.log(`[proxy] 出网走企业代理 ${proxyForLog(proxy.httpProxy || proxy.httpsProxy)}，已透传给实例容器`);
     if (proxyHasCredentials(proxy.httpProxy) || proxyHasCredentials(proxy.httpsProxy)) {
       // 说出来而不是替客户决定：带认证的代理在企业里很常见，
       // 但口令会随环境变量落进实例容器与进程列表，部署方必须知情
@@ -259,23 +528,16 @@ export async function main(): Promise<void> {
     }
     console.log('[proxy] 注意：云连接是 MQTT，不经 HTTP 代理，需要防火墙直接放行 broker 端口');
     /*
-     * 自己的 NO_PROXY 漏了内部名字是**会把平台弄瘫**的配置错误：
-     * 连 docker 端点、反代实例、应用层探针都会被送去企业代理。
-     * 这时候只能大声报，改不了 —— 代理规则在进程启动时就定死了。
+     * Manager 访问实例、docker 端点和自身必须直连。Node 的 NO_PROXY 只认精确主机名和域名后缀，
+     * `tle-nr-` 前缀对动态创建的实例容器不生效，配了代理就会把探针、节点安装、流程部署全送去代理，
+     * 所以在进程内分流（见 core/proxy-route.ts），不再依赖部署方把 NO_PROXY 写对。
      */
-    const missing = missingInternalNoProxy(proxy, {
+    routeInternalDirect({
       managerContainer: managerContainer ?? '',
       instancePrefix: 'tle-nr-',
-      network: instanceNetwork,
+      ...(connection && 'host' in connection ? { dockerHost: connection.host } : {}),
     });
-    if (missing.length > 0) {
-      console.error(
-        `[proxy] ⚠ NO_PROXY 缺少内部条目：${missing.join('、')}。`
-        + '这会让 Manager 连 docker 端点、反代实例、探针请求全被送去企业代理，'
-        + '表现是「创建实例失败：无法查询镜像…ECONNREFUSED <代理地址>」。'
-        + '请在 compose 的 NO_PROXY 里补上后重启',
-      );
-    }
+    console.log('[proxy] 实例、docker 端点与 Manager 自身一律直连，不经代理，也不依赖 NO_PROXY 的写法');
   }
 
   /*
@@ -285,22 +547,6 @@ export async function main(): Promise<void> {
    *   internal —— 实例容器里的 npm 用，靠容器名解析，Manager 非容器时为空
    *   catalogue —— 现场浏览器里的编辑器前端用，与控制台同源，永远是相对路径
    */
-  const nodeStore = new NodeStore(join(config.dataDir, 'npm'));
-  const nodeCatalog = new NodeCatalog(db);
-
-  /*
-   * 预置节点包（01 号文 5.7「离线场景下节点可用」）。两个来源都扫：
-   *
-   *   <dataDir>/npm-seed  —— bind 挂进来的目录，现场拷个 .tgz 进去重启即可。
-   *                          离线现场最需要的就是这条不依赖任何工具的路子。
-   *   NODE_SEED_DIR       —— 镜像里随包发的那份（离线安装包用）
-   *
-   * 只导入进库，**不自动批准** —— 批准是管理员的动作，见 core/nodes/seed.ts。
-   */
-  for (const seedDir of [join(config.dataDir, 'npm-seed'), process.env['NODE_SEED_DIR'] ?? '']) {
-    const line = describeSeed(seedDir, seedFromDir(nodeStore, seedDir));
-    if (line) console.log(`[nodes] ${line}`);
-  }
   const npmRegistryUrl = managerContainer
     ? `http://${managerContainer}:${config.listenPort}${config.basePath}/npm/`
     : '';
@@ -331,7 +577,10 @@ export async function main(): Promise<void> {
    * 只有条数直接对应这两者。EDGE_HISTORY_MAX_ROWS=0 即彻底关闭记录，
    * 给最低配的设备留一条退路。理由详见 core/edge/history.ts。
    */
-  const historyLimits = limitsFromEnv();
+  const savedDataPolicy = new DataPolicyRepo(db).read()?.config;
+  const historyLimits = savedDataPolicy
+    ? { maxRows: savedDataPolicy.historyMaxRows, minGapSec: savedDataPolicy.historyMinGapSec }
+    : limitsFromEnv();
   const valueHistory = new ValueHistory(db, historyLimits);
   console.log(
     valueHistory.enabled
@@ -359,12 +608,35 @@ export async function main(): Promise<void> {
       : undefined,
     npmRegistry: npmRegistryUrl || undefined,
   });
+  const migrationHolder: { service?: PlatformMigrationService } = {};
+  const pendingStartCompletion = {
+    completePendingStartUnderLease: (
+      instanceId: string,
+      lease: Parameters<PlatformMigrationService['completePendingStartUnderLease']>[1],
+      actor: string,
+    ) => {
+      if (!migrationHolder.service) throw new Error('platform migration service is not constructed');
+      return migrationHolder.service.completePendingStartUnderLease(instanceId, lease, actor);
+    },
+  };
+  const diagnosticStore = new ProtocolDiagnosticStore(db);
+  const protocolDiagnostics = new ProtocolDiagnosticService({
+    store: diagnosticStore, gate: operationGate,
+    admin: diagnosticAdmin(instanceAdmin.adminRuntime), runtime: diagnosticRuntime(repo, docker),
+    generationFor: id => diagnosticGeneration(repo, id),
+  });
   const service = new InstanceService({
-    db, repo, docker,
+    ...instanceAdmin.instanceServiceDeps,
+    ...platformOperation.instanceServiceDeps,
+    db, repo, docker, gate: operationGate,
+    removalLifecycle: diagnosticRemovalLifecycle(diagnosticStore, docker),
+    instanceDataRoot: config.instanceDataRoot,
+    readHostStats: () => readHostStats(config.dataDir),
+    platformPackages: platformNodeServices.platformPackages,
+    pendingStartCompletion,
     basePath: config.basePath,
     portRange: config.portRange,
-    allowedImageTags: (process.env['ALLOWED_IMAGE_TAGS'] ??
-      '5.0.4-24-minimal,4.1.13-22-minimal').split(',').map((s) => s.trim()).filter(Boolean),
+    allowedImageTags: allowedNodeRedImageTags(process.env['ALLOWED_IMAGE_TAGS']),
     /*
      * 传函数不传值：批准清单随时会改，而实例配置是在创建、重置口令、
      * 下发策略这几个时刻各自现算的。传值会让服务一直用着进程启动那一刻的
@@ -377,6 +649,22 @@ export async function main(): Promise<void> {
       mode: installMode,
     }),
   });
+  const migrationService = new PlatformMigrationService({
+    repo,
+    gate: operationGate,
+    proxySessions,
+    docker,
+    adminRuntime: instanceAdmin.adminRuntime,
+    admin: new NodeRedPlatformMigrationAdminActions(instanceAdmin.adminRuntime),
+    platformPackages: platformNodeServices.platformPackages,
+    checkpoint: new MigrationCheckpointStore(config.instanceDataRoot),
+    settings: service,
+    repair: service,
+    bootstrapRecovery: service,
+    ...platformOperation.migrationServiceDeps,
+    instanceDataRoot: config.instanceDataRoot,
+  });
+  migrationHolder.service = migrationService;
 
   /*
    * 单独重建 Manager 不会重启历史实例，Docker 也不会把新 Manager 自动接回
@@ -384,33 +672,35 @@ export async function main(): Promise<void> {
    * 容器名解析立即可用。每个实例最多等待 5 秒；单个网络可能已被人工清理，
    * 只告警并继续，不能因此阻止控制台启动或影响其它实例的隔离网络。
    */
-  if (managerContainer) {
-    const reconciled = await reconcileInstanceNetworks(
-      repo.list().map((instance) => instance.id),
-      (id, signal) => docker.reconnectManager(id, signal),
-      5_000,
-    );
-    for (const result of reconciled) {
-      if (!result.ok) {
-        console.warn(
-          `[warn] 实例 ${result.id} 的网络 ${docker.instanceNetwork(result.id)} 未能重新接入 Manager：`
-          + result.error,
-        );
+  const reconcileNetworks = async () => {
+    if (managerContainer) {
+      const reconciled = await reconcileInstanceNetworks(
+        repo.list().map((instance) => instance.id),
+        (id, signal) => docker.reconnectManager(id, signal),
+        5_000,
+      );
+      for (const result of reconciled) {
+        if (!result.ok) {
+          console.warn(
+            `[warn] 实例 ${result.id} 的网络 ${docker.instanceNetwork(result.id)} 未能重新接入 Manager：`
+            + result.error,
+          );
+        }
       }
     }
-  }
+  };
 
   // WEB_ROOT 由镜像设定（/app/web）；宿主开发态不设，前端走 Vite
   /*
    * 断网缓存。写满时必须产生**严重告警并记审计**（08 号文第 7 节）——
    * 数据取舍这种事发生了却没人知道，是最糟的情况。
    */
-  const fullPolicy = resolveFullPolicy();
+  const fullPolicy = savedDataPolicy?.spoolFullPolicy ?? resolveFullPolicy();
   /** 同一个磁盘故障原因只告警一次，恢复正常后由下一次不同的原因重置 */
   let lastWriteErrorKey = '';
   const spool = await Spool.open({
     dir: join(config.dataDir, 'spool'),
-    maxBytes: Number(process.env['EDGE_SPOOL_MAX_BYTES'] ?? 2 * 1024 * 1024 * 1024),
+    maxBytes: savedDataPolicy?.spoolMaxBytes ?? Number(process.env['EDGE_SPOOL_MAX_BYTES'] ?? 2 * 1024 * 1024 * 1024),
     fullPolicy,
     /*
      * 落盘失败告警。与 onFull 走同一条通道 —— 早先只有「逻辑写满」会告警，
@@ -456,10 +746,11 @@ export async function main(): Promise<void> {
    */
   const metricsIntervalSec = resolveMetricsIntervalSec();
   const metrics = metricsIntervalSec > 0 ? new MetricsHistory({ fineStepSec: metricsIntervalSec }) : undefined;
+  let startMetrics = () => undefined;
   if (metrics) {
     // 采样出错每 10 秒一条会把日志刷爆，同一个原因只报第一次
     let lastError = '';
-    new MetricsSampler({
+    const sampler = new MetricsSampler({
       history: metrics,
       source: service,
       intervalMs: metricsIntervalSec * 1000,
@@ -469,7 +760,8 @@ export async function main(): Promise<void> {
         lastError = msg;
         console.error(`[metrics] 采样失败：${msg}（同样的原因不再重复打印）`);
       },
-    }).start();
+    });
+    startMetrics = () => { sampler.start(); };
   }
 
   /*
@@ -548,13 +840,6 @@ export async function main(): Promise<void> {
       }
     },
   });
-  try {
-    await cloud.apply(cloudConfig.get());
-  } catch (e) {
-    // 配置坏了不该拖垮启动：本地实例管理与采集不依赖云
-    console.error(`[cloud] 接入配置无法应用：${(e as Error).message}`);
-  }
-
   /*
    * 补传调度。
    *
@@ -567,7 +852,7 @@ export async function main(): Promise<void> {
     spool,
     send: (payload) => cloud.publish(payload),
     ready: () => cloud.configured && cloud.state === 'online',
-    ratePerSec: Number(process.env['EDGE_REPLAY_RATE'] ?? 50),
+    ratePerSec: savedDataPolicy?.replayRatePerSec ?? Number(process.env['EDGE_REPLAY_RATE'] ?? 50),
     intervalMs: Number(process.env['EDGE_REPLAY_INTERVAL_MS'] ?? 60_000),
     onRound: (r) => {
       if (r.sent > 0) console.log(`[replay] 补传 ${r.sent} 条（触发：${r.trigger}）`);
@@ -591,30 +876,107 @@ export async function main(): Promise<void> {
     },
   });
   drainerRef = drainer;
-  drainer.start();
-
-  const app = buildServer({
-    config, db, auth, repo, service, spool, metrics, drainer, outages,
-    cloud, cloudConfig,
-    cloudSink: (payload) => cloud.publish(payload),
-    webRoot: process.env['WEB_ROOT']?.trim() || undefined,
-    nodeStore, nodeCatalog, valueHistory, nodeUpstream, nodeSources,
-    /*
-     * packument 里的包体地址要写成实例视角的绝对地址 —— 取它的是容器里的 npm。
-     * Manager 跑在宿主上（开发态）时给不出这个地址，此时私有源仍可读，
-     * 只是实例侧本来也没配 registry，用不到。
-     */
-    npmRegistryUrl,
+  const dataPolicy = new DataPolicyService({ db, history: valueHistory, spool, drainer });
+  const alerts = new AlertsService(db, {
+    sample: createAlertSampler({ cloud, cloudConfig, spool, docker, dataDir: config.dataDir }),
+    cloud: new AlertCloudAdapter(cloud),
   });
-  await app.listen({ host: config.listenAddr, port: config.listenPort });
-  console.log(
-    `[ready] ${describe()} 监听 ${config.listenAddr}:${config.listenPort}` +
-      ` · 外部地址 ${config.externalUrl}` +
-      ` · docker 端点 ${describeDockerEndpoint(connection)}` +
-      ` · 缓存写满策略 ${fullPolicy}` +
-      ` · 指标采样 ${metricsIntervalSec > 0 ? `${metricsIntervalSec}s` : '已关闭'}` +
-      ` · 云对接 ${cloud.state}`,
-  );
+  const deviceIdentities = new DeviceIdentities(db);
+  const commandBridge = new CommandBridge({ db, cloud, identities: deviceIdentities });
+  const presence = new PresenceSynchronizer({
+    db, cloud, identities: deviceIdentities, listInstances: signal => service.list(signal),
+    onError: message => { cloud.recordPresenceError(message); console.warn(`[presence] ${message}`); },
+  });
+  const presenceObservers = new PresenceObservers(db);
+  const observerRuntime = new PresenceObserverRuntime({
+    observers: presenceObservers, registry: new FieldRegistry(db), presence,
+    listInstances: signal => service.list(signal),
+    onError: message => { console.warn(`[field-presence] ${message}`); },
+  });
+
+  context.reconcileNetworks = reconcileNetworks;
+  context.recoverInterrupted = async () => {
+      const recovered = await migrationService.recoverInterrupted();
+      await protocolDiagnostics.recover();
+      for (const result of recovered) {
+        if (result.phase === 'manual_required') {
+          console.warn(`[warn] 实例 ${result.instanceId} 的节点迁移需人工处理`);
+        }
+      }
+    };
+  context.startBackground = async () => {
+      commandBridge.start();
+      presence.start();
+      observerRuntime.start();
+      startMetrics();
+      try {
+        await cloud.apply(cloudConfig.get());
+      } catch (e) {
+        // 配置坏了不该拖垮启动：本地实例管理与采集不依赖云
+        console.error(`[cloud] 接入配置无法应用：${(e as Error).message}`);
+      }
+      drainer.start();
+      alerts.start();
+      pointAlarms.start();
+    };
+  context.buildServer = () => {
+      const app = buildServer({
+        ...platformNodeServices.serverDeps,
+        ...instanceAdmin.serverDeps,
+        config, db, auth, repo, service, operationGate, migrationService, proxySessions,
+        upstreamFor: instanceUpstreamFor,
+        spool, metrics, drainer, outages,
+        dataPolicy, alerts, agentTokens, pointAlarms,
+        cloud, cloudConfig, commandBridge, presence, presenceObservers, protocolDiagnostics, deviceIdentities,
+        cloudSink: (payload) => cloud.publish(payload),
+        webRoot: process.env['WEB_ROOT']?.trim() || undefined,
+        nodeStore, nodeCatalog, valueHistory, nodeUpstream, nodeSources,
+        /*
+         * packument 里的包体地址要写成实例视角的绝对地址 —— 取它的是容器里的 npm。
+         * Manager 跑在宿主上（开发态）时给不出这个地址，此时私有源仍可读，
+         * 只是实例侧本来也没配 registry，用不到。
+         */
+        npmRegistryUrl,
+      });
+      let editorServers: { close(): Promise<void> } | undefined;
+      app.addHook('preClose', async () => { await editorServers?.close(); });
+      app.addHook('preClose', async () => { await observerRuntime.close(); });
+      app.addHook('preClose', async () => { await pointAlarms.close(); });
+      return {
+        server: app,
+        listen: async () => {
+          try {
+            editorServers = await startEditorOriginServers(app, { host: config.listenAddr, portRange: config.editorPortRange });
+            await app.listen({ host: config.listenAddr, port: config.listenPort });
+          } catch (error) {
+            await app.close();
+            throw error;
+          }
+          console.log(
+            `[ready] ${describe()} 监听 ${config.listenAddr}:${config.listenPort}` +
+              ` · 外部地址 ${config.externalUrl}` +
+              ` · docker 端点 ${describeDockerEndpoint(connection)}` +
+              ` · 缓存写满策略 ${fullPolicy}` +
+              ` · 指标采样 ${metricsIntervalSec > 0 ? `${metricsIntervalSec}s` : '已关闭'}` +
+              ` · 云对接 ${cloud.state}`,
+          );
+        },
+      };
+    };
+    },
+    reconcileNetworks: (context) => requireStartupPhase(
+      context.reconcileNetworks, 'constructServices.reconcileNetworks',
+    )(),
+    recoverInterrupted: (context) => requireStartupPhase(
+      context.recoverInterrupted, 'constructServices.recoverInterrupted',
+    )(),
+    startBackground: (context) => requireStartupPhase(
+      context.startBackground, 'constructServices.startBackground',
+    )(),
+    buildServer: (context) => requireStartupPhase(
+      context.buildServer, 'constructServices.buildServer',
+    )(),
+  });
 }
 
 // 直接运行时启动服务；被 import 时只导出
@@ -622,7 +984,7 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/^.*\//,
   const [sub, ...rest] = process.argv.slice(2);
   const task = sub === 'restore' ? runRestore(rest)
     : sub === 'preflight' ? runPreflightCli(rest)
-      : main();
+      : main().then((server) => { stopOnSignals(server); });
   task.catch((e) => {
     console.error('[fatal]', (e as Error).message);
     process.exit(1);

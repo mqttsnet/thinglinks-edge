@@ -13,6 +13,8 @@ export interface UserRecord {
   role: string;
   disabled: boolean;
   mustChangePassword: boolean;
+  /** 是否已开启两步验证。只给管理页判断能否强制解绑，不含密钥 */
+  totpEnabled: boolean;
   createdAt: string;
 }
 
@@ -42,13 +44,14 @@ export class UserRepo {
 
   list(): UserRecord[] {
     const rows = this.db.prepare(
-      'SELECT username, role, disabled, must_change_pwd, created_at FROM app_user ORDER BY username',
+      'SELECT username, role, disabled, must_change_pwd, totp_enabled, created_at FROM app_user ORDER BY username',
     ).all() as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       username: String(r['username']),
       role: String(r['role']),
       disabled: Number(r['disabled']) === 1,
       mustChangePassword: Number(r['must_change_pwd']) === 1,
+      totpEnabled: Number(r['totp_enabled']) === 1,
       createdAt: String(r['created_at']),
     }));
   }

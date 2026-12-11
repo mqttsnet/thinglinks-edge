@@ -32,6 +32,7 @@ class FakeClient extends EventEmitter {
 }
 
 const config = (over: Partial<CloudConfig> = {}): CloudConfig => ({
+  tenantId: '1',
   enabled: true,
   brokerUrl: 'mqtt://127.0.0.1:1883',
   clientId: '2130020836696064@1',
@@ -70,6 +71,28 @@ test('未配置时 state 是 unconfigured，publish 直接抛错', async () => {
   assert.equal(runtime.state, 'unconfigured');
   assert.equal(runtime.configured, false);
   await assert.rejects(() => runtime.publish({ a: 1 }), /云对接未配置/);
+});
+
+test('gateway-specific operational data cannot cross a changed connection revision', async () => {
+  const { runtime, last } = harness();
+  await runtime.apply(config()); last().goOnline();
+  const expected = { revision: runtime.connectionRevision, deviceIdentification: 'edge-gw-01', brokerUrl: config().brokerUrl, clientId: config().clientId };
+  await runtime.publishGatewayData({ devices: [] }, expected);
+  assert.equal(runtime.status().published, 1);
+  await runtime.apply(config()); last().goOnline();
+  await assert.rejects(runtime.publishGatewayData({ devices: [] }, expected), /云连接已变更/);
+  assert.equal(runtime.status().published, 1);
+  await runtime.close();
+});
+
+test('operational publication timeout reports unknown outcome instead of freezing the monitor', async () => {
+  const client = new FakeClient();
+  client.publishAsync = async () => { await new Promise<void>(() => {}); };
+  const runtime = new CloudRuntime({ connectFn: () => client as never, operationalPublishTimeoutMs: 5 });
+  await runtime.apply(config()); client.goOnline();
+  await assert.rejects(runtime.publishGatewayData({}, { revision: runtime.connectionRevision, deviceIdentification: config().deviceIdentification, brokerUrl: config().brokerUrl, clientId: config().clientId }), /结果未知/);
+  assert.equal(runtime.status().published, 0); assert.equal(runtime.status().failed, 1);
+  await runtime.close();
 });
 
 test('配置了但关闭时 state 是 disabled，不建立连接', async () => {
@@ -184,4 +207,87 @@ test('close 之后回到未配置且客户端已关', async () => {
   await runtime.close();
   assert.equal(runtime.state, 'unconfigured');
   assert.equal(clients[0]!.ended, true);
+});
+
+test('command listeners survive reconfiguration and responses cannot cross gateway identity', async () => {
+  const { buildEnvelope, parseEnvelopeFull } = await import('./envelope.ts');
+  const { runtime, last } = harness();
+  const mids: (number|string)[] = [];
+  runtime.onCommand((command) => mids.push(command.mid));
+  for (const gatewayId of ['gateway-a', 'gateway-b']) {
+    const current = config({ deviceIdentification: gatewayId });
+    await runtime.apply(current); last().goOnline();
+    last().emit('message', `/v1/devices/${gatewayId}/command`, Buffer.from(JSON.stringify(buildEnvelope({ cmd: 'set' }, current.cipher, { mid: 77 }))));
+  }
+  assert.deepEqual(mids, [77, 77]);
+  await assert.rejects(() => runtime.publishCommandResponse(77, {}, 'gateway-a'), /网关/);
+  await runtime.publishCommandResponse(77, {}, 'gateway-b');
+  assert.equal(parseEnvelopeFull(last().published.at(-1)!.payload, config().cipher).head.mid, 77);
+  await runtime.close();
+});
+
+test('only complete matching models enter a bounded cache which resets with cloud configuration',async()=>{
+ const {buildEnvelope,parseEnvelopeFull}=await import('./envelope.ts');const {runtime,last}=harness();
+ await runtime.apply(config());last().goOnline();
+ const fetch=async(filtered=false)=>{
+  const pending=runtime.fetchModel({productIdentification:'product',versionNo:'version',...(filtered?{serviceCodes:['env']}: {})});
+  const mid=parseEnvelopeFull(last().published.at(-1)!.payload,config().cipher).head.mid;
+  last().emit('message','/v1/devices/edge-gw-01/model/queryResponse',Buffer.from(JSON.stringify(buildEnvelope({statusCode:0,statusDesc:'success',versionNo:'version',model:{productIdentification:'product',services:[{serviceCode:'env'}]}},config().cipher,{mid}))));
+  await pending;
+ };
+ await fetch(true);assert.equal(runtime.getCachedModel('product','version'),undefined);
+ await fetch();const cached=runtime.getCachedModel('product','version');assert.equal(cached?.services?.[0]?.serviceCode,'env');
+ cached!.services=[];assert.equal(runtime.getCachedModel('product','version')?.services?.length,1);
+ await runtime.apply(config({enabled:false}));assert.equal(runtime.getCachedModel('product','version'),undefined);await runtime.close();
+});
+
+
+test('tenant mismatch is rejected before disconnecting the valid MQTT session', async () => {
+  const { runtime, last, clients } = harness();
+  await runtime.apply(config()); last().goOnline();
+  const original = last(), revision = runtime.connectionRevision;
+  await assert.rejects(runtime.apply(config({ tenantId: '2' })), /租户后缀/);
+  assert.equal(original.ended, false);
+  assert.equal(clients.length, 1);
+  assert.equal(runtime.connectionRevision, revision);
+  assert.equal(runtime.status().tenantId, '1');
+  await runtime.close();
+});
+
+test('runtime also preserves the fixed tenant across clearing the connection', async () => {
+  const { runtime, clients } = harness();
+  await runtime.apply(config({ enabled: false }));
+  await runtime.apply(undefined);
+  await assert.rejects(runtime.apply(config({ tenantId: '2', clientId: 'registered@2', enabled: false })), /固定绑定/);
+  assert.equal(runtime.status().tenantId, '1');
+  assert.equal(runtime.state, 'unconfigured');
+  assert.equal(clients.length, 0);
+  await runtime.apply(config({ enabled: false, clientId: 'replacement@1' }));
+  assert.equal(runtime.state, 'disabled');
+  await runtime.close();
+});
+
+test('unidentified tenant never starts a MQTT connection', async () => {
+  const { runtime, clients } = harness();
+  await assert.rejects(runtime.apply({ ...config(), tenantId: undefined } as unknown as CloudConfig), /租户 ID/);
+  assert.equal(clients.length, 0);
+  assert.equal(runtime.state, 'unconfigured');
+});
+
+test('被拦在 CONNACK 之前的连接留下 lastError；被换掉的旧连接关闭时不写到新连接上', async () => {
+  const { runtime, clients, last } = harness();
+  await runtime.apply(config());
+  last().goOffline();
+  await runtime.waitSettled(50);
+  assert.match(runtime.status().lastError, /closed before CONNACK \(127\.0\.0\.1:1883\)/);
+
+  // 第二次：旧连接还在握手时就被新配置换掉，之后它才关闭
+  await runtime.apply(config({ brokerUrl: 'mqtt://10.0.0.8:1883' }));
+  await runtime.apply(config({ brokerUrl: 'mqtt://10.0.0.9:1883' }));
+  clients[1]!.goOffline();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(runtime.status().lastError, '', '旧连接的关闭不算新连接的错误');
+  clients[2]!.goOffline();
+  await runtime.waitSettled(50);
+  assert.match(runtime.status().lastError, /10\.0\.0\.9:1883/);
 });

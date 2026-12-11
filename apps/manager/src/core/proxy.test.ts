@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   readProxySettings, proxyConfigured, buildNoProxy, proxyEnvFor,
-  parseProxyUrl, proxyHasCredentials, missingInternalNoProxy,
+  parseProxyUrl, proxyHasCredentials, missingInternalNoProxy, proxyForLog, probeProxyEndpoint,
 } from './proxy.ts';
+import { createServer } from 'node:net';
 
 const hosts = {
   managerContainer: 'thinglinks-edge-manager',
@@ -80,4 +81,30 @@ test('NO_PROXY 齐全时不报警；没配代理时更不该报', () => {
   const full = 'localhost,thinglinks-edge-manager,tle-nr-,thinglinks-edge';
   assert.deepEqual(missingInternalNoProxy({ httpProxy: 'http://c:8080', httpsProxy: '', noProxy: full }, hosts), []);
   assert.deepEqual(missingInternalNoProxy({ httpProxy: '', httpsProxy: '', noProxy: '' }, hosts), []);
+});
+
+test('写进日志的代理地址抹掉账号口令，解析不了的地址整串不打印', () => {
+  assert.equal(proxyForLog('http://ops:s3cret@proxy.corp:3128'), 'http://***:***@proxy.corp:3128/');
+  assert.equal(proxyForLog('http://proxy.corp:3128'), 'http://proxy.corp:3128/');
+  assert.equal(proxyForLog('not a url with user:pass'), '（地址无法解析，不打印）');
+  assert.equal(proxyForLog(''), '');
+});
+
+test('自动诊断的代理探测：只报主机和端口，连得上为 null，连不上给错误码', async (t) => {
+  const none = { httpProxy: '', httpsProxy: '', noProxy: '' };
+  assert.equal(await probeProxyEndpoint(none), null, '没配代理不探测');
+
+  const server = createServer((socket) => socket.destroy());
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as { port: number }).port;
+  t.after(() => server.close());
+  assert.deepEqual(await probeProxyEndpoint({ ...none, httpProxy: `http://user:s3cret@127.0.0.1:${port}` }),
+    { endpoint: `127.0.0.1:${port}`, error: null }, '口令不能出现在结果里');
+
+  const closed = createServer();
+  await new Promise<void>((r) => closed.listen(0, '127.0.0.1', () => r()));
+  const deadPort = (closed.address() as { port: number }).port;
+  await new Promise<void>((r) => closed.close(() => r()));
+  assert.deepEqual(await probeProxyEndpoint({ ...none, httpsProxy: `http://127.0.0.1:${deadPort}` }),
+    { endpoint: `127.0.0.1:${deadPort}`, error: 'ECONNREFUSED' });
 });

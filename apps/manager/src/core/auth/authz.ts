@@ -37,6 +37,7 @@ export type Action =
   | 'instance:list'
   | 'instance:view'
   | 'instance:operate'
+  | 'instance:credentials'
   | 'instance:create'
   | 'instance:delete'
   | 'field:view'
@@ -76,6 +77,11 @@ export type Action =
    */
   | 'node:view'
   | 'node:manage'
+  /**
+   * 签发与吊销 Agent 令牌（MCP 等机器客户端）。只给管理员：
+   * 令牌把现场数据开放给本机之外的程序，等于替这些程序做了一次授权决定。
+   */
+  | 'agent:manage'
   | 'user:manage';
 
 export type Role = 'admin' | 'operator' | 'viewer';
@@ -87,10 +93,10 @@ export type GrantLevel = 'view' | 'operate';
 
 const ROLE_ACTIONS: Record<Role, ReadonlySet<Action>> = {
   admin: new Set<Action>([
-    'system:view', 'system:manage', 'instance:list', 'instance:view', 'instance:operate', 'instance:create', 'instance:delete',
+    'system:view', 'system:manage', 'instance:list', 'instance:view', 'instance:operate', 'instance:credentials', 'instance:create', 'instance:delete',
     'field:view', 'replay:run', 'backup:run', 'user:manage',
     'cloud:view', 'cloud:manage', 'diag:run', 'template:view', 'template:manage',
-    'node:view', 'node:manage',
+    'node:view', 'node:manage', 'agent:manage',
   ]),
   // 运维：管得了运行，建不了也删不了，更管不了用户
   operator: new Set<Action>([
@@ -114,7 +120,7 @@ export function can(role: string, need: Action): boolean {
 
 /** 该动作是否需要落到某台具体实例上 */
 export function isInstanceScoped(need: Action): boolean {
-  return need === 'instance:view' || need === 'instance:operate' || need === 'instance:delete';
+  return need === 'instance:view' || need === 'instance:operate' || need === 'instance:credentials' || need === 'instance:delete';
 }
 
 /**

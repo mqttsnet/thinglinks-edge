@@ -8,7 +8,7 @@
 # 它做五件事，每件都先检查再动手：
 #   1. 校验包完整（U 盘拷贝坏一半的包，load 时报的是 unexpected EOF，看不出是文件坏了）
 #   2. 把镜像 load 进本机 docker
-#   3. 备好 .env（MASTER_KEY 现场生成，绝不预置在包里）
+#   3. 备好访问地址与初始管理员密码（加密主密钥由 Manager 自动持久化）
 #   4. 把随包的预置节点包放进数据目录（包里带了才做）
 #   5. 起服务，并等到健康检查通过才算成功
 #
@@ -53,16 +53,9 @@ if [ ! -f .env ]; then
   say "  已从模板生成 .env"
 fi
 
-# MASTER_KEY 必须现场生成：预置在包里等于所有客户共用一把密钥，
-# 那还不如不加密 —— 它保护的是实例凭据与备份
-if ! grep -q '^MASTER_KEY=.\+' .env; then
-  KEY="$(openssl rand -hex 32 2>/dev/null || head -c32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-  [ -n "$KEY" ] || die "生成 MASTER_KEY 失败：本机既没有 openssl 也读不到 /dev/urandom"
-  # BSD 与 GNU 的 sed -i 参数不同，直接重写整行更省事
-  grep -v '^MASTER_KEY=' .env > .env.tmp && printf 'MASTER_KEY=%s\n' "$KEY" >> .env.tmp && mv .env.tmp .env
-  chmod 600 .env
-  say "  ✓ 已生成 MASTER_KEY（在 .env 里，请与数据目录一起备份，丢了实例凭据解不开）"
-fi
+# Manager 首次启动生成并持久化独立密钥文件；升级时沿用原文件或旧 MASTER_KEY。
+# 安装器不能看到 .env 留空就另造一把密钥，否则会破坏已部署系统的加密身份。
+chmod 600 .env
 
 if ! grep -q '^EXTERNAL_URL=.\+' .env; then
   if [ "$ASSUME_YES" = "1" ]; then
@@ -76,6 +69,41 @@ if ! grep -q '^EXTERNAL_URL=.\+' .env; then
   [ -n "$URL" ] || die "EXTERNAL_URL 不能为空 —— 所有对外链接、跳转与 Cookie 策略都由它派生"
   grep -v '^EXTERNAL_URL=' .env > .env.tmp && printf 'EXTERNAL_URL=%s\n' "$URL" >> .env.tmp && mv .env.tmp .env
 fi
+
+if [ "$ASSUME_YES" = "0" ] && ! grep -q '^INITIAL_PASSWORD=.\+' .env && [ -z "${INITIAL_PASSWORD:-}" ]; then
+  say "  首次部署请设置至少 12 位初始管理员密码；已有账号的升级可直接回车。"
+  IFS= read -r -s -p '  初始管理员密码：' INITIAL_PASSWORD || die "未读取到初始密码"
+  say ""
+  # 仅传给本次 Compose 启动；不输出到日志，也不另存一份明文密码文件。
+  export INITIAL_PASSWORD
+fi
+
+# Before copying seed data or starting services, verify both package membership
+# and each precise role. With a separate policy image, "some image in this
+# package" is not sufficient: it must not silently run as Manager or vice versa.
+PACKAGE_IMAGES="$(sed -n 's/^[[:space:]]*"image": "\([^"]*\)".*/\1/p' manifest.json)"
+[ -n "$PACKAGE_IMAGES" ] || die "安装包未声明镜像清单，请重新生成离线包"
+COMPOSE_IMAGES="$(docker compose -f docker-compose.yml -f docker-compose.offline.yml config --images)" \
+  || die "Compose 镜像配置无法解析，请检查 .env"
+while IFS= read -r IMAGE_REF; do
+  [ -n "$IMAGE_REF" ] || continue
+  printf '%s\n' "$PACKAGE_IMAGES" | grep -Fqx "$IMAGE_REF" \
+    || die "Compose 引用了包外镜像 ${IMAGE_REF}。请按本包 .env.example 更新镜像配置"
+done <<< "$COMPOSE_IMAGES"
+PACKAGE_MANAGER_IMAGE="$(sed -n 's/^[[:space:]]*"manager": "\([^"]*\)".*/\1/p' manifest.json)"
+[ -n "$PACKAGE_MANAGER_IMAGE" ] && printf '%s\n' "$PACKAGE_IMAGES" | grep -Fqx "$PACKAGE_MANAGER_IMAGE" \
+  || die "安装包 Manager 角色未绑定镜像清单"
+[ -f image-roles.mjs ] && [ ! -L image-roles.mjs ] || die "安装包缺少角色校验器，请重新生成离线包"
+# No host Node.js dependency: run only the pure JSON validator in the bundled
+# Manager image. Compose JSON (which contains credentials) stays on stdin and
+# is never written to a file or printed. No socket, data root or network access.
+docker compose -f docker-compose.yml -f docker-compose.offline.yml config --format json \
+  | docker run --rm -i --network none --read-only --cap-drop ALL \
+      --security-opt no-new-privileges:true --user 1000:1000 --entrypoint node \
+      -v "$(pwd)/manifest.json:/verify/manifest.json:ro" \
+      -v "$(pwd)/image-roles.mjs:/verify/image-roles.mjs:ro" \
+      "$PACKAGE_MANAGER_IMAGE" /verify/image-roles.mjs /verify/manifest.json \
+  || die "Compose 与离线包镜像角色不一致，请按本包 .env.example 更新配置"
 
 # ── 4. 预置节点包（01 号文 5.7）─────────────────────────
 #
@@ -114,19 +142,27 @@ docker compose -f docker-compose.yml -f docker-compose.offline.yml up -d
 
 say ""
 printf '  等待健康检查'
+HEALTHY=0
 for _ in $(seq 1 60); do
-  state="$(docker compose ps --format '{{.Name}} {{.Status}}' 2>/dev/null | grep manager || true)"
-  case "$state" in
-    *healthy*) say ""; say "  ✓ ${state}"; break ;;
+  state="$(docker compose ps --format '{{.Name}} {{.Status}}' manager 2>/dev/null || true)"
+  policy_state="$(docker compose ps --format '{{.Name}} {{.Status}}' docker-proxy 2>/dev/null || true)"
+  network_state="$(docker compose ps --format '{{.Name}} {{.Status}}' network-isolation 2>/dev/null || true)"
+  case "$state|$policy_state|$network_state" in
+    *"(healthy)"*"|"*"(healthy)"*"|"*"(healthy)"*) HEALTHY=1; say ""; say "  ✓ Manager、Docker 执行策略与网络隔离服务均已就绪"; break ;;
   esac
   printf '.'
   sleep 2
 done
+[ "$HEALTHY" = "1" ] || die "Manager、docker-proxy 或 network-isolation 未就绪。请检查同版本镜像、网络后端、端口配置，并查看 docker compose logs manager docker-proxy network-isolation"
 
 say ""
 say "── 完成 ──"
 say "  控制台： $(grep '^EXTERNAL_URL=' .env | cut -d= -f2-)"
-say "  首次打开会让你设置管理员账号与口令。"
+say "  首次部署请使用 admin 和刚才配置的密码登录；已有账号保持不变。"
+say "  编辑器使用独立端口（默认 19200–19263）；请放通配置范围，HTTPS 反代需逐端口转发到相同后端端口。"
+say "  请始终使用 EXTERNAL_URL 的主机名访问；localhost 与 127.0.0.1 的登录 Cookie 不通用。"
+say "  网络保护组件在 Docker 宿主网络中运行，仅它获得 NET_ADMIN；Mac 原生宿主 IP 需明确配置为 PROTECTED_HOST_IPS。"
+say "  宿主服务例外通过 ALLOWED_HOST_ENDPOINTS 的精确 IPv4/端口/协议 JSON 配置，网络变化后需重新验证。"
 say ""
 if [ -d node-seed ]; then
   # 不在这里逐个列名字：一个节点包连着十几个依赖包，列出来是几十行噪音。
@@ -135,6 +171,10 @@ if [ -d node-seed ]; then
   say ""
 fi
 say "  实例镜像已随包装好，创建实例时可直接选："
-grep -o '"nodered/node-red:[^"]*"' manifest.json | tr -d '"' | sed 's/^/    /'
+awk '
+  /"nodeRed"[[:space:]]*:[[:space:]]*\[/ { in_nodes = 1; next }
+  in_nodes && /\]/ { in_nodes = 0; next }
+  in_nodes { sub(/^[[:space:]]*"/, ""); sub(/"[,]?[[:space:]]*$/, ""); print "    " $0 }
+' manifest.json
 say ""
 say "  自检（建议装完跑一次）： docker compose exec manager node dist/index.js preflight"

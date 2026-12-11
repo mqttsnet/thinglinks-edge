@@ -9,16 +9,22 @@ import type {
   SessionUser, LoginResult, SetupState, SettingsView, SystemSettings, TotpStatus, TotpSetup, Instance, InstanceHealth, HostStats, HealthSummary, CreateInstanceBody,
   MetricsRange, MetricsSeries, VersionInfo, ImageOption,
   ImageUpgradeResult, TagHistory, NpmSource, NodeSearchHit,
-  CloudConfigView, CloudConfigInput, CloudStatus, SpoolMetrics,
+  CloudConfigView, CloudConfigInput, CloudStatus, CloudTenantView, CloudPresenceDiagnostic, SpoolMetrics,
   ReplayProgress, OutageRecord,
   UserRecord, GrantRecord, MyPermissions, BackupInspect, Role, GrantLevel,
   FieldDeviceRecord, FieldTagRecord, FieldSummary, ProbeResult,
   EdgeMetrics, ReplayResult,
-  DiagProbeResponse,
-  FlowTemplate, ApplyPreview, ApplyResult,
+  DiagProbeResponse, DiagnosisReport,
+  FlowTemplate, FlowTemplateDetail, TemplateMetadataInput, TemplateApplyOptions, ApplyPreview, ApplyResult,
+  ModbusReadConnection, ProtocolDiagnosticTask, ProtocolReadTask, SampleProtocol, ModbusPointPlan,
   CatalogEntry, StoreListResult, ImportResult, InstanceInventory, ApplyPolicyResult,
+  PlatformNodeMigration, ProtocolComponentStatus, InstanceProtocolStatus, CloudModelQuery, CloudModelQueryResult, EdgeCommandRecord,
+  DeviceHttpBinding, DeviceIdentityOverview,
 } from './types';
 import { filenameFrom } from './filename';
+import { fieldQuery } from './field-query';
+import type { ProductMetadata, ProductReleaseResult } from '../product/types';
+import { t } from '../i18n/index.ts';
 
 /**
  * 控制台挂载前缀，由 Manager 在 index.html 里注入。
@@ -35,10 +41,12 @@ export const basePath: string =
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly payload: unknown;
+  constructor(status: number, message: string, payload?: unknown) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.payload = payload;
   }
 }
 
@@ -46,7 +54,7 @@ function csrfToken(): string {
   return /(?:^|;\s*)tle_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? '';
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase();
   const headers = new Headers(init.headers);
   if (method !== 'GET' && method !== 'HEAD') {
@@ -65,8 +73,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!res.ok) {
     const message = isJson && payload && typeof payload === 'object' && 'error' in payload
       ? String((payload as { error: unknown }).error)
-      : `请求失败（HTTP ${res.status}）`;
-    throw new ApiError(res.status, message);
+      : t('common.http.requestFailed', { status: res.status });
+    throw new ApiError(res.status, message, payload);
   }
   return payload as T;
 }
@@ -80,13 +88,36 @@ function qs(params: Record<string, string | undefined>): string {
 }
 
 export const api = {
+  product: () => request<{ product: ProductMetadata }>('/api/product'),
+  productReleases: () => request<ProductReleaseResult>('/api/product/releases', { method: 'POST' }),
   /** 匿名可读：登录页要靠它决定显示登录还是首次设置 */
   setupState: () => request<SetupState>('/api/setup'),
 
   /** 首次设置。成功即登录，直接回会话 */
-  setup: (username: string, password: string) =>
+  setup: (username: string, password: string, installToken?: string) =>
     request<{ user: SessionUser }>('/api/setup', {
-      method: 'POST', body: JSON.stringify({ username, password }),
+      method: 'POST', body: JSON.stringify({ username, password, ...(installToken ? { installToken } : {}) }),
+    }),
+
+  deviceHttpBindings: (instanceId: string) =>
+    request<{ bindings: DeviceHttpBinding[] }>(`/api/instances/${encodeURIComponent(instanceId)}/device-http-bindings`),
+  createDeviceHttpBinding: (instanceId: string, input: {
+    id: string; targetPath: string; deviceId: string; maxBodyBytes?: number; rateLimitPerMinute?: number;
+  }) => request<{ binding: DeviceHttpBinding; secret: string }>(
+    `/api/instances/${encodeURIComponent(instanceId)}/device-http-bindings`,
+    { method: 'POST', body: JSON.stringify(input) },
+  ),
+  rotateDeviceHttpBinding: (instanceId: string, bindingId: string) =>
+    request<{ secret: string }>(`/api/instances/${encodeURIComponent(instanceId)}/device-http-bindings/${encodeURIComponent(bindingId)}/rotate`, {
+      method: 'POST', body: '{}',
+    }),
+  revalidateDeviceHttpBinding: (instanceId: string, bindingId: string) =>
+    request<void>(`/api/instances/${encodeURIComponent(instanceId)}/device-http-bindings/${encodeURIComponent(bindingId)}/revalidate`, {
+      method: 'POST', body: '{}',
+    }),
+  deleteDeviceHttpBinding: (instanceId: string, bindingId: string) =>
+    request<void>(`/api/instances/${encodeURIComponent(instanceId)}/device-http-bindings/${encodeURIComponent(bindingId)}`, {
+      method: 'DELETE', body: '{}',
     }),
 
   login: (username: string, password: string) =>
@@ -102,7 +133,7 @@ export const api = {
 
   logout: () => request<void>('/api/logout', { method: 'POST' }),
 
-  me: () => request<{ user: SessionUser }>('/api/me'),
+  me: () => request<{ user: SessionUser; gateway?: { timeZone?: string } }>('/api/me'),
 
   changePassword: (oldPassword: string, newPassword: string) =>
     request<void>('/api/change-password', {
@@ -113,7 +144,9 @@ export const api = {
 
   settings: () => request<SettingsView>('/api/settings'),
 
-  saveSettings: (input: Partial<SystemSettings>) =>
+  sessionActivity: () => request<void>('/api/session/activity', { method: 'POST' }),
+
+  saveSettings: (input: Partial<SystemSettings> & { expectedRevision: string }) =>
     request<{ settings: SystemSettings }>('/api/settings', {
       method: 'PUT', body: JSON.stringify(input),
     }),
@@ -133,6 +166,9 @@ export const api = {
       method: 'DELETE', body: JSON.stringify({ password }),
     }),
 
+  totpRotateRecovery: (password: string, code: string) =>
+    request<{ codes: string[] }>('/api/me/totp/recovery-codes', { method: 'POST', body: JSON.stringify({ password, code }) }),
+
   /** 管理员强制解绑别人。用于「手机丢了、恢复码也没了」 */
   totpReset: (username: string) =>
     request<void>(`/api/users/${encodeURIComponent(username)}/totp/reset`, { method: 'POST' }),
@@ -145,6 +181,12 @@ export const api = {
     request<{ instance: Instance }>('/api/instances', {
       method: 'POST', body: JSON.stringify(body),
     }),
+
+  unlockEditor: (id: string, password: string) =>
+    request<{ editorUrl: string; expiresAt: number }>(
+      `/api/instances/${encodeURIComponent(id)}/editor-access`, {
+        method: 'POST', body: JSON.stringify({ password }),
+      }),
 
   startInstance: (id: string) => request<void>(`/api/instances/${id}/start`, { method: 'POST' }),
   stopInstance: (id: string) => request<void>(`/api/instances/${id}/stop`, { method: 'POST' }),
@@ -176,10 +218,9 @@ export const api = {
    * 刻意做成**按需单点位查**而不是展开设备就把所有点位的历史都拉下来：
    * 一台设备可能有几十个点位，那样一次就是几十个查询打在跑着采集的边缘盒子上。
    */
-  tagHistory: (instanceId: string, nodeId: string, tagId: string, limit = 300) =>
+  tagHistory: (instanceId: string, nodeId: string, tagId: string, limit = 300, serviceCode?: string) =>
     request<TagHistory>(
-      `/api/field/history?instanceId=${encodeURIComponent(instanceId)}`
-      + `&nodeId=${encodeURIComponent(nodeId)}&tagId=${encodeURIComponent(tagId)}&limit=${limit}`),
+      `/api/field/history${fieldQuery({ instanceId, nodeId, tagId, limit: String(limit), serviceCode })}`),
 
   images: () => request<{ images: ImageOption[] }>('/api/images'),
 
@@ -198,6 +239,7 @@ export const api = {
   // ── 云平台对接 ──────────────────────────────────────
 
   cloud: () => request<{
+    tenant: CloudTenantView;
     config: CloudConfigView | null;
     status: CloudStatus;
     spool: SpoolMetrics | null;
@@ -205,8 +247,10 @@ export const api = {
     outages: OutageRecord[] | null;
   }>('/api/cloud'),
 
+  cloudPresence: (instanceId?: string) => request<{ gatewayId: string; cloudState: string; devices: CloudPresenceDiagnostic[] }>(`/api/cloud/presence${qs({ instanceId })}`),
+
   saveCloud: (input: CloudConfigInput) =>
-    request<{ config: CloudConfigView; status: CloudStatus }>('/api/cloud', {
+    request<{ tenant: CloudTenantView; config: CloudConfigView; status: CloudStatus }>('/api/cloud', {
       method: 'PUT', body: JSON.stringify(input),
     }),
 
@@ -243,8 +287,8 @@ export const api = {
     request<{ devices: FieldDeviceRecord[] }>(`/api/field/devices${qs({ instanceId })}`),
 
   /** 点位按设备懒加载：现场一台实例几千个点，全量拉会把首屏拖垮 */
-  fieldTags: (instanceId?: string, nodeId?: string) =>
-    request<{ tags: FieldTagRecord[] }>(`/api/field/tags${qs({ instanceId, nodeId })}`),
+  fieldTags: (instanceId?: string, nodeId?: string, serviceCode?: string) =>
+    request<{ tags: FieldTagRecord[] }>(`/api/field/tags${fieldQuery({ instanceId, nodeId, serviceCode })}`),
 
   /** 南向探测**必须**指名实例：读的是那台的 flows.json，比台账更敏感 */
   southbound: (instanceId: string) =>
@@ -292,7 +336,7 @@ export const api = {
   /**
    * 下载备份。
    *
-   * 不能走 `request`：它用 `res.text()` 读响应，会把 tar 里的二进制按 UTF-8
+   * 不能走 `request`：它用 `res.text()` 读响应，会把加密备份的二进制按 UTF-8
    * 解码而损坏内容 —— 且**下下来的包看着正常，恢复时才炸**。这里直接取 blob。
    */
   downloadBackup: async (): Promise<{ blob: Blob; filename: string }> => {
@@ -303,12 +347,12 @@ export const api = {
     });
     if (!res.ok) {
       const text = await res.text();
-      let message = `备份失败（HTTP ${res.status}）`;
+      let message = t('common.http.backupFailed', { status: res.status });
       try { message = String(JSON.parse(text).error ?? message); } catch { /* 非 JSON 用默认 */ }
       throw new ApiError(res.status, message);
     }
     const disp = res.headers.get('content-disposition') ?? '';
-    const filename = filenameFrom(disp, 'thinglinks-edge-backup.tar');
+    const filename = filenameFrom(disp, 'thinglinks-edge-backup.tle-backup');
     return { blob: await res.blob(), filename };
   },
 
@@ -320,9 +364,40 @@ export const api = {
    * `targets` 留空时后端探当前配置的云 broker —— 现场十次里九次问的就是这个。
    * 上限 8 个目标、超时上限 15 秒，都由后端裁剪，前端不必重复限制。
    */
+  diagnose: (locale: 'zh-CN' | 'en-US', instanceId?: string) =>
+    request<DiagnosisReport>('/api/diag/diagnose', {
+      method: 'POST', body: JSON.stringify({ locale, ...(instanceId ? { instanceId } : {}) }),
+    }),
   diagProbe: (targets: string[], timeoutMs = 5000) =>
     request<DiagProbeResponse>('/api/diag/probe', {
       method: 'POST', body: JSON.stringify({ targets, timeoutMs }),
+    }),
+
+  startProtocolRead: (instanceId: string, protocol: SampleProtocol, connection: Record<string, unknown>, signal?: AbortSignal) =>
+    request<{ task: ProtocolReadTask }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/${protocol}`, {
+      method: 'POST', body: JSON.stringify(connection), ...(signal ? { signal } : {}),
+    }),
+  protocolReadTasks: (instanceId: string, signal?: AbortSignal) =>
+    request<{ tasks: ProtocolReadTask[] }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics`, signal ? { signal } : {}),
+  protocolReadTask: (instanceId: string, taskId: string, signal?: AbortSignal) =>
+    request<{ task: ProtocolReadTask }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/${encodeURIComponent(taskId)}`, signal ? { signal } : {}),
+  cancelProtocolRead: (instanceId: string, taskId: string, signal?: AbortSignal) =>
+    request<{ task: ProtocolReadTask }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/${encodeURIComponent(taskId)}`, { method: 'DELETE', ...(signal ? { signal } : {}) }),
+  modbusPointPlan: (instanceId: string, connection: Record<string, unknown>, signal?: AbortSignal) =>
+    request<{ plan: ModbusPointPlan }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/modbus-points/plan`, {
+      method: 'POST', body: JSON.stringify(connection), ...(signal ? { signal } : {}),
+    }),
+  startModbusDiagnostic: (instanceId: string, connection: ModbusReadConnection, signal?: AbortSignal) =>
+    request<{ task: ProtocolDiagnosticTask }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/modbus-tcp`, {
+      method: 'POST', body: JSON.stringify(connection), ...(signal ? { signal } : {}),
+    }),
+  protocolDiagnostics: (instanceId: string, signal?: AbortSignal) =>
+    request<{ tasks: ProtocolDiagnosticTask[] }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics`, signal ? { signal } : {}),
+  protocolDiagnostic: (instanceId: string, taskId: string, signal?: AbortSignal) =>
+    request<{ task: ProtocolDiagnosticTask }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/${encodeURIComponent(taskId)}`, signal ? { signal } : {}),
+  cancelProtocolDiagnostic: (instanceId: string, taskId: string, signal?: AbortSignal) =>
+    request<{ task: ProtocolDiagnosticTask }>(`/api/instances/${encodeURIComponent(instanceId)}/protocol-diagnostics/${encodeURIComponent(taskId)}`, {
+      method: 'DELETE', ...(signal ? { signal } : {}),
     }),
 
   /**
@@ -340,7 +415,7 @@ export const api = {
     });
     if (!res.ok) {
       const text = await res.text();
-      let message = `导出失败（HTTP ${res.status}）`;
+      let message = t('common.http.exportFailed', { status: res.status });
       try {
         const j = JSON.parse(text);
         // 自检拒绝时后端会给 hint，那句才是能照做的部分
@@ -355,25 +430,49 @@ export const api = {
 
   // ── 流程模板（T4.6）────────────────────────────────────
 
+  deviceIdentities: () => request<DeviceIdentityOverview>('/api/device-identities'),
+  grantDeviceIdentity: (nodeId: string, instanceId: string) =>
+    request<void>(`/api/device-identities/${encodeURIComponent(nodeId)}/instances/${encodeURIComponent(instanceId)}`, { method: 'PUT' }),
+  revokeDeviceIdentity: (nodeId: string, instanceId: string) =>
+    request<void>(`/api/device-identities/${encodeURIComponent(nodeId)}/instances/${encodeURIComponent(instanceId)}`, { method: 'DELETE' }),
+  commands: (instanceId: string, nodeId: string) => request<{ commands: EdgeCommandRecord[] }>(
+    `/api/commands${qs({ instanceId, nodeId, limit: '20' })}`),
+
+  queryCloudModel: (body: CloudModelQuery) => request<CloudModelQueryResult>('/api/cloud/model/query', {
+    method: 'POST', body: JSON.stringify(body),
+  }),
+
+  protocols: () => request<{ protocols: ProtocolComponentStatus[] }>('/api/protocols'),
+  instanceProtocols: (instanceId: string) => request<InstanceProtocolStatus>(
+    `/api/instances/${encodeURIComponent(instanceId)}/protocols`),
+
   templates: () => request<{ templates: FlowTemplate[] }>('/api/templates'),
+  template: (id: string) => request<{ template: FlowTemplateDetail }>(`/api/templates/${encodeURIComponent(id)}`),
+  renderTemplate: (id: string, parameters: Record<string, unknown>) =>
+    request<{ template: FlowTemplateDetail }>(`/api/templates/${encodeURIComponent(id)}/render`, {
+      method: 'POST', body: JSON.stringify({ parameters }),
+    }),
 
   /**
    * 建模板。两种来源二选一：
    *   · `instanceId` —— 从运行中的实例现导（要有那台实例的查看授权）
    *   · `content`    —— 直接给流程 JSON（从文件读进来的）
    */
-  createTemplate: (body: {
-    name: string; description?: string; instanceId?: string; content?: unknown;
-  }) => request<{ template: FlowTemplate }>('/api/templates', {
+  createTemplate: (body: TemplateMetadataInput & { instanceId?: string; content?: unknown; builtinTemplateId?: string; parameters?: Record<string, unknown> }) => request<{ template: FlowTemplate }>('/api/templates', {
     method: 'POST', body: JSON.stringify(body),
   }),
 
   renameTemplate: (id: string, name: string, description: string) =>
-    request<{ template: FlowTemplate }>(`/api/templates/${id}`, {
+    request<{ template: FlowTemplate }>(`/api/templates/${encodeURIComponent(id)}`, {
       method: 'PATCH', body: JSON.stringify({ name, description }),
     }),
 
-  deleteTemplate: (id: string) => request<void>(`/api/templates/${id}`, { method: 'DELETE' }),
+  updateTemplate: (id: string, body: TemplateMetadataInput) =>
+    request<{ template: FlowTemplate }>(`/api/templates/${encodeURIComponent(id)}`, {
+      method: 'PATCH', body: JSON.stringify(body),
+    }),
+
+  deleteTemplate: (id: string) => request<void>(`/api/templates/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   /**
    * 下载模板文件。
@@ -383,12 +482,12 @@ export const api = {
    * 重新序列化会改掉缩进和键序，跟别处导出的文件对不上 diff。
    */
   downloadTemplate: async (id: string): Promise<{ blob: Blob; filename: string }> => {
-    const res = await fetch(`${basePath}/api/templates/${id}/download`, {
+    const res = await fetch(`${basePath}/api/templates/${encodeURIComponent(id)}/download`, {
       credentials: 'same-origin',
     });
     if (!res.ok) {
       const text = await res.text();
-      let message = `下载失败（HTTP ${res.status}）`;
+      let message = t('common.http.downloadFailed', { status: res.status });
       try { message = String(JSON.parse(text).error) || message; } catch { /* 非 JSON 用默认 */ }
       throw new ApiError(res.status, message);
     }
@@ -396,13 +495,6 @@ export const api = {
     return { blob: await res.blob(), filename: filenameFrom(disp, 'flows.json') };
   },
 
-  /**
-   * 套用模板到实例。
-   *
-   * `dryRun` 为 true 时只做兼容性检查**不动目标实例**；为 false 才真正
-   * **整体替换**它的全部流程。两个分支返回不同结构，故拆成两个方法，
-   * 免得调用方拿到联合类型还要自己收窄。
-   */
   // ── 节点管理（01 号文 5.7）────────────────────────────
   //
   // 三个清单三条路由，别当成同一份数据的三个视图 —— 见 types.ts 的说明。
@@ -470,7 +562,7 @@ export const api = {
     });
     const text = await res.text();
     if (!res.ok) {
-      let message = `导入失败（HTTP ${res.status}）`;
+      let message = t('common.http.importFailed', { status: res.status });
       try { message = String(JSON.parse(text).error) || message; } catch { /* 非 JSON 用默认 */ }
       throw new ApiError(res.status, message);
     }
@@ -505,16 +597,32 @@ export const api = {
         method: 'POST', body: JSON.stringify({ module, version }),
       }),
 
+  instanceNodeInventory: (instanceId: string) => request<InstanceInventory>(
+    `/api/nodes/inventory/${encodeURIComponent(instanceId)}`),
+
   nodeInventory: () =>
     request<{ instances: InstanceInventory[] }>('/api/nodes/inventory'),
 
-  previewApply: (instanceId: string, templateId: string) =>
+  /** 只读平台节点迁移状态；没有启动、搜索或刷新副作用。 */
+  platformNodeMigration: (instanceId: string) =>
+    request<PlatformNodeMigration>(
+      `/api/instances/${encodeURIComponent(instanceId)}/nodes/thinglinks-migration`),
+
+  /** 唯一能请求平台节点迁移的显式操作；Manager 内部负责幂等与同实例互斥。 */
+  migratePlatformNodes: (instanceId: string) =>
+    request<PlatformNodeMigration>(
+      `/api/instances/${encodeURIComponent(instanceId)}/nodes/thinglinks-migration`,
+      { method: 'POST' },
+    ),
+
+  /** 预览只读；提交携带预览的流程版本，防止覆盖期间的编辑器变更。 */
+  previewApply: (instanceId: string, templateId: string, options: TemplateApplyOptions = {}) =>
     request<ApplyPreview>(`/api/instances/${instanceId}/flows`, {
-      method: 'POST', body: JSON.stringify({ templateId, dryRun: true }),
+      method: 'POST', body: JSON.stringify({ templateId, ...options, dryRun: true }),
     }),
 
-  applyTemplate: (instanceId: string, templateId: string) =>
+  applyTemplate: (instanceId: string, templateId: string, options: TemplateApplyOptions = {}) =>
     request<ApplyResult>(`/api/instances/${instanceId}/flows`, {
-      method: 'POST', body: JSON.stringify({ templateId }),
+      method: 'POST', body: JSON.stringify({ templateId, ...options }),
     }),
 };

@@ -1,14 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { openDb } from '../db.ts';
 import { deriveKey } from '../auth/crypto.ts';
 import { CloudConfigRepo, CloudConfigError, type CloudConfigInput } from './config-repo.ts';
+import { PlatformTenantError } from './platform-tenant.ts';
 import { CA_CERT, CLIENT_CERT, CLIENT_KEY, OTHER_KEY } from './tls.fixtures.ts';
 
 const KEY = deriveKey('test-master', 'salt');
 const fresh = () => new CloudConfigRepo(openDb(':memory:'), KEY);
 
 const input = (over: Partial<CloudConfigInput> = {}): CloudConfigInput => ({
+  tenantId: '1',
   enabled: true,
   brokerUrl: 'mqtts://iot.example.com:8883',
   clientId: '2130020836696064@1',
@@ -71,6 +76,7 @@ test('密文字段留空表示不变，只改地址不用重输口令', () => {
   const repo = fresh();
   repo.save(input(), 'admin');
   repo.save({
+    tenantId: '1',
     enabled: true,
     brokerUrl: 'mqtt://192.168.1.10:1883',
     clientId: '2130020836696064@1',
@@ -155,7 +161,7 @@ test('只改 cipherFlag 而沿用旧密钥时，长度规则同样生效', () =>
   // 改成 SM4 但不重传密钥：旧的 24 字节对 SM4 非法，必须挡住
   assert.throws(
     () => repo.save({
-      enabled: true, brokerUrl: 'mqtts://iot.example.com:8883', clientId: '2130020836696064@1',
+      tenantId: '1', enabled: true, brokerUrl: 'mqtts://iot.example.com:8883', clientId: '2130020836696064@1',
       deviceIdentification: 'edge-gw-01', username: 'u', cipherFlag: 1,
     }, 'a'),
     /SM4 密钥必须是 16 字节/,
@@ -249,7 +255,7 @@ test('沿用旧私钥时，「证书与私钥配不配对」照样被检出来',
   repo.save(mutual(), 'admin');
   // 只换客户端证书、不换私钥 —— 换上去的这张与库里那把私钥不是一对
   assert.throws(
-    () => repo.save(mutual({ tls: { mode: 'mutual', ca: CA_CERT, cert: CA_CERT } })),
+    () => repo.save(mutual({ tls: { mode: 'mutual', ca: CA_CERT, cert: CA_CERT } }), 'admin'),
     /不是一对/,
   );
 });
@@ -386,4 +392,100 @@ test('连接参数校验失败时不留下半份配置', () => {
   const before = repo.get();
   assert.throws(() => repo.save(input({ connection: { keepaliveSec: 99_999 } }), 'attacker'), CloudConfigError);
   assert.deepEqual(repo.get(), before, '失败的保存不应改动任何字段');
+});
+
+test('tenant binding is explicit and preserves IDs above the JS safe integer range', () => {
+  const repo = fresh();
+  assert.deepEqual(repo.tenantSettings(), { tenantId: null, bound: false, source: 'unconfigured' });
+  const tenantId = '9223372036854775807';
+  const saved = repo.save(input({ tenantId, clientId: `registered-client@${tenantId}` }), 'admin');
+  assert.equal(saved.tenantId, tenantId);
+  assert.equal(saved.clientId, `registered-client@${tenantId}`);
+  assert.equal(repo.getRedacted()?.tenantId, tenantId);
+  assert.deepEqual(repo.tenantSettings(), { tenantId, bound: true, source: 'manual' });
+});
+
+test('missing, numeric and malformed tenant inputs cannot claim an Edge', () => {
+  for (const tenantId of [undefined, null, 1, 9007199254740993n, '', '0', '-1', '01', ' 1', '1 ', '1.0', '1e3', '9223372036854775808']) {
+    const repo = fresh();
+    assert.throws(() => repo.save(input({ tenantId: tenantId as string }), 'admin'), PlatformTenantError);
+    assert.equal(repo.tenantSettings().source, 'unconfigured');
+    assert.equal(repo.get(), undefined);
+  }
+});
+
+test('clientId tenant suffix must match the global tenant without rewriting it', () => {
+  const repo = fresh();
+  for (const clientId of ['client@2', 'client@01', 'client@tenant']) {
+    assert.throws(() => repo.save(input({ clientId }), 'admin'), PlatformTenantError);
+  }
+  assert.equal(repo.tenantSettings().source, 'unconfigured');
+  const saved = repo.save(input({ clientId: 'factory-registered-client@1' }), 'admin');
+  assert.equal(saved.clientId, 'factory-registered-client@1');
+});
+
+test('failed validation and failed database writes do not leave a tenant binding', () => {
+  const db = openDb(':memory:');
+  const repo = new CloudConfigRepo(db, KEY);
+  assert.throws(() => repo.save(input({ signKey: '' }), 'admin'), CloudConfigError);
+  assert.equal(repo.tenantSettings().source, 'unconfigured');
+  db.exec("CREATE TRIGGER reject_cloud_config BEFORE INSERT ON cloud_config BEGIN SELECT RAISE(ABORT, 'test write failure'); END;");
+  assert.throws(() => repo.save(input(), 'admin'), /test write failure/);
+  assert.equal(repo.tenantSettings().source, 'unconfigured');
+  assert.equal(repo.get(), undefined);
+  db.close();
+});
+
+test('same-tenant connection changes are valid and clear does not unlock tenant reassignment', () => {
+  const repo = fresh();
+  repo.save(input(), 'admin');
+  repo.save(input({ brokerUrl: 'mqtt://new.example:1883', clientId: 'another-registered-client@1' }), 'admin');
+  const before = repo.get();
+  assert.throws(() => repo.save(input({ tenantId: '2', clientId: 'client@2' }), 'admin'), /固定绑定/);
+  assert.deepEqual(repo.get(), before);
+  repo.clear();
+  assert.equal(repo.get(), undefined);
+  assert.deepEqual(repo.tenantSettings(), { tenantId: '1', bound: true, source: 'manual' });
+  assert.throws(() => repo.save(input({ tenantId: '2', clientId: 'client@2' }), 'admin'), /固定绑定/);
+  assert.equal(repo.save(input(), 'admin').tenantId, '1');
+});
+
+test('Cloud HTTP headers use only the canonical persisted tenant', () => {
+  const repo = fresh();
+  assert.throws(() => repo.getCloudTenantHeaders(), /尚未配置/);
+  repo.save(input({ tenantId: '9007199254740993', clientId: 'client@9007199254740993' }), 'admin');
+  const extra = { Accept: 'application/json', tenantid: '2', TENANTID: '3', TenantId: '4', Authorization: 'test-only-token' };
+  assert.deepEqual(repo.getCloudTenantHeaders(extra), {
+    Accept: 'application/json', Authorization: 'test-only-token', TenantId: '9007199254740993',
+  });
+  assert.equal(extra.TenantId, '4', 'callers own their header object');
+  repo.clear();
+  assert.equal(repo.getCloudTenantHeaders().TenantId, '9007199254740993');
+});
+
+test('cleared Cloud connection cannot lose tenant ownership after database restart', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'edge-tenant-binding-'));
+  const path = join(dir, 'meta.sqlite');
+  try {
+    const first = openDb(path);
+    try {
+      const repo = new CloudConfigRepo(first, KEY);
+      repo.save(input({ tenantId: '9007199254740993', clientId: 'client@9007199254740993' }), 'admin');
+      repo.clear();
+    } finally {
+      first.close();
+    }
+    const reopened = openDb(path);
+    try {
+      const repo = new CloudConfigRepo(reopened, KEY);
+      assert.equal(repo.get(), undefined);
+      assert.deepEqual(repo.tenantSettings(), { tenantId: '9007199254740993', bound: true, source: 'manual' });
+      assert.throws(() => repo.save(input(), 'admin'), /固定绑定/);
+      assert.equal(repo.getCloudTenantHeaders().TenantId, '9007199254740993');
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

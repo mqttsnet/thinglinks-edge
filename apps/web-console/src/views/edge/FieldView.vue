@@ -14,29 +14,46 @@
  * 他会据此判断现场是不是都正常。
  */
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
-import { NSelect, NSpin, NEmpty, NTag, NButton, NAlert, useMessage } from 'naive-ui';
+import { NSelect, NSpin, NEmpty, NTag, NButton, NAlert, NPagination, useMessage } from 'naive-ui';
 import { useRouter } from 'vue-router';
 import { api, ApiError } from '../../api/client';
 import TrendChart from '../../components/TrendChart.vue';
+import FieldValue from './components/FieldValue.vue';
+import { fieldDeviceStatus } from './field-status';
+import { createFieldRefreshTask } from './field-refresh';
+import { fieldTagKey, fieldServiceLabel, fieldTagPage, fieldServiceOptions } from './field-tags';
 import type { TagHistory } from '../../api/types';
 import type {
   Instance, FieldDeviceRecord, FieldTagRecord, FieldSummary, ProbeResult,
 } from '../../api/types';
 import FieldHelp from '../../components/FieldHelp.vue';
+import RefreshButton from '../../components/RefreshButton.vue';
+import AcquisitionDialog from '../flows/components/AcquisitionDialog.vue';
+import { canOperate } from '../../api/permissions';
+import { formatTime, t } from '../../i18n/index.ts';
+import I18nText from '../../i18n/I18nText.ts';
 
 const router = useRouter();
 const message = useMessage();
+const acquisitionDialog = ref<InstanceType<typeof AcquisitionDialog>>();
 
 const loading = ref(true);
+const manualRefreshing = ref(false);
+const refreshError = ref('');
+const instanceRefreshError = ref('');
 const instances = ref<Instance[]>([]);
 /** 空串 = 跨实例聚合。后端按登录者的授权逐条过滤，这里拿到多少就是他能看多少 */
 const scope = ref('');
 const summary = ref<FieldSummary | null>(null);
 const devices = ref<FieldDeviceRecord[]>([]);
+const instancesById = computed(() => new Map(instances.value.map((instance) => [instance.id, instance])));
+const deviceStatus = (device: FieldDeviceRecord) =>
+  fieldDeviceStatus(device, instancesById.value.get(device.instanceId));
+const managedOnline = computed(() => devices.value.filter((device) => deviceStatus(device).online).length);
 
 const scopeOptions = computed(() => [
-  { label: '全部实例', value: '' },
-  ...instances.value.map((i) => ({ label: `${i.name}（${i.id}）`, value: i.id })),
+  { label: t('field.scope.all'), value: '' },
+  ...instances.value.map((i) => ({ label: t('field.scope.instance', { name: i.name, id: i.id }), value: i.id })),
 ]);
 
 // ── 已纳管台账 ──────────────────────────────────────────
@@ -50,23 +67,51 @@ const keyOf = (d: { instanceId: string; nodeId: string }) => `${d.instanceId}/${
 const expanded = ref<Set<string>>(new Set());
 const tagsOf = ref<Map<string, FieldTagRecord[]>>(new Map());
 const tagsBusy = ref<Set<string>>(new Set());
+const tagErrors = ref<Map<string, string>>(new Map());
+const tagRequests = new Map<string, Promise<void>>();
+let tagGeneration = 0;
 
-/** 单台设备的点位展示上限。超了截断并说明 —— 不假装那就是全部 */
-const TAG_LIMIT = 200;
+const serviceScopes = ref<Map<string, string>>(new Map());
+const tagPages = ref<Map<string, number>>(new Map());
+const visibleTags = computed(() => new Map([...tagsOf.value].map(([key, tags]) =>
+  [key, fieldTagPage(tags, serviceScopes.value.get(key) ?? '*', tagPages.value.get(key) ?? 1)])));
+const tagPage = (device: FieldDeviceRecord) => visibleTags.value.get(keyOf(device)) ?? fieldTagPage([], '*', 1);
+function selectService(device: FieldDeviceRecord, serviceCode: string) {
+  serviceScopes.value = new Map(serviceScopes.value).set(keyOf(device), serviceCode);
+  tagPages.value = new Map(tagPages.value).set(keyOf(device), 1);
+  closeTrend();
+}
+function selectTagPage(device: FieldDeviceRecord, page: number) {
+  tagPages.value = new Map(tagPages.value).set(keyOf(device), page);
+  closeTrend();
+}
 
-async function loadTags(d: FieldDeviceRecord, quiet = false) {
+function loadTags(d: FieldDeviceRecord, quiet = false): Promise<void> {
   const k = keyOf(d);
+  const active = tagRequests.get(k);
+  if (active) return active;
+  const generation = tagGeneration;
   tagsBusy.value = new Set(tagsBusy.value).add(k);
-  try {
-    const r = await api.fieldTags(d.instanceId, d.nodeId);
-    tagsOf.value = new Map(tagsOf.value).set(k, r.tags);
-  } catch (e) {
-    if (!quiet) message.error(e instanceof ApiError ? e.message : '点位加载失败');
-  } finally {
-    const s = new Set(tagsBusy.value);
-    s.delete(k);
-    tagsBusy.value = s;
-  }
+  const request = (async () => {
+    try {
+      const r = await api.fieldTags(d.instanceId, d.nodeId);
+      if (generation !== tagGeneration) return;
+      tagsOf.value = new Map(tagsOf.value).set(k, r.tags);
+      const errors = new Map(tagErrors.value); errors.delete(k); tagErrors.value = errors;
+    } catch (e) {
+      if (generation !== tagGeneration) return;
+      const error = e instanceof ApiError ? e.message : t('field.device.tagsFailed');
+      tagErrors.value = new Map(tagErrors.value).set(k, error);
+      if (!quiet) message.error(error);
+    }
+  })().finally(() => {
+    if (tagRequests.get(k) === request) tagRequests.delete(k);
+    if (generation === tagGeneration) {
+      const busy = new Set(tagsBusy.value); busy.delete(k); tagsBusy.value = busy;
+    }
+  });
+  tagRequests.set(k, request);
+  return request;
 }
 
 async function toggle(d: FieldDeviceRecord) {
@@ -82,26 +127,60 @@ async function toggle(d: FieldDeviceRecord) {
   await loadTags(d);
 }
 
-async function load(quiet = false) {
-  try {
-    const id = scope.value || undefined;
-    const [s, d] = await Promise.all([api.fieldSummary(id), api.fieldDevices(id)]);
-    summary.value = s;
-    devices.value = d.devices;
+const instanceRefresh = createFieldRefreshTask();
+const deviceRefresh = createFieldRefreshTask();
+function loadInstances(): Promise<void> {
+  return instanceRefresh.run(async (current) => {
+    try {
+      const r = await api.instances();
+      if (current()) { instances.value = r.instances; instanceRefreshError.value = ''; }
+    } catch { if (current()) instanceRefreshError.value = t('field.instancesFailed'); }
+  });
+}
+function load(quiet = false, replace = false): Promise<void> {
+  // 两路读取互不阻塞；慢请求由后续轮询复用，失败时保留最近确认的实例状态。
+  void loadInstances();
+  return deviceRefresh.run(async (current) => {
+    try {
+      const id = scope.value || undefined;
+      const [s, d] = await Promise.all([api.fieldSummary(id), api.fieldDevices(id)]);
+      if (!current()) return;
+      summary.value = s;
+      devices.value = d.devices;
+      refreshError.value = '';
 
-    // 展开着的设备跟着一起刷 —— 点位当前值本来就是这一页要盯的东西
-    const alive = new Set(d.devices.map(keyOf));
-    await Promise.all(
-      [...expanded.value].filter((k) => alive.has(k)).map((k) => {
+      // 展开着的设备跟着一起刷 —— 点位当前值本来就是这一页要盯的东西
+      const alive = new Set(d.devices.map(keyOf));
+      for (const k of manualRefreshing.value ? [] : expanded.value) {
+        if (!alive.has(k)) continue;
         const dev = d.devices.find((x) => keyOf(x) === k);
-        return dev ? loadTags(dev, true) : Promise.resolve();
-      }),
-    );
-  } catch (e) {
-    if (!quiet) message.error(e instanceof ApiError ? e.message : '加载失败');
-  } finally {
-    loading.value = false;
-  }
+        // 点位请求有自己的 busy 守卫；慢点位不占用台账刷新任务。
+        if (dev) void loadTags(dev, true);
+      }
+    } catch (e) {
+      if (current()) {
+        refreshError.value = e instanceof ApiError ? e.message : t('field.refreshFailed');
+        if (!quiet) message.error(refreshError.value);
+      }
+    } finally {
+      if (current()) loading.value = false;
+    }
+  }, replace);
+}
+
+async function refreshField() {
+  if (manualRefreshing.value) return;
+  const generation = tagGeneration;
+  manualRefreshing.value = true;
+  try {
+    const instanceRequest = loadInstances();
+    await load();
+    if (generation !== tagGeneration) return;
+    await Promise.all([instanceRequest, ...devices.value.filter(d => expanded.value.has(keyOf(d))).map(d => loadTags(d))]);
+    if (generation !== tagGeneration) return;
+    const selected = [...tagsOf.value.values()].flat().find(tag => fieldTagKey(tag) === openTag.value);
+    if (selected) await toggleTrend(selected, true);
+  } finally { manualRefreshing.value = false; }
 }
 
 async function onScopeChange(v: string) {
@@ -110,18 +189,24 @@ async function onScopeChange(v: string) {
   probe.value = null;
   probeNote.value = '';
   expanded.value = new Set();
+  tagGeneration++; tagRequests.clear(); tagsBusy.value = new Set(); tagErrors.value = new Map();
   tagsOf.value = new Map();
+  serviceScopes.value = new Map(); tagPages.value = new Map(); closeTrend();
   loading.value = true;
-  await load();
+  await load(false, true);
 }
 
 let timer: number | undefined;
-onMounted(async () => {
-  instances.value = await api.instances().then((r) => r.instances).catch(() => []);
-  await load();
+onMounted(() => {
+  void load();
   timer = window.setInterval(() => void load(true), 10_000);
 });
-onBeforeUnmount(() => { if (timer !== undefined) window.clearInterval(timer); });
+onBeforeUnmount(() => {
+  tagGeneration++; tagRequests.clear();
+  instanceRefresh.dispose();
+  deviceRefresh.dispose();
+  if (timer !== undefined) window.clearInterval(timer);
+});
 
 // ── 未纳管：南向探测 ─────────────────────────────────────
 
@@ -144,7 +229,7 @@ async function runProbe() {
     if (r.reason) probeNote.value = r.reason;
   } catch (e) {
     probe.value = null;
-    probeNote.value = e instanceof ApiError ? e.message : '探测失败';
+    probeNote.value = e instanceof ApiError ? e.message : t('field.probe.failed');
   } finally {
     probing.value = false;
   }
@@ -153,10 +238,10 @@ async function runProbe() {
 /** 探测出的点位按设备归组；归不上的（认不出 owner）单独一组 */
 const probedTagsOf = computed(() => {
   const m = new Map<string, number>();
-  for (const t of probe.value?.tags ?? []) m.set(t.nodeId, (m.get(t.nodeId) ?? 0) + 1);
+  for (const tag of probe.value?.tags ?? []) m.set(tag.nodeId, (m.get(tag.nodeId) ?? 0) + 1);
   return m;
 });
-const orphanTags = computed(() => (probe.value?.tags ?? []).filter((t) => t.nodeId === ''));
+const orphanTags = computed(() => (probe.value?.tags ?? []).filter((tag) => tag.nodeId === ''));
 
 // ── 点位趋势 ────────────────────────────────────────────
 /*
@@ -167,22 +252,24 @@ const orphanTags = computed(() => (probe.value?.tags ?? []).filter((t) => t.node
 const openTag = ref('');
 const hist = ref<TagHistory | null>(null);
 const histBusy = ref(false);
-const tagKey = (instanceId: string, nodeId: string, tagId: string) =>
-  `${instanceId}\u0000${nodeId}\u0000${tagId}`;
+let historyGeneration = 0;
+function closeTrend() { historyGeneration++; openTag.value = ''; hist.value = null; histBusy.value = false; }
 
-async function toggleTrend(instanceId: string, nodeId: string, tagId: string): Promise<void> {
-  const k = tagKey(instanceId, nodeId, tagId);
-  if (openTag.value === k) { openTag.value = ''; hist.value = null; return; }
+async function toggleTrend(tag: FieldTagRecord, force = false): Promise<void> {
+  const k = fieldTagKey(tag);
+  if (openTag.value === k && !force) { closeTrend(); return; }
+  const generation = ++historyGeneration;
   openTag.value = k;
   hist.value = null;
   histBusy.value = true;
   try {
-    hist.value = await api.tagHistory(instanceId, nodeId, tagId);
+    const response = await api.tagHistory(tag.instanceId, tag.nodeId, tag.tagId, 300, tag.serviceCode || '');
+    if ((response.serviceCode ?? '') !== (tag.serviceCode || '')) throw new ApiError(409, t('field.trend.mismatch'));
+    if (generation === historyGeneration) hist.value = response;
   } catch (e) {
-    message.error(e instanceof ApiError ? e.message : '读取趋势失败');
-    openTag.value = '';
+    if (generation === historyGeneration) { message.error(e instanceof ApiError ? e.message : t('field.trend.failed')); openTag.value = ''; }
   } finally {
-    histBusy.value = false;
+    if (generation === historyGeneration) histBusy.value = false;
   }
 }
 
@@ -192,7 +279,7 @@ const trendData = computed(() => {
   return {
     timestamps: pts.map((p) => Date.parse(p.at)),
     series: [{
-      key: 'v', name: '数值', color: 'var(--chart-1)',
+      key: 'v', name: t('field.trend.series'), color: 'var(--chart-1)',
       values: pts.map((p) => (typeof p.value === 'number' ? p.value : null)),
     }],
   };
@@ -200,29 +287,22 @@ const trendData = computed(() => {
 
 // ── 展示 ────────────────────────────────────────────────
 
-function fmtValue(v: unknown): string {
-  if (v === null || v === undefined) return '—';
-  if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') return String(v);
-  return JSON.stringify(v);
-}
-
 /** 相对时间。绝对时刻放 title 里，排障时要对日志还是得看准点 */
 function fmtAgo(iso: string | null): string {
-  if (!iso) return '从未';
-  const t = Date.parse(iso);
-  if (Number.isNaN(t)) return iso;
-  const sec = Math.round((Date.now() - t) / 1000);
-  if (sec < 0) return '刚刚';
-  if (sec < 60) return `${sec} 秒前`;
-  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`;
-  if (sec < 86400) return `${Math.floor(sec / 3600)} 小时前`;
-  return `${Math.floor(sec / 86400)} 天前`;
+  if (!iso) return t('field.time.never');
+  const at = Date.parse(iso);
+  if (Number.isNaN(at)) return iso;
+  const sec = Math.round((Date.now() - at) / 1000);
+  if (sec < 0) return t('field.time.justNow');
+  if (sec < 60) return t('field.time.seconds', { n: sec });
+  if (sec < 3600) return t('field.time.minutes', { n: Math.floor(sec / 60) });
+  if (sec < 86400) return t('field.time.hours', { n: Math.floor(sec / 3600) });
+  return t('field.time.days', { n: Math.floor(sec / 86400) });
 }
 
 function fmtAbs(iso: string | null): string {
-  if (!iso) return '从未上报过';
-  const t = Date.parse(iso);
-  return Number.isNaN(t) ? iso : new Date(t).toLocaleString();
+  if (!iso) return t('field.time.neverReported');
+  return formatTime(iso);
 }
 
 /** 质量码只分「好」与「不好」两档展示：现场关心的是这个数能不能信 */
@@ -234,127 +314,176 @@ function qualityBad(q: string): boolean {
 <template>
   <div class="page">
     <div class="bar">
-      <div class="ttl">
-        <h2>现场设备</h2>
-        <p class="sub">已纳管的台账来自实例里的 @thinglinks 节点回报，带当前值与质量码</p>
+      <h2>{{ t('field.title') }}</h2>
+      <div class="tools">
+        <NSelect :value="scope" :options="scopeOptions" size="small" class="scope" :aria-label="t('field.scope.aria')"
+                 :consistent-menu-width="false" @update:value="onScopeChange" />
+        <RefreshButton :loading="manualRefreshing" :label="t('field.refresh')" @click="refreshField" />
       </div>
-      <NSelect :value="scope" :options="scopeOptions" size="small" class="scope"
-               :consistent-menu-width="false" @update:value="onScopeChange" />
     </div>
+
+    <NAlert v-if="refreshError" type="error" :bordered="false">{{ t('field.refreshFailedRetry', { error: refreshError }) }}</NAlert>
+    <NAlert v-if="instanceRefreshError" type="warning" :bordered="false">{{ instanceRefreshError }}</NAlert>
 
     <NSpin :show="loading">
       <!-- ── 已纳管 ── -->
       <div class="card">
         <div class="ch">
-          <h3>已纳管</h3>
+          <h3>{{ t('field.managed.title') }}</h3>
           <span class="hint">
-            节点主动回报，可信
+            {{ t('field.managed.hint') }}
             <FieldHelp>
-              <p>实例的流程里用了 <code>tl-device</code> / <code>tl-tag</code> /
-                <code>tl-uplink</code> 节点，设备与点位才会出现在这里 ——
-                它们是设备<b>自己报上来</b>的，所以有在线状态、当前值和质量码。</p>
-              <p>用原生 <code>modbus</code> / <code>opcua</code> / <code>s7</code> 节点采的那部分
-                <b>不在这张表里</b>，平台看不见它们的运行时数据。下面那块「未纳管」是从流程文件
-                反推出来的，只能告诉你「大概还接了这些」。</p>
-              <p>两边的数字<b>不能相加</b>：它们不是同一种东西。</p>
+              <I18nText k="field.managed.help1" tag="p">
+                <template #device><code>tl-device</code></template>
+                <template #tag><code>tl-tag</code></template>
+                <template #uplink><code>tl-uplink</code></template>
+                <template #self><b>{{ t('field.managed.help1Self') }}</b></template>
+              </I18nText>
+              <I18nText k="field.managed.help2" tag="p">
+                <template #modbus><code>modbus</code></template>
+                <template #opcua><code>opcua</code></template>
+                <template #s7><code>s7</code></template>
+                <template #notHere><b>{{ t('field.managed.help2NotHere') }}</b></template>
+              </I18nText>
+              <I18nText k="field.managed.help3" tag="p">
+                <template #noSum><b>{{ t('field.managed.help3NoSum') }}</b></template>
+              </I18nText>
             </FieldHelp>
           </span>
           <div v-if="summary" class="nums">
-            <span><b class="num">{{ summary.managed.devices }}</b> 台设备</span>
-            <span><b class="num" :class="{ warn: summary.managed.online < summary.managed.devices }">
-              {{ summary.managed.online }}</b> 台在线</span>
-            <span><b class="num">{{ summary.managed.tags }}</b> 个点位</span>
+            <I18nText k="field.managed.devices" tag="span">
+              <template #count><b class="num">{{ summary.managed.devices }}</b></template>
+            </I18nText>
+            <I18nText k="field.managed.online" tag="span">
+              <template #count><b class="num" :class="{ warn: managedOnline < summary.managed.devices }">{{ managedOnline }}</b></template>
+            </I18nText>
+            <I18nText k="field.managed.tags" tag="span">
+              <template #count><b class="num">{{ summary.managed.tags }}</b></template>
+            </I18nText>
           </div>
         </div>
 
-        <NEmpty v-if="devices.length === 0 && !loading"
-                description="还没有设备回报上来" style="padding: 30px 0">
+        <NEmpty v-if="summary && devices.length === 0 && !loading && !refreshError"
+                :description="t('field.managed.empty')" style="padding: 30px 0">
           <template #extra>
-            <p class="empty-tip">
-              在实例的流程里放 <code>tl-device</code> 注册设备、<code>tl-tag</code> 上报点位值，
-              这里就会出现台账。
-            </p>
-            <NButton size="small" @click="router.push({ name: 'instances' })">去实例页</NButton>
+            <I18nText k="field.managed.emptyTip" tag="p" class="empty-tip">
+              <template #device><code>tl-device</code></template>
+              <template #tag><code>tl-tag</code></template>
+            </I18nText>
+            <NButton size="small" @click="router.push({ name: 'instances' })">{{ t('field.managed.goInstances') }}</NButton>
           </template>
         </NEmpty>
 
         <div v-else class="list">
           <div v-for="d in devices" :key="keyOf(d)" class="dev">
-            <div class="head" @click="toggle(d)">
+            <button type="button" class="head" :aria-expanded="expanded.has(keyOf(d))"
+                    :aria-label="t(expanded.has(keyOf(d)) ? 'field.device.collapseAria' : 'field.device.expandAria', { name: d.name })" @click="toggle(d)">
               <span class="caret" :class="{ open: expanded.has(keyOf(d)) }">›</span>
-              <span class="dot" :class="{ on: d.online }"
-                    :title="d.online ? '在线' : '离线'"></span>
+              <span class="dot" :class="{ on: deviceStatus(d).online }"
+                    :title="deviceStatus(d).label" :aria-label="deviceStatus(d).label"></span>
               <span class="nm">{{ d.name }}</span>
+              <NTag v-if="deviceStatus(d).instanceUnavailable" size="tiny">
+                {{ deviceStatus(d).label }}
+              </NTag>
               <span class="mono id">{{ d.nodeId }}</span>
               <NTag v-if="d.protocol" size="tiny" round>{{ d.protocol }}</NTag>
               <span v-if="d.address" class="mono addr">{{ d.address }}</span>
-              <span v-if="!scope" class="mono inst" title="所属实例">{{ d.instanceId }}</span>
+              <span v-if="!scope" class="mono inst" :title="t('field.device.instance')">{{ d.instanceId }}</span>
               <span class="seen" :title="fmtAbs(d.lastSeen)">{{ fmtAgo(d.lastSeen) }}</span>
-            </div>
+            </button>
 
             <div v-if="expanded.has(keyOf(d))" class="tags">
+              <NButton v-if="canOperate(d.instanceId)" size="small" type="primary" secondary style="margin-bottom:12px"
+                :disabled="deviceStatus(d).instanceUnavailable" @click="acquisitionDialog?.open(d.instanceId, d.nodeId)">{{ t('field.device.editAcquisition') }}</NButton>
+              <NAlert v-if="tagErrors.get(keyOf(d))" type="error" :bordered="false">{{ t('field.device.tagErrorKept', { error: tagErrors.get(keyOf(d)) ?? '' }) }}</NAlert>
+              <NAlert v-if="deviceStatus(d).instanceUnavailable" type="default" :bordered="false" class="last-values-note">
+                {{ t('field.device.lastValuesNote', { status: deviceStatus(d).label }) }}
+              </NAlert>
               <NSpin :show="tagsBusy.has(keyOf(d)) && !tagsOf.has(keyOf(d))" size="small">
-                <NEmpty v-if="(tagsOf.get(keyOf(d)) ?? []).length === 0 && !tagsBusy.has(keyOf(d))"
-                        description="这台设备还没有点位" size="small" style="padding: 16px 0" />
-                <table v-else>
+                <NEmpty v-if="tagsOf.has(keyOf(d)) && (tagsOf.get(keyOf(d)) ?? []).length === 0 && !tagsBusy.has(keyOf(d)) && !tagErrors.has(keyOf(d))"
+                        :description="t('field.device.noTags')" size="small" style="padding: 16px 0" />
+                <div v-else class="service-selector">
+                  <NSelect :value="serviceScopes.get(keyOf(d)) ?? '*'" :options="fieldServiceOptions(tagsOf.get(keyOf(d)) ?? [])"
+                    size="small" :aria-label="t('field.device.serviceAria', { name: d.name })" @update:value="selectService(d, $event)" />
+                </div>
+                <table v-if="tagPage(d).total">
                   <thead>
-                    <tr><th>点位</th><th>标识</th><th class="r">当前值</th><th>质量</th><th>更新</th><th></th></tr>
+                    <tr><th>{{ t('field.table.point') }}</th><th class="point-id">{{ t('field.table.id') }}</th><th class="r">{{ t(deviceStatus(d).instanceUnavailable ? 'field.table.last' : 'field.table.current') }}</th><th class="point-quality">{{ t('field.table.quality') }}</th><th class="point-updated">{{ t('field.table.updated') }}</th><th class="r trend-action">{{ t('common.actions') }}</th></tr>
                   </thead>
                   <tbody>
-                    <template v-for="t in (tagsOf.get(keyOf(d)) ?? []).slice(0, TAG_LIMIT)"
-                              :key="t.tagId">
+                    <template v-for="({ value: tag }, position) in tagPage(d).items" :key="fieldTagKey(tag)">
+                    <tr v-if="position === 0 || tagPage(d).items[position - 1]?.value.serviceCode !== tag.serviceCode" class="service-group">
+                      <td colspan="6">{{ fieldServiceLabel(tag.serviceCode || '') }}</td>
+                    </tr>
                     <tr>
-                      <td>{{ t.name || t.tagId }}</td>
-                      <td class="mono muted">{{ t.tagId }}</td>
-                      <td class="r">
-                        <b class="val num">{{ fmtValue(t.lastValue) }}</b>
-                        <span v-if="t.unit" class="unit">{{ t.unit }}</span>
+                      <td class="point-name">{{ tag.name || tag.tagId }}
+                        <span v-if="tag.name && tag.name !== tag.tagId" class="compact-meta mono">{{ tag.tagId }}</span>
+                        <span class="compact-meta" :class="{ 'quality-warning': qualityBad(tag.quality) }">{{ tag.quality || 'good' }} · {{ fmtAgo(tag.lastAt) }}</span>
                       </td>
-                      <td>
-                        <NTag v-if="qualityBad(t.quality)" size="tiny" type="warning">
-                          {{ t.quality }}
+                      <td class="mono muted point-id">{{ tag.tagId }}</td>
+                      <td class="r">
+                        <FieldValue :value="tag.lastValue" />
+                        <span v-if="tag.unit" class="unit">{{ tag.unit }}</span>
+                      </td>
+                      <td class="point-quality">
+                        <NTag v-if="qualityBad(tag.quality)" size="tiny" type="warning">
+                          {{ tag.quality }}
                         </NTag>
                         <span v-else class="muted">good</span>
                       </td>
-                      <td class="muted" :title="fmtAbs(t.lastAt)">{{ fmtAgo(t.lastAt) }}</td>
-                      <td class="r">
-                        <NButton size="tiny" quaternary
-                                 @click="toggleTrend(t.instanceId, t.nodeId, t.tagId)">
-                          {{ openTag === tagKey(t.instanceId, t.nodeId, t.tagId) ? '收起' : '趋势' }}
+                      <td class="muted point-updated" :title="fmtAbs(tag.lastAt)">{{ fmtAgo(tag.lastAt) }}</td>
+                      <td class="r trend-action">
+                        <NButton size="small" type="primary" class="trend-button"
+                                 :ghost="openTag !== fieldTagKey(tag)"
+                                 :class="{ 'is-open': openTag === fieldTagKey(tag) }"
+                                 :aria-expanded="openTag === fieldTagKey(tag)"
+                                 :aria-label="t(openTag === fieldTagKey(tag) ? 'field.table.hideTrendAria' : 'field.table.showTrendAria', { service: fieldServiceLabel(tag.serviceCode || ''), tag: tag.tagId })"
+                                 @click="toggleTrend(tag)">
+                          <template #icon>
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                 stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                              <path v-if="openTag === fieldTagKey(tag)" d="m6 15 6-6 6 6" />
+                              <path v-else d="M4 4v16h16M7 14l4-4 4 3 5-7" />
+                            </svg>
+                          </template>
+                          {{ t(openTag === fieldTagKey(tag) ? 'field.table.hideTrend' : 'field.table.showTrend') }}
                         </NButton>
                       </td>
                     </tr>
-                    <tr v-if="openTag === tagKey(t.instanceId, t.nodeId, t.tagId)" class="trend">
+                    <tr v-if="openTag === fieldTagKey(tag)" class="trend">
                       <td colspan="6">
+                        <div class="trend-content">
                         <NSpin :show="histBusy" size="small">
                           <!-- 未启用要说清是配置关掉的，不是采集坏了 -->
                           <NAlert v-if="hist && !hist.enabled" type="default" :bordered="false">
-                            {{ hist.reason ?? '本部署未启用点位历史' }}
+                            {{ hist.reason ?? t('field.trend.disabled') }}
                           </NAlert>
                           <template v-else-if="hist">
                             <TrendChart :timestamps="trendData.timestamps" :series="trendData.series"
-                                        :unit="t.unit" :height="150"
-                                        empty-text="这个点位还没有历史采样" />
+                                        :unit="tag.unit" :height="150"
+                                        :empty-text="t('field.trend.empty')" />
                             <p class="hint">
-                              共 {{ hist.points.length }} 个采样点。
+                              {{ t('field.trend.samples', { count: hist.points.length }) }}
                               <template v-if="hist.oldest">
-                                全库最早一条是 {{ fmtAbs(hist.oldest) }} —— 历史按**条数**封顶
-                                （{{ hist.rows }} / {{ hist.maxRows }}），
-                                所以能看多久随点位数量浮动。
+                                <I18nText k="field.trend.oldest" :params="{ time: fmtAbs(hist.oldest), rows: hist.rows, maxRows: hist.maxRows }">
+                                  <template #byRows><b>{{ t('field.trend.byRows') }}</b></template>
+                                </I18nText>
                               </template>
-                              值没变时不重复记录，只每隔一段留一个锚点，因此曲线上的点是稀疏的。
+                              {{ t('field.trend.sparse') }}
                             </p>
                           </template>
                         </NSpin>
+                        </div>
                       </td>
                     </tr>
                     </template>
                   </tbody>
                 </table>
-                <p v-if="(tagsOf.get(keyOf(d)) ?? []).length > TAG_LIMIT" class="more">
-                  这台设备共 {{ (tagsOf.get(keyOf(d)) ?? []).length }} 个点位，
-                  上面只列了前 {{ TAG_LIMIT }} 个。
-                </p>
+                <div v-if="tagPage(d).total" class="tag-pagination">
+                  <span class="hint">{{ t('field.table.range', { from: tagPage(d).start + 1, to: tagPage(d).end, total: tagPage(d).total }) }}</span>
+                  <NPagination v-if="tagPage(d).pageCount > 1" :page="tagPage(d).page" :page-count="tagPage(d).pageCount" :page-slot="5"
+                    size="small" :aria-label="t('field.table.paginationAria', { name: d.name })" @update:page="selectTagPage(d, $event)" />
+                </div>
               </NSpin>
             </div>
           </div>
@@ -364,28 +493,34 @@ function qualityBad(q: string): boolean {
       <!-- ── 未纳管 ── -->
       <div class="card probe">
         <div class="ch">
-          <h3>未纳管</h3>
+          <h3>{{ t('field.probe.title') }}</h3>
           <span class="hint">
-            从流程文件反推，尽力而为
+            {{ t('field.probe.hint') }}
             <FieldHelp>
-              <p>解析这台实例的 <code>flows.json</code>，把你用原生
-                <code>modbus</code> / <code>opcua</code> / <code>s7</code> 节点接的设备
-                <b>尽量</b>认出来。</p>
-              <p>它<b>拿不到运行时数据</b>：没有当前值、没有质量码、也不知道在不在线 ——
-                那些只有 @thinglinks 节点回报的设备才有。</p>
-              <p>而且<b>可能漏</b>：用 function 节点动态拼地址的，这里认不出来。
-                所以它只能用来对照「我还接了什么没纳管」，不能当台账用。</p>
+              <I18nText k="field.probe.help1" tag="p">
+                <template #file><code>flows.json</code></template>
+                <template #modbus><code>modbus</code></template>
+                <template #opcua><code>opcua</code></template>
+                <template #s7><code>s7</code></template>
+                <template #best><b>{{ t('field.probe.help1Best') }}</b></template>
+              </I18nText>
+              <I18nText k="field.probe.help2" tag="p">
+                <template #noRuntime><b>{{ t('field.probe.help2NoRuntime') }}</b></template>
+              </I18nText>
+              <I18nText k="field.probe.help3" tag="p">
+                <template #mayMiss><b>{{ t('field.probe.help3MayMiss') }}</b></template>
+              </I18nText>
             </FieldHelp>
           </span>
           <div class="acts">
             <NButton size="tiny" :loading="probing" :disabled="!scope" @click="runProbe">
-              {{ probe ? '重新探测' : '探测这台实例' }}
+              {{ t(probe ? 'field.probe.rerun' : 'field.probe.run') }}
             </NButton>
           </div>
         </div>
 
         <NAlert v-if="!scope" type="default" :bordered="false" size="small">
-          探测要读某一台实例的流程文件，请先在右上角选定实例。
+          {{ t('field.probe.needScope') }}
         </NAlert>
 
         <template v-else>
@@ -395,23 +530,23 @@ function qualityBad(q: string): boolean {
           </NAlert>
 
           <p v-if="!probe && !probing && !probeNote" class="idle">
-            还没探测过。点上面的按钮看看这台实例里还接了哪些没纳管的设备。
+            {{ t('field.probe.idle') }}
           </p>
 
           <template v-if="probe">
             <NEmpty v-if="probe.devices.length === 0 && probe.unrecognized.length === 0"
-                    description="没认出任何原生南向节点" size="small" style="padding: 22px 0" />
+                    :description="t('field.probe.none')" size="small" style="padding: 22px 0" />
 
             <div v-if="probe.devices.length > 0" class="ptable">
               <table>
                 <thead>
-                  <tr><th>设备</th><th>协议</th><th>地址</th><th>点位</th><th>节点类型</th></tr>
+                  <tr><th>{{ t('field.probe.device') }}</th><th>{{ t('field.probe.protocol') }}</th><th>{{ t('field.probe.address') }}</th><th>{{ t('field.probe.points') }}</th><th>{{ t('field.probe.nodeType') }}</th></tr>
                 </thead>
                 <tbody>
                   <tr v-for="d in probe.devices" :key="d.nodeId">
                     <td>
                       {{ d.name || d.nodeId }}
-                      <NTag size="tiny" round type="warning" class="unmanaged">未纳管</NTag>
+                      <NTag size="tiny" round type="warning" class="unmanaged">{{ t('field.probe.unmanaged') }}</NTag>
                     </td>
                     <td class="mono">{{ d.protocol }}</td>
                     <td class="mono muted">{{ d.address }}</td>
@@ -422,15 +557,14 @@ function qualityBad(q: string): boolean {
               </table>
             </div>
 
-            <p v-if="orphanTags.length > 0" class="note">
-              另有 <b class="num">{{ orphanTags.length }}</b> 个点位节点没认出归属设备
-              （多半是 OPC UA 的 Item 直接挂在客户端上）。
-            </p>
+            <I18nText v-if="orphanTags.length > 0" k="field.probe.orphans" tag="p" class="note">
+              <template #count><b class="num">{{ orphanTags.length }}</b></template>
+            </I18nText>
 
             <div v-if="probe.unrecognized.length > 0" class="unknown">
-              <p class="note">
-                还见到这些<b>认不出</b>的节点类型 —— 它们背后可能也接着设备，平台看不懂：
-              </p>
+              <I18nText k="field.probe.unrecognized" tag="p" class="note">
+                <template #bold><b>{{ t('field.probe.unrecognizedBold') }}</b></template>
+              </I18nText>
               <div class="chips">
                 <NTag v-for="u in probe.unrecognized" :key="u.type" size="small" round>
                   <span class="mono">{{ u.type }}</span>
@@ -442,15 +576,16 @@ function qualityBad(q: string): boolean {
         </template>
       </div>
     </NSpin>
+    <AcquisitionDialog ref="acquisitionDialog" @updated="refreshField" />
   </div>
 </template>
 
 <style scoped>
 .page { display: flex; flex-direction: column; gap: 18px; }
-.bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
-.bar h2 { margin: 0; font-size: 23px; font-weight: 650; letter-spacing: -.02em; color: var(--primary); }
-.bar .sub { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
-.scope { min-width: 200px; }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.bar h2 { margin: 0; font-size: var(--fs-xl); font-weight: 600; }
+.tools { display: flex; align-items: center; gap: 8px; }
+.scope { width: 220px; }
 
 .card {
   background: var(--surface); border-radius: var(--r); box-shadow: var(--shadow);
@@ -459,10 +594,10 @@ function qualityBad(q: string): boolean {
 /* 未纳管那块整体压一档，视觉上就不会被读成和上面同级的台账 */
 .card.probe { margin-top: 18px; background: var(--sidebar); }
 .ch { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-.ch h3 { margin: 0; font-size: 15px; font-weight: 650; }
-.hint { font-size: 11.5px; color: var(--muted); }
-.nums { margin-left: auto; display: flex; gap: 16px; font-size: 12.5px; color: var(--text-2); }
-.nums b { font-size: 15px; font-weight: 650; color: var(--text); margin-right: 3px; }
+.ch h3 { margin: 0; font-size: var(--fs-lg); font-weight: 600; }
+.hint { font-size: var(--fs-xs); color: var(--muted); }
+.nums { margin-left: auto; display: flex; gap: 16px; font-size: var(--fs-sm); color: var(--text-2); }
+.nums b { font-size: var(--fs-lg); font-weight: 600; color: var(--text); margin-right: 3px; }
 .nums b.warn { color: var(--warning); }
 .acts { margin-left: auto; }
 
@@ -471,10 +606,12 @@ function qualityBad(q: string): boolean {
 .dev:last-child { border-bottom: none; }
 .head {
   display: flex; align-items: center; gap: 10px; padding: 10px 0;
+  width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left;
   cursor: pointer; user-select: none;
 }
 .head:hover { background: var(--hover); }
-.caret { color: var(--muted); transition: transform .15s; font-size: 15px; line-height: 1; }
+.head:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.caret { color: var(--muted); transition: transform .15s; font-size: var(--fs-lg); line-height: 1; }
 .caret.open { transform: rotate(90deg); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
 .dot.on { background: var(--success); }
@@ -482,21 +619,30 @@ function qualityBad(q: string): boolean {
 .id { color: var(--text-2); }
 .addr { color: var(--muted); }
 .inst { color: var(--muted); margin-left: 4px; }
-.seen { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.seen { margin-left: auto; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
 
 .tags { padding: 4px 0 14px 26px; }
+.last-values-note { margin-bottom: 10px; }
+.service-selector { max-width: 420px; margin: 8px 0 12px; }
+.service-group td { color: var(--primary); font-weight: 600; background: var(--sidebar); }
+.tag-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0; }
+.trend-action { width: 1%; white-space: nowrap; }
+.compact-meta { display: none; }
+.trend-button { min-width: 104px; }
+.trend-button:not(.is-open) { background: rgba(var(--primary-glow), .06); }
+.trend-button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.trend-content { contain: inline-size; }
 .trend > td { padding: 10px 6px 14px; }
-.trend .hint { margin: 8px 0 0; font-size: 12px; color: var(--text-3); line-height: 1.7; }
-.more, .note, .idle { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
-.empty-tip { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
+.trend .hint { margin: 8px 0 0; font-size: var(--fs-xs); color: var(--text-3); line-height: 1.7; }
+.more, .note, .idle { margin: 10px 0 0; font-size: var(--fs-xs); color: var(--muted); }
+.empty-tip { margin: 0 0 10px; font-size: var(--fs-sm); color: var(--muted); }
 
 table { border-collapse: collapse; width: 100%; }
 th, td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--border); }
-thead th { font-size: 11.5px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
+thead th { font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); white-space: nowrap; }
 tbody tr:last-child td { border-bottom: none; }
 .r { text-align: right; }
-.val { font-weight: 650; }
-.unit { margin-left: 4px; font-size: 11.5px; color: var(--muted); }
+.unit { margin-left: 4px; font-size: var(--fs-xs); color: var(--muted); }
 .muted { color: var(--muted); }
 
 .ptable { overflow-x: auto; }
@@ -510,5 +656,14 @@ tbody tr:last-child td { border-bottom: none; }
 @media (max-width: 700px) {
   .addr, .inst { display: none; }
   .nums { width: 100%; margin-left: 0; }
+  .tags { padding-left: 0; }
+  .tags .point-id, .tags .point-quality, .tags .point-updated { display: none; }
+  .tags th, .tags td { padding-left: 4px; padding-right: 4px; }
+  .point-name { overflow-wrap: anywhere; }
+  .compact-meta { display: block; font-size: var(--fs-xs); color: var(--muted); }
+  .compact-meta.quality-warning { color: var(--warning); }
+  .head { flex-wrap: wrap; gap: 6px; }
+  .head .id { overflow-wrap: anywhere; }
+  .trend-button { min-width: 96px; }
 }
 </style>

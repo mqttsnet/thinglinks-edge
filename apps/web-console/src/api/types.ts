@@ -16,6 +16,9 @@ export interface SetupState {
   expired: boolean;
   /** 窗口剩余秒数；0 表示不限时 */
   expiresInSec: number;
+  /** 浏览器首次设置时，页面必须额外提交安装口令。 */
+  requiresInstallToken?: boolean;
+  installTokenConfigured?: boolean;
 }
 
 // ── 系统设置与两步验证 ────────────────────────────────
@@ -28,6 +31,7 @@ export interface SystemSettings {
   updateCheckEnabled: boolean;
   updatedAt: string;
   updatedBy: string;
+  revision: string;
 }
 
 export interface SettingsView {
@@ -79,6 +83,17 @@ export interface Instance {
   state: string;
   running: boolean;
   openUrl: string;
+}
+
+export interface DeviceHttpBinding {
+  id: string;
+  instanceId: string;
+  targetPath: string;
+  deviceId: string;
+  enabled: boolean;
+  maxBodyBytes: number;
+  rateLimitPerMinute: number;
+  requiresRebind?: boolean;
 }
 
 export interface ContainerHealth {
@@ -163,6 +178,7 @@ export interface CreateInstanceBody {
   imageTag: string;
   memoryMb: number;
   cpus: number;
+  editorPassword?: string;
   /**
    * 端口映射表，一行一条；不需要设备直连时传空数组。
    *
@@ -219,6 +235,7 @@ export interface NodeSearchHit {
 
 /** 点位历史的一段 */
 export interface TagHistory {
+  serviceCode: string;
   /**
    * 本部署有没有开点位历史。false 时 points 必为空，界面要说明「未启用」
    * 而不是画一张空图 —— 空图会让人以为是采集坏了。
@@ -341,11 +358,19 @@ export interface TlsConfigInput {
 /** 连接状态。`unconfigured`/`disabled` 是「没配」与「配了但关着」，不要混为 offline */
 export type CloudState = 'unconfigured' | 'disabled' | 'offline' | 'connecting' | 'online';
 
+/** Edge 的固定平台归属独立于连接凭据；解除连接后仍保留。 */
+export interface CloudTenantView {
+  tenantId: string | null;
+  bound: boolean;
+  source: 'unconfigured' | 'manual' | 'legacy' | 'unresolved';
+}
+
 /**
  * 后端回的配置**永远不含明文密钥**，只用 secretsSet 说明某项设没设。
  * 前端据此显示「已设置，留空表示不修改」。
  */
 export interface CloudConfigView {
+  tenantId: string;
   enabled: boolean;
   brokerUrl: string;
   clientId: string;
@@ -375,6 +400,7 @@ export interface CloudConfigView {
 }
 
 export interface CloudStatus {
+  tenantId: string | null;
   state: CloudState;
   configured: boolean;
   brokerUrl: string;
@@ -395,8 +421,22 @@ export interface CloudStatus {
   failed: number;
 }
 
+export interface CloudPresenceDiagnostic {
+  deviceId: string;
+  desiredStatus: 'ONLINE' | 'OFFLINE' | null;
+  confirmedStatus: 'ONLINE' | 'OFFLINE' | null;
+  confirmedAt: string | null;
+  failures: number;
+  nextAttemptAt: string | null;
+  observed: number;
+  sourceConflict: boolean;
+  sources: { instanceId: string; state: boolean | null; activity: number }[];
+  lastError: string;
+}
+
 /** 保存请求。密钥字段留 undefined 表示不修改，传空串才是清空 */
 export interface CloudConfigInput {
+  tenantId: string;
   enabled: boolean;
   brokerUrl: string;
   clientId: string;
@@ -418,6 +458,14 @@ export interface CloudConfigInput {
 }
 
 /** 字段与 Manager 的 Spool.metrics() 一一对应，不要另起名字 */
+export interface SpoolCorruption {
+  segment: number;
+  offset: number;
+  reason: string;
+  segmentBytes: number;
+  detectedAt: string;
+}
+
 export interface SpoolMetrics {
   pending: number;
   bytes: number;
@@ -430,6 +478,12 @@ export interface SpoolMetrics {
   droppedNewest: number;
   rejected: number;
   replayed: number;
+  /** 新 Manager 必回；允许旧版响应缺省。损坏时待补传数不代表全部原始数据。 */
+  corruption?: SpoolCorruption | null;
+  lastReplayError?: string;
+  lastAppendError?: string;
+  lastFlushError?: string;
+  writeHealth?: 'unknown' | 'healthy' | 'failed';
 }
 
 // ── 数据面：微批与积压（B4/B5）──────────────────────────────
@@ -481,6 +535,8 @@ export interface UserRecord {
   role: string;
   disabled: boolean;
   mustChangePassword: boolean;
+  /** 是否已开启两步验证；旧版 Manager 不返回 */
+  totpEnabled?: boolean;
   createdAt: string;
 }
 
@@ -527,6 +583,8 @@ export interface BackupInspect {
 //     没有运行时数据。界面必须标「未纳管」，两边的数字也不许相加。
 
 export interface FieldDeviceRecord {
+  /** Present for templates with ordered per-collector observations. */
+  presenceState?: 'online' | 'offline' | 'unknown';
   instanceId: string;
   nodeId: string;
   name: string;
@@ -542,6 +600,8 @@ export interface FieldDeviceRecord {
 export interface FieldTagRecord {
   instanceId: string;
   nodeId: string;
+  /** Empty means a legacy record whose service was not recorded. */
+  serviceCode: string;
   tagId: string;
   name: string;
   unit: string;
@@ -636,10 +696,132 @@ export interface DiagProbeResponse {
   note: string;
 }
 
+// ── 自动诊断（C3）─────────────────────────────────────────────
+
+export type DiagnosisScope =
+  | { kind: 'manager' }
+  | { kind: 'instance'; instanceId: string }
+  | { kind: 'device'; instanceId: string; nodeId: string };
+
+export interface DiagnosisFinding {
+  ruleId: string;
+  category: 'instance' | 'nodes' | 'network' | 'cloud' | 'storage' | 'field' | 'host';
+  severity: 'critical' | 'warning' | 'info';
+  confidence: 'high' | 'medium' | 'low';
+  scope: DiagnosisScope;
+  title: string;
+  cause: string;
+  evidence: Array<{ text: string; excerpt?: string }>;
+  steps: string[];
+  /** 仓库 docs/ 下的文档路径 */
+  docs?: string;
+  /** 被这条根因解释掉的症状 */
+  effects: Array<{ ruleId: string; scope: DiagnosisScope; title: string }>;
+}
+
+export interface DiagnosisReport {
+  generatedAt: string;
+  locale: 'zh-CN' | 'en-US';
+  findings: DiagnosisFinding[];
+  gaps: Array<{ item: string; reason: string }>;
+  checked: { rules: number; instances: number };
+}
+
 // ── 流程模板（T4.6）──────────────────────────────────────────
+
+export type TemplateCategory = 'industrial' | 'network' | 'building' | 'power' | 'environment' | 'custom';
+export type TemplateDeployMode = 'append' | 'replace';
+export interface ModbusReadConnection {
+  host: string;
+  port: number;
+  /** Sent only for RTU over TCP; omitted means Modbus-TCP. */
+  framing?: 'rtu-over-tcp';
+  unitId: number;
+  registerType: 'HoldingRegister' | 'InputRegister';
+  address: number;
+  quantity: number;
+  clientTimeout: number;
+  reconnectTimeout: number;
+}
+export interface ProtocolDiagnosticTask {
+  id: string;
+  instanceId: string;
+  protocol: 'modbus-tcp';
+  state: 'preparing' | 'connecting' | 'reading' | 'succeeded' | 'failed' | 'cancelled' | 'cleanup-required';
+  deadline: number;
+  cleanup: 'pending' | 'done' | 'failed';
+  connection: ModbusReadConnection;
+  createdAt?: number;
+  finishedAt?: number;
+  result?: { registers: number[]; hex: string; durationMs: number };
+  error?: { code: string; message: string };
+}
+/** One-shot protocol diagnostics; raw samples are not Cloud reception evidence. */
+/** template: a native template's own read state machine, run once with its deployment parameters. */
+export type SampleProtocol = 's7' | 'opcua' | 'modbus-points' | 'template';
+export interface ProtocolReadTask {
+  id: string; instanceId: string; protocol: SampleProtocol | 'modbus-tcp';
+  state: ProtocolDiagnosticTask['state']; cleanup: ProtocolDiagnosticTask['cleanup']; deadline: number;
+  connection: Record<string, unknown> | ModbusReadConnection; createdAt?: number; finishedAt?: number;
+  error?: { code: string; message: string };
+  result?: { durationMs: number; registers?: number[]; hex?: string; points?: ProtocolReadPoint[];
+    blocks?: { unitId: number; functionCode: number | string; address: number; values: (number | boolean)[] }[];
+    /** Modbus 点表中设备以异常码回复的读取块 */
+    failures?: { unitId: number; functionCode: number | string; address: number; quantity: number; exception: number }[];
+    summary?: { good: number; bad: number; unread: number } };
+}
+/** good 有读数；bad 设备对该点给出明确错误；unread 本轮因同批其他点被拒而未读到 */
+export type ProtocolReadQuality = 'good' | 'bad' | 'unread';
+export interface ProtocolReadPoint {
+  source: string; dataType: string; raw?: unknown; quality: ProtocolReadQuality | string; pointIndex?: number; unitId?: number; functionCode?: number | string;
+  error?: { code: 'address' | 'access' | 'type' | 'device' | string; detail: string };
+}
+export interface ModbusPointPlan {
+  points: Record<string, unknown>[];
+  groups: { id: string; index: number; unitId: number; fc: number; intervalMs: number; blocks: { index: number; address: number; quantity: number; pointIndexes: number[] }[] }[];
+}
+export interface TemplateRequirement { module: string; version: string; nodeTypes: string[] }
+export interface TemplateParameter {
+  preserveWhitespace?: boolean;
+  /** Current capability restriction; an enabled legacy boolean may only be turned off. */
+  disabledReason?: string;
+  group?: 'device' | 'cloud' | 'points' | 'commands' | 'advanced';
+  visibleWhen?: { key: string; value: unknown };
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'select' | 'boolean' | 'table';
+  required?: boolean;
+  default?: unknown;
+  description?: string;
+  min?: number;
+  max?: number;
+  options?: { label: string; value: string | number }[];
+  columns?: TemplateParameter[];
+}
+export interface TemplateMetadataInput {
+  name: string;
+  description?: string;
+  category?: TemplateCategory;
+  protocols?: string[];
+}
+export interface TemplateApplyOptions {
+  trackAcquisition?: boolean;
+  expectedRevision?: string;
+  mode?: TemplateDeployMode;
+  parameters?: Record<string, unknown>;
+}
 
 /** 模板元信息。列表接口只回这些，**不含 flows** —— 一个模板可能几百 KB */
 export interface FlowTemplate {
+  origin?: 'builtin' | 'custom';
+  derivedFrom?: { templateId: string; revision: string };
+  category?: TemplateCategory;
+  protocols?: string[];
+  revision?: string;
+  requirements?: TemplateRequirement[];
+  parameters?: TemplateParameter[];
+  parameterValues?: Record<string, unknown>;
+  notes?: string[];
   id: string;
   name: string;
   description: string;
@@ -655,6 +837,8 @@ export interface FlowTemplate {
   createdBy: string;
   createdAt: string;
 }
+
+export interface FlowTemplateDetail extends FlowTemplate { flows: unknown[] }
 
 /** 套用前的兼容性结论 */
 export interface CompatResult {
@@ -672,6 +856,11 @@ export interface CompatResult {
 
 /** 试算（dryRun）结果：只查不动 */
 export interface ApplyPreview {
+  modelChecked?: boolean;
+  revision?: string;
+  mode?: TemplateDeployMode;
+  deployable?: boolean;
+  dependencyIssues?: string[];
   dryRun: true;
   nodeCount: number;
   tabCount: number;
@@ -683,6 +872,10 @@ export interface ApplyPreview {
 
 /** 真正套用之后的结果 */
 export interface ApplyResult {
+  modelChecked?: boolean;
+  mode?: TemplateDeployMode;
+  deployable?: boolean;
+  dependencyIssues?: string[];
   applied: true;
   deployStatus: number;
   nodeCount: number;
@@ -701,6 +894,8 @@ export interface ReplayProgress {
   etaSec: number | null;
   running: boolean;
   reason: string;
+  /** 稳定原因码，界面据此翻译；旧版 Manager 没有这个字段 */
+  reasonCode?: string;
 }
 
 /**
@@ -783,6 +978,8 @@ export interface ImportResult {
 
 /** 一条节点在合规意义上的判定 */
 export type NodeCompliance = 'builtin' | 'platform' | 'approved' | 'unapproved';
+export type NodeInventorySource = 'builtin' | 'raw' | 'npm' | 'mixed' | 'unknown';
+export type NodeInventoryHealth = 'healthy' | 'conflict' | 'failed';
 
 export interface InventoryItem {
   module: string;
@@ -791,6 +988,11 @@ export interface InventoryItem {
   types: string[];
   enabled: boolean;
   compliance: NodeCompliance;
+  /** Manager 根据 node set 聚合的来源，不从可选 file 字段推断。 */
+  source?: NodeInventorySource;
+  /** Node-RED Admin API 的加载证据；旧 Manager 可不提供，前端必须如实降级。 */
+  health?: NodeInventoryHealth;
+  errors?: string[];
 }
 
 export interface InstanceInventory {
@@ -800,6 +1002,45 @@ export interface InstanceInventory {
   reason: string;
   modules: InventoryItem[];
   unapproved: number;
+  /** 当前 Manager 聚合出的实例级健康度；读不到实例时保持未提供。 */
+  health?: NodeInventoryHealth;
+  /** 冲突的节点类型及其全部 owner，按类型与 owner 字典序稳定排序。 */
+  conflicts?: Array<{ type: string; owners: string[] }>;
+}
+
+/** 平台节点包迁移的持久化事务阶段；与 Manager 的 NodeMigrationState 一一对应。 */
+export type PlatformMigrationPhase =
+  | 'idle'
+  | 'preparing'
+  | 'checkpointed'
+  | 'staged'
+  | 'cutover'
+  | 'verifying'
+  | 'pending_start_verification'
+  | 'rolling_back'
+  | 'committed'
+  | 'rolled_back'
+  | 'rolled_back_dirty'
+  | 'manual_required';
+
+/** 只有此受控枚举能进入迁移状态响应，绝不回显底层异常或检查点路径。 */
+export type PlatformMigrationErrorCode =
+  | 'none'
+  | 'preflight'
+  | 'checkpoint'
+  | 'install'
+  | 'cutover'
+  | 'verification'
+  | 'rollback'
+  | 'compensation'
+  | 'state-inconsistent';
+
+export interface PlatformNodeMigration {
+  instanceId: string;
+  phase: PlatformMigrationPhase;
+  runtimeMode: 'legacy' | 'npm';
+  platformVersion: string;
+  error: PlatformMigrationErrorCode;
 }
 
 /** 下发策略到某台实例的结果。逐台给，一台失败不影响其余 */
@@ -810,3 +1051,116 @@ export interface ApplyPolicyResult {
   restarted: boolean;
   error: string;
 }
+
+// Protocol component catalogue; availability, package policy and runtime loading are distinct evidence.
+export interface ProtocolPackageStatus extends TemplateRequirement {
+  packagePresent: boolean;
+  integrityValid: boolean;
+  approval: 'exact' | 'unrestricted' | 'other' | 'missing';
+  installedVersion: string | null;
+  installation: 'not-inspected' | 'not-observed' | 'version-mismatch' | 'installed';
+  loaded: boolean | null;
+  missingNodeTypes: string[];
+}
+export interface ProtocolComponentStatus {
+  id: string;
+  name: string;
+  category: string;
+  status: 'available' | 'blocked' | 'extension';
+  description: string;
+  notes: string[];
+  requirements: TemplateRequirement[];
+  builtinNodeTypes: string[];
+  packages: ProtocolPackageStatus[];
+  ready: boolean | null;
+  blockers: string[];
+}
+export interface InstanceProtocolStatus {
+  instanceId: string;
+  inspected: boolean;
+  inspectionError?: string;
+  protocols: ProtocolComponentStatus[];
+}
+
+/** Product model values read from ThingLinks; these do not prove a device's bound version. */
+export interface CloudModelParameter {
+  parameterCode: string;
+  parameterName?: string;
+  datatype?: string;
+  required?: string | number | boolean;
+  min?: string | number;
+  max?: string | number;
+}
+export interface CloudModelCommand {
+  commandCode: string;
+  commandName?: string;
+  requests?: CloudModelParameter[];
+  responses?: CloudModelParameter[];
+}
+export interface CloudModelProperty {
+  propertyCode: string;
+  propertyName?: string;
+  datatype?: string;
+  unit?: string;
+  method?: string;
+}
+export interface CloudModelService {
+  serviceCode: string;
+  serviceName?: string;
+  properties?: CloudModelProperty[];
+  commands?: CloudModelCommand[];
+}
+export interface CloudProductModel {
+  productIdentification?: string;
+  productName?: string;
+  services?: CloudModelService[];
+}
+export interface CloudModelQuery {
+  productIdentification?: string;
+  versionNo?: string;
+  serviceCodes?: string[];
+}
+export interface CloudModelQueryResult { model: CloudProductModel; versionNo?: string; pages: number }
+
+/** Device executor evidence and MQTT response delivery remain independent. */
+export interface EdgeCommandRecord {
+  modelChecked?: boolean;
+  id: string | number;
+  mid: number | string;
+  gatewayId: string;
+  instanceId: string;
+  consumerId: string;
+  deviceIdentification: string;
+  serviceCode: string;
+  cmd: string;
+  params: Record<string, unknown>;
+  status: 'queued' | 'leased' | 'succeeded' | 'failed' | 'rejected' | 'unknown';
+  result: Record<string, unknown> | null;
+  error: string;
+  createdAt: string;
+  completedAt: string | null;
+  replyPending: boolean;
+  replyAttempts: number;
+  replyError: string;
+}
+
+/** 设备编码归属：上云的数据、在线状态与命令声明只认获授权的实例 */
+export type DeviceIdentityUse = 'uplink' | 'presence' | 'binding';
+export interface DeviceIdentityGrant {
+  instanceId: string;
+  /** auto：第一次上云时自动归属；migration：升级时按已有数据补的；admin：管理员授权 */
+  source: 'auto' | 'migration' | 'admin';
+  grantedBy: string;
+  grantedAt: string;
+}
+export interface DeviceIdentityEntry { nodeId: string; instances: DeviceIdentityGrant[] }
+export interface DeviceIdentityConflict {
+  nodeId: string;
+  instanceId: string;
+  owners: string[];
+  use: DeviceIdentityUse;
+  count: number;
+  firstAt: string;
+  lastAt: string;
+}
+export interface DeviceIdentityOverview { identities: DeviceIdentityEntry[]; conflicts: DeviceIdentityConflict[] }

@@ -17,9 +17,22 @@
 # 若跟着目标架构走就要全程 QEMU 模拟，实测慢一个数量级。这里能这么干是因为构建产物
 # 与架构无关：全是 JS，唯一的原生模块 better-sqlite3 v13 在 tarball 里自带
 # linuxmusl-arm64 / linuxmusl-x64 等各平台 .node，运行期才按当前平台挑。
-FROM --platform=$BUILDPLATFORM node:24.19.0-alpine AS builder
+FROM --platform=$BUILDPLATFORM node:24.19.0-alpine AS build-base
 WORKDIR /repo
-RUN corepack enable
+# pack-nodes.sh 使用 Bash 数组并按 lock 的 resolved 地址下载原始 tarball。
+# 两个工具只属于构建链，不带进 runtime，避免扩大线上镜像的工具面。
+RUN apk add --no-cache bash curl && corepack enable
+
+# ── 协议离线包下载阶段 ──────────────────────────────────────
+# 只依赖固定锁文件与下载脚本：改源码不会让三百多个协议包重新下载，锁文件变化时才重跑。
+# 这里只按 lock 的完整性摘要下载；目录 pin 核对、https 来源要求与打包仍由构建阶段的
+# prepare-protocol-seed 完成，它会逐个复用这里的档案（摘要不符则重新下载）。
+FROM build-base AS protocol-archives
+COPY scripts/protocol-seed/archives.mjs scripts/protocol-seed/archives.mjs
+COPY scripts/protocol-seed/package-lock.json scripts/protocol-seed/package-lock.json
+RUN node scripts/protocol-seed/archives.mjs --cache /protocol-cache
+
+FROM build-base AS builder
 
 # 先只拷依赖清单，依赖层可跨代码改动复用
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -34,6 +47,10 @@ COPY tsconfig.base.json ./
 COPY apps/manager apps/manager
 COPY apps/web-console apps/web-console
 COPY packages packages
+COPY scripts/pack-nodes.sh scripts/pack-nodes.sh
+COPY scripts/prepare-protocol-seed.mjs scripts/prepare-protocol-seed.mjs
+COPY scripts/protocol-seed/archives.mjs scripts/protocol-seed/archives.mjs
+COPY scripts/protocol-seed/package-lock.json scripts/protocol-seed/package-lock.json
 RUN pnpm --filter @thinglinks-edge/manager build
 # 控制台按相对路径构建（base: './'），挂载前缀由 Manager 运行期注入 <base href>
 RUN pnpm --filter @thinglinks-edge/web-console build
@@ -55,6 +72,22 @@ RUN pnpm --filter @thinglinks-edge/manager deploy --legacy --prod --ignore-scrip
 RUN find /out/node_modules/.pnpm -path '*/better-sqlite3/prebuilds/*.node' \
       ! -name 'linuxmusl-*' -delete
 
+# 固定平台包必须是 registry 发布的原始 tarball，不能从 workspace 重打包。
+# expectation 同时证明依赖闭包包含 Edge/common，并锁死最终进入镜像的字节。
+RUN bash ./scripts/pack-nodes.sh \
+      --out /out/npm-seed \
+      --expect '@mqttsnet/thinglinks-edge-nodes@0.0.1=sha512-NKsIKyUHNyB+xuXNpCrOqzEYbYflEFeXqC/IgjM2/+AzktSTb7+TZFBWHoqp9FjLDX2crpoah6gn8n+Uy32AkA==' \
+      --expect '@mqttsnet/thinglinks-node-red-common@0.0.1=sha512-T6QN9RlBF0qbvujaAKNY81BjrcIdbqeqFkLfQsGuKHI8UY2cgad9prF8xUC5n4BbHbNJ7ftBmSBkj+IEZvTJWQ==' \
+      '@mqttsnet/thinglinks-edge-nodes@0.0.1'
+
+# 协议组件只随 Manager 提供离线安装包；不自动批准，也不装入每台实例。
+# 完整锁文件包含可选原生依赖，准备器逐个校验原始 tarball。
+# 档案来自上面的下载阶段（已缓存时不联网），准备器的默认缓存目录即 dist-nodes/.protocol-cache。
+COPY --from=protocol-archives /protocol-cache dist-nodes/.protocol-cache
+RUN node --experimental-strip-types scripts/prepare-protocol-seed.mjs --out /out/protocol-seed
+RUN cp /out/protocol-seed/*.tgz /out/npm-seed/ && \
+    cp /out/protocol-seed/protocol-seed-manifest.json /out/npm-seed/
+
 # 使用者变更说明（vX.Y.Z.zh-CN.md）随镜像走：升级后控制台要弹一次。
 # 刻意放在所有 RUN **之后**：没有任何构建步骤读它，而发版前改文案是常事 ——
 # 排在源码之前的话，动一个字就会让 pnpm build 与 deploy 全部重跑。
@@ -75,7 +108,7 @@ LABEL org.opencontainers.image.title="ThingLinks Edge Manager" \
 # alpine 不自带时区数据库。Node 自己带 ICU，所以**程序写出的时间戳本来就是对的**，
 # 但容器里的 date、ls、日志文件 mtime 这些走 libc 的东西会显示 UTC ——
 # 现场 docker exec 进来排障时，看到 UTC 会误判成时区没生效。装上 2MB 的 tzdata 消除歧义。
-RUN apk add --no-cache tzdata
+RUN apk add --no-cache tzdata iptables iproute2 nftables
 
 # LISTEN_ADDR 在容器内取 0.0.0.0：进程默认只监听回环是宿主部署的安全默认，
 # 容器里那样会让 -p 映射失效，暴露面由端口发布策略控制。
@@ -106,9 +139,13 @@ COPY --from=builder /out/node_modules ./node_modules
 COPY --from=builder /out/dist ./dist
 COPY --from=builder /out/package.json ./package.json
 COPY --from=builder /repo/apps/web-console/dist ./web
+COPY --from=builder /out/npm-seed ./npm-seed
 # @thinglinks 节点集：创建实例时整份拷进实例数据目录，由 nodesDir 加载
 COPY --from=builder /repo/packages/thinglinks-nodes ./nodes
 COPY --from=builder /repo/changelogs ./changelogs
+# 与镜像一起交付准确匹配的部署文件，现场不需要克隆源码或另找下载地址。
+# docker run --rm --entrypoint cat mqttsnet/thinglinks-edge:1.0.1 /app/docker-compose.yml
+COPY docker-compose.yml ./docker-compose.yml
 
 # 非 root 运行（04-安全设计 第 96 行）。node 镜像自带 uid/gid 1000 的 node 用户。
 # 访问宿主 docker.sock 另需把容器加入 socket 所属组（compose 里的 group_add），

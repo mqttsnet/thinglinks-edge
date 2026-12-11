@@ -9,14 +9,15 @@
  * 由固定模板生成最终配置，并在下发前二次校验。
  */
 
+import { createHash } from 'node:crypto';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { registryEnv } from '../nodes/policy.ts';
-
-export class SpecError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'SpecError';
-  }
-}
+import {
+  SpecError, INSTANCE_USER, INSTANCE_TMPFS, INSTANCE_LOG_CONFIG,
+  assertContainerIsolation, assertManagedDataDirectory, assertDedicatedNetwork,
+} from './container-isolation.ts';
+export { SpecError } from './container-isolation.ts';
+import { networkBootstrapEntrypoint, INSTANCE_STARTUP_ENV, INSTANCE_IPV6_SYSCTLS } from './network-bootstrap.ts';
 
 export interface PortBinding {
   /** 宿主端口 */
@@ -99,6 +100,46 @@ export function assertValidSpec(spec: InstanceSpec, portRange: { min: number; ma
 }
 
 export const containerName = (id: string) => `tle-nr-${id}`;
+export const BOOTSTRAP_TX_LABEL = 'com.mqttsnet.thinglinks-edge.bootstrap-tx';
+export const MIGRATION_TX_LABEL = 'com.mqttsnet.thinglinks-edge.migration-tx';
+export const MIGRATION_PROBE_LABEL = 'com.mqttsnet.thinglinks-edge.migration-probe';
+const BOOTSTRAP_TX_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const IMMUTABLE_IMAGE_ID = /^sha256:[a-f0-9]{64}$/;
+
+export function assertImmutableImageId(imageId: string): void {
+  if (!IMMUTABLE_IMAGE_ID.test(imageId)) {
+    throw new SpecError('不可变镜像 ID 必须是 sha256: 后跟 64 位小写十六进制');
+  }
+}
+
+function assertTxId(txId: string): void {
+  if (!BOOTSTRAP_TX_ID.test(txId)) throw new SpecError('migration tx id 非法');
+}
+
+function shortHash(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 8);
+}
+
+export function migrationProbeName(instanceId: string, txId: string): string {
+  assertValidId(instanceId);
+  assertTxId(txId);
+  return `tle-nr-migrate-${instanceId}-${shortHash(txId)}`;
+}
+
+export function migrationProbeNetworkName(instanceId: string, txId: string): string {
+  return `${migrationProbeName(instanceId, txId)}-net`;
+}
+
+export function migrationProbeDataDir(root: string, instanceId: string, txId: string): string {
+  assertValidId(instanceId);
+  assertTxId(txId);
+  if (!isAbsolute(root)) throw new SpecError('probe data root 必须是绝对路径');
+  const parent = resolve(root, '.thinglinks-probes');
+  const path = resolve(parent, instanceId, txId);
+  const rel = relative(parent, path);
+  if (rel.startsWith('..') || isAbsolute(rel)) throw new SpecError('probe data path 越界');
+  return path;
+}
 
 /**
  * 实例数据目录（宿主路径）。
@@ -121,8 +162,16 @@ export function buildCreateOptions(
      * 而现场常常只有企业代理这一条路。留空表示不配 —— 离线部署即此形态。
      */
     proxyEnv?: readonly string[];
+    /** 仅由全新实例 bootstrap 专用创建路径传入；普通重建不得携带。 */
+    bootstrapTxId?: string;
+    /** 仅由 same-image rebuild/probe 使用；普通创建仍固定使用仓储 image tag。 */
+    imageIdOverride?: string;
   },
 ): Record<string, unknown> {
+  if (opts.bootstrapTxId !== undefined && !BOOTSTRAP_TX_ID.test(opts.bootstrapTxId)) {
+    throw new SpecError('bootstrap tx id 非法');
+  }
+  if (opts.imageIdOverride !== undefined) assertImmutableImageId(opts.imageIdOverride);
   const exposed: Record<string, Record<string, never>> = {};
   const bindings: Record<string, Array<{ HostIp: string; HostPort: string }>> = {};
   for (const p of spec.ports) {
@@ -133,9 +182,11 @@ export function buildCreateOptions(
 
   return {
     name: containerName(spec.id),
-    Image: `${opts.imageRepo}:${spec.imageTag}`,
-    // 非 root 运行
-    User: 'node-red',
+    Image: opts.imageIdOverride ?? `${opts.imageRepo}:${spec.imageTag}`,
+    // 固定 uid/gid；镜像中的用户名即使意外映射为 0 也不能改变运行权限。
+    User: INSTANCE_USER,
+    Entrypoint: networkBootstrapEntrypoint(),
+    Cmd: [],
     Env: [
       // 官方镜像默认 UTC，不给 TZ 的话定时流程与时间戳会整体偏移，且不报错
       `TZ=${opts.timezone}`,
@@ -158,15 +209,21 @@ export function buildCreateOptions(
        * 表现是 502 或探针不通，而代理日志里只有一串解析不了的主机名。
        */
       ...(opts.proxyEnv ?? []),
+      // OPC UA 等协议库遵循 XDG；默认 HOME 位于只读镜像，配置必须写入受管数据目录。
+      'XDG_CONFIG_HOME=/data/.config',
+      ...INSTANCE_STARTUP_ENV,
     ],
     Labels: {
       'com.mqttsnet.thinglinks-edge.managed': 'true',
       'com.mqttsnet.thinglinks-edge.instance': spec.id,
+      ...(opts.bootstrapTxId ? { [BOOTSTRAP_TX_LABEL]: opts.bootstrapTxId } : {}),
     },
     ExposedPorts: exposed,
     HostConfig: {
       // 资源配额
       Memory: spec.memoryMb * 1024 * 1024,
+      // Docker 的 MemorySwap 是内存加 swap 总额，设为 Memory 即不额外占用宿主 swap。
+      MemorySwap: spec.memoryMb * 1024 * 1024,
       NanoCpus: Math.round(spec.cpus * 1e9),
       PidsLimit: 512,
       // 只允许平台计算出的本实例数据目录；1880 不在 PortBindings 内，唯一入口是 Manager 反代
@@ -176,71 +233,89 @@ export function buildCreateOptions(
       ReadonlyRootfs: true,
       CapDrop: ['ALL'],
       SecurityOpt: ['no-new-privileges:true'],
+      Sysctls: structuredClone(INSTANCE_IPV6_SYSCTLS),
       RestartPolicy: { Name: 'unless-stopped' },
+      LogConfig: structuredClone(INSTANCE_LOG_CONFIG),
       NetworkMode: opts.network,
       // 只读根文件系统下这些目录仍需可写
-      Tmpfs: { '/tmp': 'rw,noexec,nosuid,size=64m' },
+      Tmpfs: { '/tmp': INSTANCE_TMPFS },
     },
   };
 }
 
-/** 下发前的二次校验：确保模板没有被意外改出提权配置 */
-const FORBIDDEN_HOST_CONFIG = [
-  'Privileged',
-  'CapAdd',
-  'Devices',
-  'DeviceCgroupRules',
-  'IpcMode',
-  'UsernsMode',
-  'CgroupParent',
-  'Sysctls',
-] as const;
+/** Build the stopped-copy probe. It has no published ports and is tx-owned. */
+export function buildMigrationProbeCreateOptions(
+  spec: InstanceSpec,
+  opts: {
+    instanceDataRoot: string;
+    imageRepo: string;
+    timezone: string;
+    txId: string;
+    imageId: string;
+    networkId: string;
+    proxyEnv?: readonly string[];
+  },
+): Record<string, unknown> {
+  assertTxId(opts.txId);
+  assertImmutableImageId(opts.imageId);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(opts.networkId)) {
+    throw new SpecError('probe network id 非法');
+  }
+  const options = buildCreateOptions({ ...spec, ports: [] }, {
+    network: opts.networkId,
+    imageRepo: opts.imageRepo,
+    instanceDataRoot: opts.instanceDataRoot,
+    timezone: opts.timezone,
+    ...(opts.proxyEnv ? { proxyEnv: opts.proxyEnv } : {}),
+    imageIdOverride: opts.imageId,
+  });
+  options['name'] = migrationProbeName(spec.id, opts.txId);
+  options['Labels'] = {
+    ...(options['Labels'] as Record<string, unknown>),
+    [MIGRATION_TX_LABEL]: opts.txId,
+    [MIGRATION_PROBE_LABEL]: 'true',
+  };
+  const host = options['HostConfig'] as Record<string, unknown>;
+  host['Binds'] = [`${migrationProbeDataDir(opts.instanceDataRoot, spec.id, opts.txId)}:/data`];
+  host['PortBindings'] = {};
+  host['RestartPolicy'] = { Name: 'no' };
+  options['ExposedPorts'] = {};
+  return options;
+}
 
+/** 下发前的二次校验：确保模板没有被意外改出提权配置 */
 export function assertSafeCreateOptions(
   options: Record<string, unknown>,
-  opts: { instanceDataRoot: string },
+  opts: { instanceDataRoot: string; expectedNetwork?: string; portRange?: { min: number; max: number } },
 ): void {
   const hc = (options['HostConfig'] ?? {}) as Record<string, unknown>;
-
-  for (const key of FORBIDDEN_HOST_CONFIG) {
-    if (hc[key] !== undefined) {
-      throw new SpecError(`容器配置命中禁用项 HostConfig.${key}`);
-    }
-  }
-  if (hc['Privileged'] === true) throw new SpecError('禁止特权容器');
-  if (hc['ReadonlyRootfs'] !== true) throw new SpecError('必须启用只读根文件系统');
-  if (options['User'] !== 'node-red') throw new SpecError('必须以非 root 身份运行');
-
-  for (const mode of ['NetworkMode', 'PidMode'] as const) {
-    const v = hc[mode];
-    if (typeof v === 'string' && (v === 'host' || v.startsWith('host'))) {
-      throw new SpecError(`禁止使用宿主 ${mode}`);
-    }
+  const labels = (options['Labels'] ?? {}) as Record<string, unknown>;
+  const bootstrapTxId = labels[BOOTSTRAP_TX_LABEL];
+  if (bootstrapTxId !== undefined && (
+    typeof bootstrapTxId !== 'string' || !BOOTSTRAP_TX_ID.test(bootstrapTxId)
+  )) {
+    throw new SpecError('bootstrap tx label 非法');
   }
 
-  const binds = hc['Binds'];
-  if (binds !== undefined) {
-    if (!Array.isArray(binds)) throw new SpecError('Binds 必须是数组');
-    // 合法挂载只有一个，且完全由平台算出：数据根来自配置，实例 id 取自标签并过 ID_RE。
-    // 用「精确等于」而不是模式匹配 —— 模式匹配留给 ../ 之类构造的余地，等号不留。
-    const labels = (options['Labels'] ?? {}) as Record<string, unknown>;
-    const instanceId = labels['com.mqttsnet.thinglinks-edge.instance'];
-    if (typeof instanceId !== 'string') {
-      throw new SpecError('缺少实例标签，无法校验数据目录挂载');
-    }
-    assertValidId(instanceId);
-    const allowed = `${instanceDataDir(opts.instanceDataRoot, instanceId)}:/data`;
-    for (const b of binds as unknown[]) {
-      if (b !== allowed) {
-        throw new SpecError(`禁止的挂载：${String(b)}。只允许 ${allowed}`);
-      }
-    }
+  const instanceId = labels['com.mqttsnet.thinglinks-edge.instance'];
+  if (labels['com.mqttsnet.thinglinks-edge.managed'] !== 'true' || typeof instanceId !== 'string') {
+    throw new SpecError('缺少受管实例归属标签');
   }
+  assertValidId(instanceId);
+  assertManagedDataDirectory(opts.instanceDataRoot);
+  const network = opts.expectedNetwork ?? hc['NetworkMode'];
+  assertDedicatedNetwork(network);
+  assertContainerIsolation(options, {
+    dataDirectory: instanceDataDir(opts.instanceDataRoot, instanceId),
+    network, containerName: containerName(instanceId), restartPolicy: 'unless-stopped',
+    ...(opts.portRange ? { portRange: opts.portRange } : {}),
+  });
 
   // TZ 必须是像样的时区名。少传 timezone 时模板会生成 `TZ=undefined`，
   // 容器不会报错、只是退回 UTC —— 定时流程和时间戳整体偏移且毫无症状。
   // 类型系统在这里指望不上：测试文件被 tsconfig 排除，不参与类型检查。
   const env = (options['Env'] ?? []) as unknown[];
+  assertConfigDirectory(env);
   const tz = env.find((e) => typeof e === 'string' && e.startsWith('TZ='));
   const zone = typeof tz === 'string' ? tz.slice(3) : '';
   // 用运行时自带的时区库做真校验，而不是拿正则猜格式：
@@ -255,5 +330,56 @@ export function assertSafeCreateOptions(
   const pb = (hc['PortBindings'] ?? {}) as Record<string, unknown>;
   if (Object.keys(pb).some((k) => k.startsWith('1880/'))) {
     throw new SpecError('实例 1880 端口不得映射到宿主 —— 唯一入口必须是 Manager 反代');
+  }
+}
+
+function assertConfigDirectory(env: unknown[]): void {
+  const entries=env.filter((value)=>typeof value==='string' && value.startsWith('XDG_CONFIG_HOME='));
+  if (entries.length!==1 || entries[0]!=='XDG_CONFIG_HOME=/data/.config') {
+    throw new SpecError('协议库配置目录必须唯一固定为 /data/.config');
+  }
+}
+
+/** Probe-specific secondary guard for its independent sibling data root. */
+export function assertSafeMigrationProbeOptions(
+  options: Record<string, unknown>,
+  opts: { instanceDataRoot: string; instanceId: string; txId: string; expectedNetwork?: string },
+): void {
+  assertValidId(opts.instanceId);
+  assertTxId(opts.txId);
+  const labels = (options['Labels'] ?? {}) as Record<string, unknown>;
+  const host = (options['HostConfig'] ?? {}) as Record<string, unknown>;
+  if (
+    labels['com.mqttsnet.thinglinks-edge.managed'] !== 'true'
+    || labels['com.mqttsnet.thinglinks-edge.instance'] !== opts.instanceId
+    || labels[MIGRATION_TX_LABEL] !== opts.txId
+    || labels[MIGRATION_PROBE_LABEL] !== 'true'
+  ) throw new SpecError('probe 标签归属不匹配');
+  if (options['name'] !== migrationProbeName(opts.instanceId, opts.txId)) {
+    throw new SpecError('probe 容器名不匹配');
+  }
+  assertImmutableImageId(String(options['Image'] ?? ''));
+  assertManagedDataDirectory(opts.instanceDataRoot);
+  const network = opts.expectedNetwork ?? host['NetworkMode'];
+  assertDedicatedNetwork(network);
+  assertContainerIsolation(options, {
+    dataDirectory: migrationProbeDataDir(opts.instanceDataRoot, opts.instanceId, opts.txId),
+    network, containerName: migrationProbeName(opts.instanceId, opts.txId), restartPolicy: 'no',
+  });
+  assertConfigDirectory((options['Env'] ?? []) as unknown[]);
+  const expectedBind = `${migrationProbeDataDir(
+    opts.instanceDataRoot, opts.instanceId, opts.txId,
+  )}:/data`;
+  if (JSON.stringify(host['Binds']) !== JSON.stringify([expectedBind])) {
+    throw new SpecError('probe 挂载路径不匹配');
+  }
+  if (Object.keys((host['PortBindings'] ?? {}) as Record<string, unknown>).length !== 0) {
+    throw new SpecError('probe 不得映射宿主端口');
+  }
+  if (Object.keys((options['ExposedPorts'] ?? {}) as Record<string, unknown>).length !== 0) {
+    throw new SpecError('probe 不得暴露端口');
+  }
+  if ((host['RestartPolicy'] as { Name?: unknown } | undefined)?.Name !== 'no') {
+    throw new SpecError('probe 不得配置自动重启');
   }
 }
