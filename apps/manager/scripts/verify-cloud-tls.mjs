@@ -33,9 +33,9 @@ import { openDb } from '../dist/core/db.js';
 import { deriveKey } from '../dist/core/auth/crypto.js';
 import { AuthService } from '../dist/core/auth/service.js';
 import { InstanceRepo } from '../dist/core/instance/repo.js';
-import { InstanceService } from '../dist/core/instance/service.js';
 import { DockerClient } from '../dist/core/instance/docker-client.js';
 import { buildServer } from '../dist/http/app.js';
+import { assembleVerifierRuntime } from './_verifier-runtime.mjs';
 import { CloudConfigRepo } from '../dist/core/cloud/config-repo.js';
 import { CloudRuntime } from '../dist/core/cloud/runtime.js';
 import { adminSession } from './_session.mjs';
@@ -361,10 +361,7 @@ async function main() {
     network: NETWORK_PREFIX, imageRepo: 'nodered/node-red',
     portRange: { min: 30000, max: 30999 }, instanceDataRoot, timezone: 'Asia/Shanghai',
   });
-  const service = new InstanceService({
-    db, repo, docker, basePath: '', portRange: { min: 30000, max: 30999 },
-    allowedImageTags: ['5.0.4-24-minimal'],
-  });
+  const { serverDeps } = assembleVerifierRuntime({ db, repo, docker, dataRoot: dataDir });
   const config = {
     externalUrl: `http://127.0.0.1:${HTTP_PORT}`, basePath: '', cookieSecure: false,
     allowedOrigins: [`http://127.0.0.1:${HTTP_PORT}`], listenAddr: '127.0.0.1',
@@ -375,7 +372,7 @@ async function main() {
   const cloudConfig = new CloudConfigRepo(db, key);
   const cloud = new CloudRuntime();
   activeCloud = cloud;
-  const app = buildServer({ config, db, auth, repo, service, cloud, cloudConfig });
+  const app = buildServer({ config, db, auth, repo, ...serverDeps, cloud, cloudConfig });
   activeApp = app;
   await app.listen({ host: '127.0.0.1', port: HTTP_PORT });
   const B = `http://127.0.0.1:${HTTP_PORT}`;
