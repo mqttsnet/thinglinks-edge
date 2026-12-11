@@ -298,7 +298,7 @@ export function parsePaxHeader(content: Buffer): { path?: string; linkpath?: str
     if (equals <= 0) throw new Error('PAX record 缺少 key=value');
     const keyBytes = payload.subarray(0, equals);
     const valueBytes = payload.subarray(equals + 1);
-    if (keyBytes.includes(0) || valueBytes.includes(0)) throw new Error('PAX record 含 NUL');
+    if (keyBytes.includes(0)) throw new Error('PAX record 含 NUL');
     const key = decodePaxText(keyBytes, 'key');
     if (
       keyBytes.length > PAX_KEY_BYTES
@@ -306,14 +306,16 @@ export function parsePaxHeader(content: Buffer): { path?: string; linkpath?: str
     ) throw new Error('PAX record key 非法');
     if (key === 'path' || key === 'linkpath') {
       if ((key === 'path' ? path : linkpath) !== undefined) throw new Error(`PAX ${key} 重复`);
+      if (valueBytes.includes(0)) throw new Error('PAX record 含 NUL');
       if (valueBytes.length === 0 || valueBytes.length > PAX_PATH_BYTES) {
         throw new Error('PAX path 大小非法');
       }
       if (key === 'path') path = decodePaxText(valueBytes, 'path');
       else linkpath = decodePaxText(valueBytes, 'linkpath');
     }
-    // 未使用的安全 key 仍经过长度/NUL/UTF-8 校验，再有界忽略。
-    else decodePaxText(valueBytes, `value ${key}`);
+    // 其它 key 只校验 key 本身与 record 长度，值按不透明字节有界忽略：
+    // bsdtar/star 的 SCHILY.xattr.* 写入原始 xattr 字节（可含 NUL、非 UTF-8），
+    // 而 record 按十进制长度分帧，值里的任何字节都无法影响后续 record 的边界。
     offset = end;
   }
   return { ...(path === undefined ? {} : { path }), ...(linkpath === undefined ? {} : { linkpath }) };

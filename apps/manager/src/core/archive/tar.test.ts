@@ -218,8 +218,8 @@ function header(name: string, size: number, typeflag: string): Buffer {
   return h;
 }
 
-function member(name: string, body: string, typeflag = '0'): Buffer {
-  const data = Buffer.from(body, 'utf8');
+function member(name: string, body: string | Buffer, typeflag = '0'): Buffer {
+  const data = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
   const pad = Buffer.alloc((512 - (data.length % 512)) % 512, 0);
   return Buffer.concat([header(name, data.length, typeflag), data, pad]);
 }
@@ -234,6 +234,91 @@ function paxRecord(key: string, value: string): string {
     length = actual;
   }
 }
+
+/** 按字节构造 PAX record：value 可以是任意二进制（NUL、非 UTF-8、换行、`=`）。 */
+function paxRecordBytes(key: string, value: Buffer): Buffer {
+  const suffix = Buffer.concat([Buffer.from(` ${key}=`, 'utf8'), value, Buffer.from('\n')]);
+  let length = suffix.length + 1;
+  while (true) {
+    const record = Buffer.concat([Buffer.from(String(length), 'ascii'), suffix]);
+    if (record.length === length) return record;
+    length = record.length;
+  }
+}
+
+test('macOS bsdtar 的 xattr PAX 二进制值（含 NUL、非 UTF-8）被有界忽略，不依赖宿主 tar', () => {
+  /*
+   * 固定字节取自 macOS bsdtar 3.5.3 / libarchive 3.7.4 对带 com.apple.provenance
+   * 的文件执行 `tar -cf` 产出的 PaxHeader/x.txt 内容（136 字节）。
+   * SCHILY.xattr.* 的值是原始 xattr 字节：01 02 00 ee 69 …，含 NUL 且不是合法 UTF-8。
+   */
+  const bsdtarPax = Buffer.from(
+    '3330206d74696d653d313739363837373532322e3735343532363336370a'
+    + '3537204c4942415243484956452e78617474722e636f6d2e6170706c652e70726f76656e616e63653d'
+    + '41514941376d6e5247306b614967590a'
+    + '343920534348494c592e78617474722e636f6d2e6170706c652e70726f76656e616e63653d'
+    + '010200ee69d11b491a22060a',
+    'hex',
+  );
+  assert.equal(bsdtarPax.length, 136);
+  const archive = Buffer.concat([
+    member('PaxHeader/x.txt', bsdtarPax, 'x'),
+    member('x.txt', 'from-system-tar'),
+    member('y.txt', '第二个文件'),
+    Buffer.alloc(1024, 0),
+  ]);
+  const files = untar(archive);
+  assert.deepEqual(files.map((f) => f.name), ['x.txt', 'y.txt']);
+  assert.equal(files[0]!.content.toString(), 'from-system-tar');
+  assert.equal(files[1]!.content.toString(), '第二个文件');
+});
+
+test('忽略 key 的二进制值按长度分帧，其中的换行、空格、`=` 与数字不会伪造后续 record', () => {
+  const longName = `deep/${'x'.repeat(120)}`;
+  // 值里塞一段形似 record 的字节：若按换行而非长度分帧，会被误读成 path=forged。
+  const tricky = Buffer.concat([
+    Buffer.from([0x00, 0xff, 0xfe, 0x0a]), Buffer.from('15 path=forged\n', 'ascii'), Buffer.from([0x00]),
+  ]);
+  const pax = Buffer.concat([
+    paxRecordBytes('SCHILY.xattr.user.bin', tricky),
+    paxRecordBytes('path', Buffer.from(longName, 'utf8')),
+  ]);
+  const files = untar(Buffer.concat([
+    member('PaxHeader/tricky', pax, 'x'),
+    member('placeholder', 'payload'),
+    Buffer.alloc(1024, 0),
+  ]));
+  assert.deepEqual(files.map((f) => f.name), [longName]);
+  assert.equal(files[0]!.content.toString(), 'payload');
+});
+
+test('放宽只作用于被忽略 key 的值：path/linkpath 与 key 仍拒绝 NUL 与非法 UTF-8', () => {
+  const archiveFor = (pax: Buffer) => Buffer.concat([
+    member('PaxHeader/strict', pax, 'x'),
+    member('placeholder', 'x'),
+    Buffer.alloc(1024, 0),
+  ]);
+  for (const key of ['path', 'linkpath']) {
+    assert.throws(
+      () => untar(archiveFor(paxRecordBytes(key, Buffer.from('bad\0name'))), { allowSymlinks: true }),
+      /PAX record 含 NUL/,
+      `${key} 含 NUL 必须拒绝`,
+    );
+    assert.throws(
+      () => untar(archiveFor(paxRecordBytes(key, Buffer.from([0x61, 0xee, 0x69]))), { allowSymlinks: true }),
+      /PAX .* 不是合法 UTF-8/,
+      `${key} 非法 UTF-8 必须拒绝`,
+    );
+  }
+  assert.throws(
+    () => untar(archiveFor(paxRecordBytes('SCHILY.xattr\0path', Buffer.from('x')))),
+    /PAX record 含 NUL/,
+  );
+  assert.throws(
+    () => untar(archiveFor(paxRecordBytes('SCHILY.xattr.é', Buffer.from('x')))),
+    /PAX record key 非法/,
+  );
+});
 
 test('外部 npm PAX path 精确应用到下一普通文件，未知安全 key 被忽略且随后条目不错位', () => {
   /*
