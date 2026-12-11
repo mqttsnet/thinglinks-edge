@@ -177,8 +177,22 @@ test('bootstrap compensation removes exact fixture bridges before production cle
       < wrapper.indexOf('return productionCleanupBootstrap(id, txId)'),
   );
   assert.match(source, /getNetwork\(expectedNetwork\.id\)\.connect\(\{/);
-  assert.match(source, /EndpointConfig: \{ Aliases: \[identity\.registryAlias\] \}/);
+  // The registry bridge never takes the default route through an isolated instance network.
+  assert.match(source, /EndpointConfig: \{ Aliases: \[identity\.registryAlias\], GwPriority: -1 \}/);
   assert.match(source, /getNetwork\(expectedNetwork\.id\)\.disconnect\(\{/);
+});
+
+test('Manager Docker calls go through the policy stack and bridges follow Manager attach/detach', () => {
+  const source = readFileSync(new URL('./_real-instance-fixture.mjs', import.meta.url), 'utf8');
+  assert.match(source, /policyStack = await startPolicyStack\(\{/);
+  assert.match(source, /connection: policyStack\.connection,/);
+  assert.match(source, /NetworkMode: egressNetwork\.id,/);
+  // Stop the stack (and its kernel rules) before the invocation-label sweep refuses it.
+  assert.ok(source.indexOf('policyStack.close()') < source.indexOf('refusing cleanup for unknown verifier container'));
+  const detach = source.slice(source.indexOf('docker.detachManager = async'));
+  assert.ok(detach.indexOf('await removeInstanceBridges(id)') < detach.indexOf('return productionDetachManager('));
+  const attach = source.slice(source.indexOf('docker.attachManager = async'));
+  assert.ok(attach.indexOf('await productionAttachManager(') < attach.indexOf('await rejoinInstanceBridges(id)'));
 });
 
 test('host-mode fixture routes InstanceService health probes through the captured inbound bridge', () => {

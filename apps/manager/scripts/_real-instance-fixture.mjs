@@ -6,6 +6,12 @@
  * platform-package trust root, private registry, and migration wiring as the
  * production Manager.  Keeping that wiring here prevents feature verifiers from
  * silently drifting back to an incomplete InstanceService construction.
+ *
+ * The Manager's Docker calls go through the same policy proxy and network
+ * isolation service as a real deployment (see _policy-stack.mjs); without them an
+ * instance entrypoint never passes its network guard. Verifier-only bridges stay on
+ * the raw socket, and the registry bridge leaves through its own egress network so
+ * the isolation rules for instance networks keep applying unchanged.
  */
 import Docker from 'dockerode';
 import { randomBytes, randomInt } from 'node:crypto';
@@ -13,6 +19,8 @@ import { existsSync, realpathSync } from 'node:fs';
 import { chmod, lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createServer as createTcpServer } from 'node:net';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+
+import { startPolicyStack } from './_policy-stack.mjs';
 
 export const VERIFIER_RUN_LABEL = 'com.mqttsnet.thinglinks-edge.verifier-run';
 export const VERIFIER_SUITE_LABEL = 'com.mqttsnet.thinglinks-edge.verifier-suite';
@@ -302,6 +310,8 @@ export async function createRealInstanceFixture(options) {
   let db;
   let server;
   let cleanupResult;
+  let policyStack;
+  let egressNetwork;
 
   const inspectContainer = async (ref) => raw.getContainer(ref).inspect().catch((error) => {
     if (isDockerNotFound(error)) return undefined;
@@ -459,23 +469,22 @@ export async function createRealInstanceFixture(options) {
 
     let existingOutbound = expectedContainers.get(names.outbound);
     let startOutbound = false;
+    const expectedNetwork = expectedNetworks.get(id);
+    if (!expectedNetwork) throw new Error(`bootstrap network was not captured for ${id}`);
+    assertExactDockerResource(network, expectedNetwork);
     if (!existingOutbound) {
-      const expectedNetwork = expectedNetworks.get(id);
-      if (!expectedNetwork) throw new Error(`bootstrap network was not captured for ${id}`);
-      assertExactDockerResource(network, expectedNetwork);
+      // Primary (default-route) network is the verifier egress network: the hop to the
+      // host Manager must not originate from an isolated instance CIDR, just as the
+      // real Manager container serves the registry from inside the instance network.
       const created = await createVerifyContainer({
         name: names.outbound,
         Image: SOCAT_IMAGE,
         Cmd: [`TCP-LISTEN:${REGISTRY_PORT},fork,reuseaddr`, `TCP:host.docker.internal:${managerPort}`],
         HostConfig: {
-          NetworkMode: expectedNetwork.id,
+          NetworkMode: egressNetwork.id,
           ExtraHosts: ['host.docker.internal:host-gateway'],
         },
-        NetworkingConfig: {
-          EndpointsConfig: {
-            [expectedNetwork.name]: { Aliases: [identity.registryAlias] },
-          },
-        },
+        NetworkingConfig: { EndpointsConfig: { [egressNetwork.name]: { GwPriority: 100 } } },
       }, 'bridge-out');
       existingOutbound = expectedContainers.get(names.outbound);
       if (!existingOutbound || existingOutbound.id !== created.Id) {
@@ -484,17 +493,12 @@ export async function createRealInstanceFixture(options) {
       startOutbound = true;
     } else {
       assertExactDockerResource(await inspectContainer(existingOutbound.id), existingOutbound);
-      const expectedNetwork = expectedNetworks.get(id);
-      if (!expectedNetwork) throw new Error(`bootstrap network was not captured for ${id}`);
-      assertExactDockerResource(network, expectedNetwork);
-      await raw.getNetwork(expectedNetwork.id).connect({
-        Container: existingOutbound.id,
-        EndpointConfig: { Aliases: [identity.registryAlias] },
-      });
     }
+    await raw.getNetwork(expectedNetwork.id).connect({
+      Container: existingOutbound.id,
+      EndpointConfig: { Aliases: [identity.registryAlias], GwPriority: -1 },
+    });
     if (startOutbound) await raw.getContainer(existingOutbound.id).start();
-    const expectedNetwork = expectedNetworks.get(id);
-    if (!expectedNetwork) throw new Error(`bootstrap network was not captured for ${id}`);
     const connected = assertExactDockerResource(
       await inspectNetwork(expectedNetwork.id), expectedNetwork,
     );
@@ -557,6 +561,33 @@ export async function createRealInstanceFixture(options) {
   const removeBootstrapBridges = async (id, txId) => {
     bootstrapBridgeCleanupDecision(instanceTx.get(id), txId);
     await removeInstanceBridges(id);
+  };
+
+  /**
+   * Rejoin the verifier bridges after the product recreated an instance network
+   * (image upgrade, repair). Only an owned network under the exact instance name is
+   * accepted; its new immutable ID replaces the captured one for later cleanup.
+   */
+  const rejoinInstanceBridges = async (id) => {
+    const network = await inspectNetwork(networkName(id));
+    if (!network || !hasAllLabels(network.Labels, exactInstanceLabels(id))) {
+      throw new Error(`recreated instance network ownership mismatch: ${id}`);
+    }
+    const labels = exactInstanceLabels(id);
+    const txId = network.Labels?.[BOOTSTRAP_TX_LABEL];
+    if (txId) labels[BOOTSTRAP_TX_LABEL] = txId;
+    expectedNetworks.set(id, { kind: 'network', id: network.Id, name: networkName(id), labels });
+
+    const names = bridgeNames(id);
+    if (!expectedContainers.has(names.inbound)) await createInboundBridge(id, network);
+    const outbound = expectedContainers.get(names.outbound);
+    if (outbound && !Object.hasOwn(network.Containers ?? {}, outbound.id)) {
+      assertExactDockerResource(await inspectContainer(outbound.id), outbound);
+      await raw.getNetwork(network.Id).connect({
+        Container: outbound.id,
+        EndpointConfig: { Aliases: [identity.registryAlias], GwPriority: -1 },
+      });
+    }
   };
 
   const resolveManagerImage = async () => {
@@ -622,6 +653,13 @@ export async function createRealInstanceFixture(options) {
     if (server) {
       try { await server.close(); } catch (error) { remember(error); }
       server = undefined;
+    }
+
+    // The policy stack carries this invocation's labels too; stop it (and unregister its
+    // kernel rules) before the label sweep below, which refuses unknown containers.
+    if (policyStack) {
+      try { for (const error of await policyStack.close()) remember(error); } catch (error) { remember(error); }
+      policyStack = undefined;
     }
 
     // Verifier sidecars and seed containers: exact run/suite/invocation labels, then immutable IDs.
@@ -697,6 +735,17 @@ export async function createRealInstanceFixture(options) {
         }
         const named = await inspectNetwork(networkName(id));
         if (named) throw new Error(`instance network remains after scoped cleanup: ${id}`);
+      } catch (error) { remember(error); }
+    }
+
+    if (egressNetwork) {
+      try {
+        const info = await inspectNetwork(egressNetwork.id);
+        if (info) {
+          assertExactDockerResource(info, egressNetwork);
+          await raw.getNetwork(egressNetwork.id).remove();
+        }
+        egressNetwork = undefined;
       } catch (error) { remember(error); }
     }
 
@@ -805,7 +854,23 @@ export async function createRealInstanceFixture(options) {
     const catalog = new NodeCatalog(db);
     const platformNodeServices = assemblePlatformNodeServices({ store, catalog });
 
+    policyStack = await startPolicyStack({
+      identity,
+      instanceDataRoot,
+      allowedTags: options.allowedImageTags,
+      portRange: { min: 30000, max: 60999 },
+      image: managerImageId,
+      raw,
+    });
+    {
+      const name = `tle-${identity.suite}-egress-${identity.invocation}`;
+      const labels = exactResourceLabels(identity, 'bridge-egress');
+      const created = await raw.createNetwork({ Name: name, Driver: 'bridge', Labels: labels });
+      egressNetwork = { kind: 'network', id: created.id, name, labels };
+    }
+
     const docker = new DockerClient({
+      connection: policyStack.connection,
       network: identity.networkPrefix,
       imageRepo: 'nodered/node-red',
       portRange: { min: 30000, max: 60999 },
@@ -814,6 +879,22 @@ export async function createRealInstanceFixture(options) {
       npmRegistry: `http://${identity.registryAlias}:${REGISTRY_PORT}/npm/`,
       managerUrl: `http://${identity.registryAlias}:${REGISTRY_PORT}`,
     });
+    // The verifier bridges stand in for the Manager container on instance networks, so
+    // they leave and rejoin exactly where the product detaches and attaches the Manager.
+    // Otherwise Docker refuses to delete a network that still has their endpoints.
+    const fixtureOwns = (id) => Object.values(identity.instances).includes(id);
+    const productionDetachManager = docker.detachManager.bind(docker);
+    docker.detachManager = async (networkRef, id) => {
+      if (fixtureOwns(id) && expectedNetworks.has(id)) await removeInstanceBridges(id);
+      return productionDetachManager(networkRef, id);
+    };
+    const productionAttachManager = docker.attachManager.bind(docker);
+    docker.attachManager = async (id, signal) => {
+      await productionAttachManager(id, signal);
+      // Only after the fixture captured this instance once; first creation captures and
+      // bridges through the bootstrap barrier / afterContainerCreate instead.
+      if (fixtureOwns(id) && expectedNetworks.has(id)) await rejoinInstanceBridges(id);
+    };
     const productionCleanupBootstrap = docker.cleanupBootstrap.bind(docker);
     docker.cleanupBootstrap = async (id, txId) => {
       if (bootstrapBridgeCleanupDecision(instanceTx.get(id), txId) === 'remove') {
