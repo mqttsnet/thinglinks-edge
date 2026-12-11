@@ -4,6 +4,9 @@
  * 覆盖：settings.js 是否落进数据目录、httpAdminRoot 前缀是否生效、
  *      1880 是否未映射宿主、标签与目录是否按平台规则命名、删除是否只删自己的数据。
  *
+ * Manager 的 Docker 调用走与 compose 相同的执行策略与网络隔离（_policy-stack.mjs）；
+ * 没有它们，实例入口的网络守卫永远等不到放行。
+ *
  * 用法： node scripts/verify-instance.mjs [basePath]
  *   例： node scripts/verify-instance.mjs /nodered
  */
@@ -14,13 +17,8 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { tarFile } from '../dist/core/archive/tar.js';
 import { adminRootFor } from '../dist/core/config.js';
-import {
-  assertSafeCreateOptions,
-  buildCreateOptions,
-  containerName,
-} from '../dist/core/instance/container-spec.js';
+import { containerName } from '../dist/core/instance/container-spec.js';
 import { DockerClient } from '../dist/core/instance/docker-client.js';
 import { renderSettings } from '../dist/core/instance/settings-template.js';
 import {
@@ -30,6 +28,7 @@ import {
   exactResourceLabels,
   resolveCanonicalTempParent,
 } from './_real-instance-fixture.mjs';
+import { startPolicyStack } from './_policy-stack.mjs';
 
 const BASE_PATH = process.argv[2] ?? '';
 const IMAGE_TAG = '5.0.4-24-minimal';
@@ -192,55 +191,36 @@ async function execInContainer(containerId, script) {
 
 async function createOwnedInstance(client, dataRoot, ledger, adminRoot, settings) {
   await client.assertBootstrapResourcesAbsent(ID);
-  const networkName = client.instanceNetwork(ID);
-  await requireDockerNameAbsent(raw, 'network', networkName);
-  const networkLabels = {
-    [MANAGED_LABEL]: 'true',
-    [INSTANCE_LABEL]: ID,
-    ...exactResourceLabels(identity, 'instance-network', ID),
-  };
-  const createdNetwork = await raw.createNetwork({
-    Name: networkName,
-    Driver: 'bridge',
-    Labels: networkLabels,
-  });
-  const network = await captureCreatedDockerResource(raw, ledger, {
-    kind: 'network', name: networkName, labels: networkLabels, created: createdNetwork,
-  });
-
-  const options = buildCreateOptions(
-    { id: ID, imageTag: IMAGE_TAG, memoryMb: 256, cpus: 0.5, ports: [], adminRoot },
-    {
-      network: network.id,
-      imageRepo: 'nodered/node-red',
-      instanceDataRoot: dataRoot,
-      timezone: 'Asia/Shanghai',
-    },
-  );
-  const containerLabels = {
-    ...options.Labels,
-    ...exactResourceLabels(identity, 'instance-container', ID),
-  };
-  options.Labels = containerLabels;
-  assertSafeCreateOptions(options, { instanceDataRoot: dataRoot });
-  await mkdir(join(dataRoot, ID), { mode: 0o777 });
-  const createdContainer = await raw.createContainer(options);
-  const container = await captureCreatedDockerResource(raw, ledger, {
-    kind: 'container',
-    name: containerName(ID),
-    labels: containerLabels,
-    created: createdContainer,
-  });
-  await raw.getContainer(container.id).putArchive(
-    tarFile('settings.js', settings, { uid: 1000, gid: 1000, mode: 0o644 }),
-    { path: '/data' },
-  );
-  await raw.getContainer(container.id).start();
+  // Created through the Docker policy, as in production: it creates the instance
+  // network, registers it with network isolation and injects the network guard.
+  // Product resources carry only product labels; ownership is the captured ID.
+  const productLabels = { [MANAGED_LABEL]: 'true', [INSTANCE_LABEL]: ID };
+  try {
+    await client.createInstance(
+      { id: ID, imageTag: IMAGE_TAG, memoryMb: 256, cpus: 0.5, ports: [], adminRoot },
+      settings,
+      'legacy',
+    );
+  } finally {
+    for (const [kind, name] of [['network', client.instanceNetwork(ID)], ['container', containerName(ID)]]) {
+      const info = await inspectOrAbsent(raw, kind, name);
+      if (info) {
+        ledger.push({ kind, id: info.Id, name, labels: productLabels });
+      }
+    }
+  }
+  const network = ledger.find((entry) => entry.kind === 'network');
+  const container = ledger.find((entry) => entry.kind === 'container');
+  if (!network || !container) throw new Error('instance network or container was not created');
+  // Host-mode verifier uid differs from the official Node-RED uid 1000 on CI.
+  await chmod(join(dataRoot, ID), 0o777);
+  await client.start(ID);
   return { container, network };
 }
 
-async function runVerification(owner, ledger) {
+async function runVerification(owner, ledger, connection) {
   const client = new DockerClient({
+    connection,
     network: NET,
     imageRepo: 'nodered/node-red',
     portRange: { min: 30000, max: 30999 },
@@ -299,8 +279,10 @@ async function runVerification(owner, ledger) {
     !Object.keys(portBindings).some((key) => key.startsWith('1880/')),
     Object.keys(portBindings).join(',') || '(无)');
   check('平台标签正确', info.Config.Labels[MANAGED_LABEL] === 'true');
-  check('verifier invocation 标签正确',
-    info.Config.Labels[VERIFIER_INVOCATION_LABEL] === identity.invocation);
+  // 执行策略只放行产品标签；本次运行的归属落在随机实例 ID 上
+  check('归属落在本次 invocation 的随机实例 ID 上',
+    info.Config.Labels[INSTANCE_LABEL] === ID && ID.includes(identity.invocation)
+      && !(VERIFIER_INVOCATION_LABEL in info.Config.Labels), ID);
   check('归属校验通过', await client.assertManaged(ID).then(() => true).catch(() => false));
 
   const listed = await client.list();
@@ -327,15 +309,26 @@ async function main() {
   console.log(`\n──── 实例创建 · 真容器验证（basePath=${BASE_PATH || '(根路径)'}）────\n`);
   const ledger = [];
   let owner;
+  let policyStack;
   let primaryError;
   try {
     owner = await createOwnedRunRoot((captured) => { owner = captured; });
-    await runVerification(owner, ledger);
+    policyStack = await startPolicyStack({
+      identity,
+      instanceDataRoot: owner.dataRoot,
+      allowedTags: [IMAGE_TAG],
+      portRange: { min: 30000, max: 30999 },
+      raw,
+    });
+    await runVerification(owner, ledger, policyStack.connection);
   } catch (error) {
     primaryError = error;
   }
 
   const cleanupFailures = await cleanupTrackedDockerResources(raw, ledger);
+  if (policyStack) {
+    cleanupFailures.push(...(await policyStack.close()).map((failure) => `policy stack: ${failure}`));
+  }
   if (cleanupFailures.length === 0) {
     try {
       await cleanupOwnedRunRoot(owner);

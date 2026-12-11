@@ -67,12 +67,16 @@ import {
 } from '../dist/index.js';
 import { tarArchive, untar } from '../dist/core/archive/tar.js';
 import { adminSession } from './_session.mjs';
+import { createFixtureIdentity } from './_real-instance-fixture.mjs';
+import { startPolicyStack } from './_policy-stack.mjs';
 
 const RUN_ID = randomUUID().replaceAll('-', '').slice(0, 12);
 const NET = `tle-nodes-net-${RUN_ID}`;
 const BRIDGE_IN = `tle-nodes-bridge-in-${RUN_ID}`;  // 宿主 → 实例
 const BRIDGE_OUT = `tle-nodes-bridge-out-${RUN_ID}`; // 实例 → 宿主（私有源）
 const SEED_CONTAINER = `tle-nodes-seed-${RUN_ID}`;
+// 出向边车的默认路由走自己的网络：实例网络受网络隔离规则约束，不能借它出到宿主
+const EGRESS_NETWORK = `tle-nodes-egress-${RUN_ID}`;
 const REG_PORT = 19100;
 const ADMIN_PW = randomBytes(24).toString('base64url');
 const ADMIN_NEXT_PW = randomBytes(24).toString('base64url');
@@ -263,6 +267,8 @@ const expectedVerifyNames = new Map([
 ]);
 const immutableContainerIds = new Map();
 let immutableNetworkId;
+let egressNetworkId;
+let policyStack;
 
 const hasAllLabels = (actual, expected) => Object.entries(expected)
   .every(([key, value]) => actual?.[key] === value);
@@ -375,15 +381,25 @@ async function createBootstrapBridges(docker) {
       PortBindings: { [`${NR_PORT}/tcp`]: [{ HostIp: '127.0.0.1', HostPort: String(NR_PORT) }] },
     },
   }, 'bridge-in', true);
-  await createVerifyContainer({
+  const created = await raw.createNetwork({
+    Name: EGRESS_NETWORK, Driver: 'bridge', Labels: verifyLabels('egress-network'),
+  });
+  egressNetworkId = created.id;
+  const outbound = await createVerifyContainer({
     name: BRIDGE_OUT,
     Image: SOCAT_IMAGE,
     Cmd: [`TCP-LISTEN:${REG_PORT},fork,reuseaddr`, `TCP:host.docker.internal:${PORT}`],
     HostConfig: {
-      NetworkMode: docker.instanceNetwork(ID),
+      NetworkMode: egressNetworkId,
       ExtraHosts: ['host.docker.internal:host-gateway'],
     },
+    NetworkingConfig: { EndpointsConfig: { [egressNetworkId]: { GwPriority: 100 } } },
   }, 'bridge-out', true);
+  // 已在出向网络上启动后再接入实例网络：默认路由留在出向网络
+  await raw.getNetwork(network.Id).connect({
+    Container: outbound.Id,
+    EndpointConfig: { GwPriority: -1 },
+  });
 }
 
 async function assertTargetsAbsent() {
@@ -675,6 +691,26 @@ async function cleanup() {
 
   await inspectExpectedNetworkName(remember);
 
+  if (egressNetworkId) {
+    try {
+      const info = await inspectNetwork(egressNetworkId);
+      if (info) {
+        if (info.Name !== EGRESS_NETWORK || !hasAllLabels(info.Labels, verifyLabels('egress-network'))) {
+          throw new Error(`拒绝清理身份或归属不匹配的出向网络 ${egressNetworkId}`);
+        }
+        await raw.getNetwork(info.Id).remove();
+      }
+      egressNetworkId = undefined;
+    } catch (error) {
+      remember(error);
+    }
+  }
+
+  if (policyStack) {
+    for (const failure of await policyStack.close()) remember(failure);
+    policyStack = undefined;
+  }
+
   try {
     await assertScopedResourcesEmpty();
   } catch (error) {
@@ -801,7 +837,18 @@ async function main() {
       && trustedCommon.meta.hasNodeRedMetadata === false);
   let paletteMode = 'allowlist';
 
+  // Manager 的 Docker 调用走与 compose 相同的执行策略与网络隔离，实例入口的网络守卫才会放行
+  policyStack = await startPolicyStack({
+    identity: createFixtureIdentity({ suite: 'nodes', roles: ['main'] }),
+    networkPrefix: NET,
+    instanceDataRoot: TEST_DATA_ROOT,
+    allowedTags: [TAG],
+    portRange: { min: 30000, max: 30999 },
+    image: reviewedManagerImageId,
+    raw,
+  });
   const docker = new DockerClient({
+    connection: policyStack.connection,
     network: NET, imageRepo: 'nodered/node-red',
     portRange: { min: 30000, max: 30999 },
     instanceDataRoot: TEST_DATA_ROOT, timezone: 'Asia/Shanghai',

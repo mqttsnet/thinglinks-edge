@@ -207,7 +207,10 @@ async function runVerification(owner, ledger) {
   const info = await docker.getContainer(tracked.id).inspect();
   const host = info.HostConfig;
 
-  check('以非 root 运行', info.Config.User === 'node-red', `User=${info.Config.User}`);
+  // 产品固定用数字 uid:gid（不依赖镜像里的用户名解析），只要不是 root 即可
+  const [uid] = String(info.Config.User ?? '').split(':');
+  check('以非 root 运行', /^[1-9][0-9]*$/.test(uid) || /^[a-z][a-z0-9-]*$/.test(uid) && uid !== 'root',
+    `User=${info.Config.User}`);
   check('只读根文件系统生效', host.ReadonlyRootfs === true);
   check('内存配额生效', host.Memory === 256 * 1024 * 1024, `${host.Memory / 1024 / 1024} MB`);
   check('CPU 配额生效', host.NanoCpus === 5e8, `${host.NanoCpus / 1e9} 核`);

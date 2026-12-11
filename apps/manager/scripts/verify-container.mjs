@@ -8,6 +8,9 @@
  *
  * 同时验证网络回收：Manager 接入实例网络后，删实例前必须先把自己摘出去，
  * 否则 Docker 拒删网络 —— 而那个失败是被吞掉的，只会攒下一堆空网络。
+ *
+ * 拓扑与 compose 一致：Manager 不挂 docker.sock，经 DOCKER_HOST 走执行策略代理，
+ * 网络隔离服务登记每个实例网络（_policy-stack.mjs）；否则实例入口的网络守卫不放行。
  */
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -23,6 +26,9 @@ import {
   PLATFORM_NODE_PACKAGE,
 } from '../dist/core/nodes/platform-contract.js';
 import { adminSession } from './_session.mjs';
+import { createFixtureIdentity } from './_real-instance-fixture.mjs';
+import { startPolicyStack } from './_policy-stack.mjs';
+import { reclaimRunRoot } from './_reclaim-owner.mjs';
 
 const RUN_ID = randomUUID().replaceAll('-', '').slice(0, 12);
 const RUN_LABEL = 'com.mqttsnet.thinglinks-edge.verifier-run';
@@ -34,7 +40,6 @@ const MGR = `tle-cmgr-${RUN_ID}`;
 const NET = `tle-cnet-${RUN_ID}`;
 const ID = `ctr${RUN_ID}`;
 const INSTANCE_NETWORK = `${NET}-${ID}`;
-const GID_HELPER = `tle-cgid-${RUN_ID}`;
 const RESTORE_OK = `tle-crestore-${RUN_ID}`;
 const RESTORE_BAD = `tle-cbadrestore-${RUN_ID}`;
 // Restored data remains private (0700 directories / 0600 files). On native Linux,
@@ -47,6 +52,7 @@ const ADMIN_PW = `Aa1!${randomBytes(20).toString('base64url')}`;
 const ADMIN_NEXT_PW = `Aa1!${randomBytes(20).toString('base64url')}`;
 const MASTER_KEY = randomBytes(48).toString('base64url');
 const WRONG_MASTER_KEY = randomBytes(48).toString('base64url');
+const EDITOR_PW = randomBytes(24).toString('base64url');
 const TAG = '5.0.4-24-minimal';
 /** 第一个参数是挂载前缀，用于覆盖「企业反代把服务挂在子路径下」的形态 */
 const BASE = (process.argv[2] ?? '').replace(/\/+$/, '');
@@ -58,12 +64,14 @@ let IMAGE;
 let PORT;
 let INSTANCE_PORT_A;
 let INSTANCE_PORT_B;
+let EDITOR_PORT;
 let ORIGIN;
 let B;
 let RUN_ROOT;
 let OWNER_FILE;
 let TEST_EDGE_ROOT;
 let TEST_DATA_ROOT;
+let policyStack;
 let protectedBefore;
 
 const raw = new Docker();
@@ -78,24 +86,6 @@ const check = (name, ok, detail = '') => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', ...opts });
 
-/** docker.sock 在容器内的属组因宿主而异（Docker Desktop 下是 0，多数 Linux 是 docker 组） */
-async function socketGid() {
-  const gid = sh('docker', [
-    'run', '--name', GID_HELPER,
-    '--label', `${RUN_LABEL}=${RUN_ID}`, '--label', `${INSTANCE_LABEL}=${ID}`,
-    '--label', `${ROLE_LABEL}=socket-gid`, '--user', '0:0', '--read-only',
-    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-    '-v', '/var/run/docker.sock:/var/run/docker.sock:ro',
-    IMAGE, 'stat', '-c', '%g', '/var/run/docker.sock',
-  ]).trim();
-  await captureContainer(GID_HELPER, directLabels('socket-gid'));
-  await removeExactContainer(GID_HELPER, (info) => {
-    assert.ok(hasLabels(info.Config?.Labels, directLabels('socket-gid')));
-  });
-  assert.match(gid, /^\d+$/);
-  return gid;
-}
-
 const isDockerNotFound = (error) => error?.statusCode === 404;
 const isFsNotFound = (error) => error?.code === 'ENOENT';
 const hasLabels = (actual, expected) => Object.entries(expected)
@@ -103,6 +93,23 @@ const hasLabels = (actual, expected) => Object.entries(expected)
 const directLabels = (role) => ({
   [RUN_LABEL]: RUN_ID, [INSTANCE_LABEL]: ID, [ROLE_LABEL]: role,
 });
+
+/*
+ * 恢复只能以 Compose 维护形态执行（见 docs/guides/backup-restore.md）：保留已停止的
+ * Manager 容器作为维护身份依据，执行策略代理与网络隔离保持运行，维护进程是同一项目
+ * manager 服务的 one-off（`--entrypoint node`），经 DOCKER_HOST 走策略代理核查写入者。
+ * 这里按 Compose 会写下的同一组标签复现该形态，不放宽任何策略判断。
+ */
+const COMPOSE = 'com.docker.compose.';
+const COMPOSE_PROJECT = `tle-verify-restore-${RUN_ID}`;
+const composeManagerLabels = (oneoff) => ({
+  [`${COMPOSE}project`]: COMPOSE_PROJECT,
+  [`${COMPOSE}service`]: 'manager',
+  [`${COMPOSE}project.config_files`]: '/verify/docker-compose.yml',
+  [`${COMPOSE}project.working_dir`]: '/verify',
+  [`${COMPOSE}oneoff`]: oneoff ? 'True' : 'False',
+});
+const labelArgs = (labels) => Object.entries(labels).flatMap(([key, value]) => ['--label', `${key}=${value}`]);
 
 async function inspectOrAbsent(resource) {
   try {
@@ -188,6 +195,10 @@ async function removeRunRoot() {
   const ownerStat = await lstat(OWNER_FILE);
   assert.ok(ownerStat.isFile() && !ownerStat.isSymbolicLink());
   assert.equal(await readFile(OWNER_FILE, 'utf8'), RUN_ID);
+  if (IMAGE) {
+    reclaimRunRoot({ root: RUN_ROOT, image: IMAGE, name: `tle-creclaim-${RUN_ID}`,
+      labels: directLabels('reclaim') });
+  }
   await rm(RUN_ROOT, { recursive: true, force: false });
   await requirePathAbsent(RUN_ROOT, 'container verifier root');
   RUN_ROOT = undefined;
@@ -317,8 +328,8 @@ async function cleanup() {
     try { await task(); } catch (error) { errors.push(`${label}: ${error.message}`); }
   };
   for (const [name, role] of [
-    [GID_HELPER, 'socket-gid'], [RESTORE_OK, 'restore'],
-    [RESTORE_BAD, 'wrong-restore'], [MGR, 'manager'],
+    [RESTORE_OK, 'restore'], [`${RESTORE_OK}-mgr`, 'restore-manager'],
+    [RESTORE_BAD, 'wrong-restore'], [`${RESTORE_BAD}-mgr`, 'wrong-restore-manager'], [MGR, 'manager'],
   ]) {
     await attempt(name, () => removeExactContainer(name, (info) => {
       assert.ok(hasLabels(info.Config?.Labels, directLabels(role)));
@@ -331,7 +342,8 @@ async function cleanup() {
     await cleanupScope(await listDirectContainers(), 'container', (info) => {
       assert.equal(info.Config?.Labels?.[RUN_LABEL], RUN_ID);
       assert.equal(info.Config?.Labels?.[INSTANCE_LABEL], ID);
-      assert.ok(['socket-gid', 'manager', 'restore', 'wrong-restore']
+      assert.ok(['manager', 'restore', 'restore-manager', 'wrong-restore', 'wrong-restore-manager',
+        'restore-chown', 'wrong-restore-chown']
         .includes(info.Config?.Labels?.[ROLE_LABEL]));
     });
     assert.deepEqual(await listDirectContainers(), []);
@@ -346,6 +358,12 @@ async function cleanup() {
   await attempt('instance network', () => removeExactNetwork(INSTANCE_NETWORK, (info) => {
     assert.ok(hasLabels(info.Labels, { [MANAGED_LABEL]: 'true', [INSTANCE_LABEL]: ID }));
   }));
+  // Manager 与实例都已删除后再停执行策略栈：它注销残留网络的内核规则，再删自己的资源
+  await attempt('policy stack', async () => {
+    const failures = policyStack ? await policyStack.close() : [];
+    policyStack = undefined;
+    if (failures.length > 0) throw new Error(failures.map((failure) => failure.message ?? failure).join('; '));
+  });
   await attempt('direct network scope', async () => {
     await cleanupScope(await listDirectNetworks(), 'network', (info) => {
       assert.equal(info.Labels?.[RUN_LABEL], RUN_ID);
@@ -371,14 +389,66 @@ async function cleanup() {
   if (errors.length) throw new Error(`verifier cleanup failed: ${errors.join('; ')}`);
 }
 
+/** 以维护形态恢复 root/backup.tle-backup；返回 { ok, output }，命令失败不抛出 */
+async function runRestoreMaintenance({ root, masterKey, name, role }) {
+  const managerName = `${name}-mgr`;
+  const stack = await startPolicyStack({
+    identity: createFixtureIdentity({ suite: 'ctrr', roles: ['main'] }),
+    networkPrefix: `${NET}r`,
+    instanceDataRoot: join(root, 'instances'),
+    allowedTags: [TAG],
+    portRange: {
+      min: Math.min(INSTANCE_PORT_A, INSTANCE_PORT_B),
+      max: Math.max(INSTANCE_PORT_A, INSTANCE_PORT_B),
+    },
+    image: IMAGE,
+    managerContainer: managerName,
+    networkLabels: { [`${COMPOSE}project`]: COMPOSE_PROJECT, [`${COMPOSE}network`]: 'default' },
+    raw,
+  });
+  let result;
+  try {
+    sh('docker', ['create', '--name', managerName,
+      ...labelArgs({ ...composeManagerLabels(false), ...directLabels(`${role}-manager`) }),
+      '--user', 'node', '--network', stack.network.name,
+      '-v', `${root}:${root}`, '-e', `EDGE_DATA_ROOT=${root}`, IMAGE]);
+    await captureContainer(managerName, directLabels(`${role}-manager`));
+    try {
+      result = { ok: true, output: sh('docker', ['run', '--name', name,
+        ...labelArgs({ ...composeManagerLabels(true), ...directLabels(role) }),
+        '--user', 'node', '--entrypoint', 'node', '--network', stack.network.name,
+        '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+        '--tmpfs', '/tmp:rw,noexec,nosuid,size=32m', '-v', `${root}:${root}`,
+        '-e', `EDGE_DATA_ROOT=${root}`, '-e', `DOCKER_HOST=${stack.dockerHost}`,
+        '-e', `EXTERNAL_URL=${B}`, '-e', `MASTER_KEY=${masterKey}`,
+        IMAGE, 'dist/index.js', 'restore', `${root}/backup.tle-backup`], { stdio: 'pipe' }) };
+    } catch (error) {
+      result = { ok: false, output: `${error.stdout ?? ''}${error.stderr ?? ''}` };
+    }
+    await captureContainer(name, directLabels(role));
+    await removeExactContainer(name, (info) => {
+      assert.ok(hasLabels(info.Config?.Labels, directLabels(role)));
+    });
+  } finally {
+    await removeExactContainer(managerName, (info) => {
+      assert.ok(hasLabels(info.Config?.Labels, directLabels(`${role}-manager`)));
+    });
+    const failures = await stack.close();
+    if (failures.length > 0) throw new AggregateError(failures, 'restore policy stack cleanup failed');
+  }
+  // 维护进程按镜像用户 node 写出私有文件；原生 Linux 上的非 root 验证者要收回属主才能断言
+  reclaimRunRoot({ root, image: IMAGE, name: `${name}-chown`, labels: directLabels(`${role}-chown`) });
+  return result;
+}
+
 async function main() {
   console.log(`\n──── Manager 容器化 · 真实 Docker 验证（前缀 ${BASE || '/'}）────\n`);
   protectedBefore = await protectedSnapshot();
   IMAGE = await resolveManagerImage();
-  [PORT, INSTANCE_PORT_A, INSTANCE_PORT_B] = await Promise.all([
-    allocatePort(), allocatePort(), allocatePort(),
+  [PORT, INSTANCE_PORT_A, INSTANCE_PORT_B, EDITOR_PORT] = await Promise.all([
+    allocatePort(), allocatePort(), allocatePort(), allocatePort(),
   ]);
-  assert.equal(new Set([PORT, INSTANCE_PORT_A, INSTANCE_PORT_B]).size, 3);
+  assert.equal(new Set([PORT, INSTANCE_PORT_A, INSTANCE_PORT_B, EDITOR_PORT]).size, 4);
   ORIGIN = `http://127.0.0.1:${PORT}`;
   B = `${ORIGIN}${BASE}`;
   await createRunRoot();
@@ -387,20 +457,37 @@ async function main() {
   assert.deepEqual(await listDirectNetworks(), []);
   assert.deepEqual(await listManagedNetworks(), []);
 
-  const gid = await socketGid();
-  console.log(`  · 启动 Manager 容器（docker.sock 属组 gid=${gid}）…`);
+  policyStack = await startPolicyStack({
+    identity: createFixtureIdentity({ suite: 'ctr', roles: ['main'] }),
+    networkPrefix: NET,
+    instanceDataRoot: TEST_DATA_ROOT,
+    allowedTags: [TAG],
+    portRange: {
+      min: Math.min(INSTANCE_PORT_A, INSTANCE_PORT_B),
+      max: Math.max(INSTANCE_PORT_A, INSTANCE_PORT_B),
+    },
+    image: IMAGE,
+    managerContainer: MGR,
+    raw,
+  });
+  console.log('  · 启动 Manager 容器（经执行策略代理访问 Docker）…');
   sh('docker', [
     'run', '-d', '--name', MGR,
     '--label', `${RUN_LABEL}=${RUN_ID}`, '--label', `${INSTANCE_LABEL}=${ID}`,
     '--label', `${ROLE_LABEL}=manager`,
-    '--group-add', gid,
     '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
     '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
-    '-v', '/var/run/docker.sock:/var/run/docker.sock:ro',
+    '--network', policyStack.network.name,
+    '-e', `DOCKER_HOST=${policyStack.dockerHost}`,
+    '-e', `MANAGER_CONTAINER=${MGR}`,
     // 同名挂载：容器内路径必须等于宿主路径。Manager 用容器内视角 mkdir 实例数据目录，
     // 而 daemon 用宿主视角解析实例的 Binds —— 不同名就会各写各的，且毫无症状。
     '-v', `${TEST_EDGE_ROOT}:${TEST_EDGE_ROOT}`,
     '-p', `127.0.0.1:${PORT}:19100`,
+    // 编辑器走每实例独立来源；容器内外端口一致，与 compose 的发布方式相同
+    '-p', `127.0.0.1:${EDITOR_PORT}:${EDITOR_PORT}`,
+    '-e', `EDITOR_PORT_MIN=${EDITOR_PORT}`,
+    '-e', `EDITOR_PORT_MAX=${EDITOR_PORT}`,
     '-e', `EDGE_DATA_ROOT=${TEST_EDGE_ROOT}`,
     '-e', `EXTERNAL_URL=${B}`,
     '-e', `MASTER_KEY=${MASTER_KEY}`,
@@ -409,7 +496,6 @@ async function main() {
     '-e', `INSTANCE_PORT_MIN=${Math.min(INSTANCE_PORT_A, INSTANCE_PORT_B)}`,
     '-e', `INSTANCE_PORT_MAX=${Math.max(INSTANCE_PORT_A, INSTANCE_PORT_B)}`,
     '-e', `ALLOWED_IMAGE_TAGS=${TAG}`,
-    // 故意不给 MANAGER_CONTAINER：走 /.dockerenv + hostname 的回退分支
     IMAGE,
   ]);
   const managerInfo = await captureContainer(MGR, directLabels('manager'));
@@ -476,7 +562,8 @@ async function main() {
   const resourceProbe = JSON.parse(sh('docker', [
     'exec', MGR, 'node', '--input-type=module', '-e',
     `import Docker from 'dockerode'; import { lstat } from 'node:fs/promises';
-     const docker = new Docker();
+     const endpoint = new URL(process.env.DOCKER_HOST);
+     const docker = new Docker({ host: endpoint.hostname, port: Number(endpoint.port) });
      const code = async (promise) => promise.then(() => 200).catch((error) => error.statusCode ?? -1);
      const pathCode = await lstat(${JSON.stringify(join(TEST_DATA_ROOT, ID))})
        .then(() => 200).catch((error) => error.code === 'ENOENT' ? 404 : -1);
@@ -498,7 +585,8 @@ async function main() {
                            ports: [
                              { hostPort: INSTANCE_PORT_A, containerPort: 1883, protocol: 'tcp', hostIp: '127.0.0.1', purpose: 'MQTT broker' },
                              { hostPort: INSTANCE_PORT_B, containerPort: 502, protocol: 'tcp', hostIp: '127.0.0.1', purpose: 'Modbus TCP' },
-                           ] }),
+                           ],
+                           editorPassword: EDITOR_PW }),
   });
   const createdText = await created.text();
   check('通过容器内 Manager 创建实例', created.status === 201,
@@ -548,17 +636,39 @@ async function main() {
         health?.app?.ok === true, `app=${JSON.stringify(health?.app ?? null).slice(0, 60)}`);
   check('三层探针综合判定健康', health?.verdict === 'healthy', `verdict=${health?.verdict}`);
 
-  const editor = await fetch(`${B}/red/${ID}/`, { headers: { cookie }, redirect: 'manual' });
-  const editorBody = editor.status === 200 ? await editor.text() : '';
-  check('打开编辑器：反代取回真实 Node-RED 页面',
-        editor.status === 200 && /node-red/i.test(editorBody), `HTTP ${editor.status}`);
+  /*
+   * 打开编辑器：管理台只发一次性交接票据，编辑器在每实例独立来源上由容器内 Manager 反代。
+   * 这条链路在宿主态跑不通（解析不了 tle-nr-* 容器名），容器化之后必须通。
+   */
+  const editorOrigin = `http://127.0.0.1:${EDITOR_PORT}`;
+  const E = `${editorOrigin}${BASE}`;
+  const unlocked = await fetch(`${B}/api/instances/${ID}/editor-access`, {
+    method: 'POST', headers: { ...H, origin: ORIGIN }, body: JSON.stringify({ password: EDITOR_PW }),
+  });
+  const handoff = unlocked.status === 200 ? await unlocked.json() : {};
+  const entryUrl = typeof handoff.editorUrl === 'string' ? new URL(handoff.editorUrl) : undefined;
+  check('实例口令验证后拿到独立编辑器来源的入口',
+    unlocked.status === 200 && entryUrl?.origin === editorOrigin && entryUrl.hash.length > 1,
+    `HTTP ${unlocked.status} ${entryUrl?.origin ?? ''}`);
+  const exchange = await fetch(`${E}/red/${ID}/editor-handoff`, {
+    method: 'POST', headers: { 'content-type': 'application/json', cookie, origin: editorOrigin },
+    body: JSON.stringify({ ticket: entryUrl.hash.slice(1) }),
+  });
+  const exchanged = exchange.status === 200 ? await exchange.json() : {};
+  check('交接取得 token，存储键按 httpAdminRoot 命名空间化',
+    typeof exchanged.token?.access_token === 'string'
+      && exchanged.storageKey === authTokenKeyFor(`${BASE}/red/${ID}/`),
+    `HTTP ${exchange.status} ${exchanged.storageKey ?? ''}`);
 
-  const sso = await fetch(`${B}/red/${ID}/sso`, { headers: { cookie } });
-  const ssoBody = sso.status === 200 ? await sso.text() : '';
-  const expectedKey = authTokenKeyFor(`${BASE}/red/${ID}/`);
-  check('免密跳转下发按 httpAdminRoot 命名空间化的 token 键',
-        sso.status === 200 && ssoBody.includes(expectedKey),
-        /setItem\("([^"]+)"/.exec(ssoBody)?.[1] ?? `HTTP ${sso.status}`);
+  const editor = await fetch(`${E}/red/${ID}/`, { headers: { cookie }, redirect: 'manual' });
+  const editorBody = editor.status === 200 ? await editor.text() : '';
+  check('打开编辑器：容器内 Manager 反代取回真实 Node-RED 页面',
+        editor.status === 200 && editorBody.includes('red/red.min.js'), `HTTP ${editor.status}`);
+
+  const sso = await fetch(`${B}/red/${ID}/sso`, { headers: { cookie }, redirect: 'manual' });
+  check('旧免密入口仅引导显式口令验证',
+        sso.status === 302 && sso.headers.get('location') === `${BASE}/instances?editor=${ID}`,
+        `HTTP ${sso.status} → ${sso.headers.get('location') ?? ''}`);
 
   const logs = await (await fetch(`${B}/api/instances/${ID}/logs?tail=40`, { headers: { cookie } })).text();
   check('日志已解帧（容器内同样走多路复用流）',
@@ -623,10 +733,14 @@ async function main() {
         unknownApi.status === 404 && unknownType.includes('application/json'),
         `HTTP ${unknownApi.status} ${unknownType.split(';')[0]}`);
 
-  const stillProxied = await fetch(`${B}/red/${ID}/`, { headers: { cookie }, redirect: 'manual' });
+  const stillProxied = await fetch(`${E}/red/${ID}/`, { headers: { cookie }, redirect: 'manual' });
   const stillHtml = stillProxied.status === 200 ? await stillProxied.text() : '';
-  check('反代未被 SPA 兜底吞掉（仍是 Node-RED 而非控制台）',
-        stillProxied.status === 200 && !stillHtml.includes('__TLE_BASE__'), `HTTP ${stillProxied.status}`);
+  const managerOriginEditor = await fetch(`${B}/red/${ID}/`, { headers: { cookie }, redirect: 'manual' });
+  const managerOriginHtml = managerOriginEditor.status === 200 ? await managerOriginEditor.text() : '';
+  check('反代未被 SPA 兜底吞掉（编辑器来源仍是 Node-RED，管理台来源也不回控制台）',
+        stillProxied.status === 200 && !stillHtml.includes('__TLE_BASE__')
+          && !managerOriginHtml.includes('__TLE_BASE__'),
+        `editor HTTP ${stillProxied.status} · manager HTTP ${managerOriginEditor.status}`);
 
   if (BASE) {
     const outside = await fetch(`${ORIGIN}/instances`);
@@ -678,18 +792,11 @@ async function main() {
   await writeFile(join(otherRoot, 'manager', 'npm', 'verifier-sentinel'), 'keep-npm-cache');
   await writeFile(join(otherRoot, 'manager', 'verifier-config.json'), '{"keep":"local-config"}');
   await writeFile(`${otherRoot}/backup.tle-backup`, bkBuf, { mode: 0o644 });
-  sh('docker', ['run', '--name', RESTORE_OK, ...RESTORE_USER_ARGS,
-      '--label', `${RUN_LABEL}=${RUN_ID}`, '--label', `${INSTANCE_LABEL}=${ID}`,
-      '--label', `${ROLE_LABEL}=restore`, '--read-only', '--cap-drop', 'ALL',
-      '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,noexec,nosuid,size=32m',
-      '-v', `${otherRoot}:${otherRoot}`,
-      '-e', `EXTERNAL_URL=${B}`, '-e', `MASTER_KEY=${MASTER_KEY}`,
-      '-e', `EDGE_DATA_ROOT=${otherRoot}`,
-      IMAGE, 'node', 'dist/index.js', 'restore', `${otherRoot}/backup.tle-backup`]);
-  await captureContainer(RESTORE_OK, directLabels('restore'));
-  await removeExactContainer(RESTORE_OK, (info) => {
-    assert.ok(hasLabels(info.Config?.Labels, directLabels('restore')));
+  const restored = await runRestoreMaintenance({
+    root: otherRoot, masterKey: MASTER_KEY, name: RESTORE_OK, role: 'restore',
   });
+  check('Compose 维护形态的恢复经策略代理核实写入者后完成', restored.ok,
+    restored.ok ? '' : restored.output.trim().split('\n').slice(-3).join(' | '));
 
   // Check before opening SQLite: openDb itself can create new WAL/SHM files.
   for (const path of [
@@ -795,23 +902,10 @@ async function main() {
   await chmod(`${wrongRoot}/manager`, 0o777);
   await chmod(`${wrongRoot}/instances`, 0o777);
   await writeFile(`${wrongRoot}/backup.tle-backup`, bkBuf, { mode: 0o644 });
-  let keyRefused = false;
-  try {
-    sh('docker', ['run', '--name', RESTORE_BAD, ...RESTORE_USER_ARGS,
-        '--label', `${RUN_LABEL}=${RUN_ID}`, '--label', `${INSTANCE_LABEL}=${ID}`,
-        '--label', `${ROLE_LABEL}=wrong-restore`, '--read-only', '--cap-drop', 'ALL',
-        '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,noexec,nosuid,size=32m',
-        '-v', `${wrongRoot}:${wrongRoot}`,
-        '-e', `EXTERNAL_URL=${B}`, '-e', `MASTER_KEY=${WRONG_MASTER_KEY}`,
-        '-e', `EDGE_DATA_ROOT=${wrongRoot}`,
-        IMAGE, 'node', 'dist/index.js', 'restore', `${wrongRoot}/backup.tle-backup`], { stdio: 'pipe' });
-  } catch (e) {
-    keyRefused = /备份解密失败/.test(String(e.stderr ?? e.stdout ?? e.message));
-  }
-  await captureContainer(RESTORE_BAD, directLabels('wrong-restore'));
-  await removeExactContainer(RESTORE_BAD, (info) => {
-    assert.ok(hasLabels(info.Config?.Labels, directLabels('wrong-restore')));
+  const wrongKey = await runRestoreMaintenance({
+    root: wrongRoot, masterKey: WRONG_MASTER_KEY, name: RESTORE_BAD, role: 'wrong-restore',
   });
+  const keyRefused = !wrongKey.ok && /备份解密失败/.test(wrongKey.output);
   check('MASTER_KEY 不符时认证解密拒绝恢复', keyRefused);
 
   // ── 网络回收 ──

@@ -26,6 +26,7 @@ import { probeFreshHttpStatus, transportDiagnostics } from './_transport-diagnos
 import { chooseVerifierSubnet } from './_verifier-subnet.mjs';
 import { assertNetworkIsolationDeployment } from './verify-offline-bundle.mjs';
 import { captureDockerResource, cleanupTrackedDockerResources, requireDockerNameAbsent } from './verify-offline.mjs';
+import { reclaimRunRoot } from './_reclaim-owner.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const RUN_ID = randomUUID().replaceAll('-', '').slice(0, 12);
@@ -278,6 +279,11 @@ async function removeRunRoot() {
   const owner = await lstat(OWNER_FILE);
   assert.ok(owner.isFile() && !owner.isSymbolicLink());
   assert.equal(await readFile(OWNER_FILE, 'utf8'), RUN_ID);
+  // Manager 与实例以 uid 1000 写出私有的 npm 种子、spool 与流程文件
+  if (managerImageId) {
+    reclaimRunRoot({ root: RUN_ROOT, image: managerImageId, name: `tle-compose-reclaim-${RUN_ID}`,
+      labels: { [RUN_LABEL]: RUN_ID, [ROLE_LABEL]: 'reclaim' } });
+  }
   await rm(RUN_ROOT, { recursive: true, force: false });
   await requirePathAbsent(RUN_ROOT, 'compose verifier root');
   RUN_ROOT = undefined;
@@ -819,9 +825,12 @@ async function main() {
   // ── 受限 docker 代理 ────────────────────────────────────
   // 走到这里说明整条生命周期（建网络/建卷/建容器/塞 settings.js/启停/取日志/取 stats）
   // 都已经过代理跑通了 —— 这就是「白名单够用」的反证，不必再逐条正面验。
+  // Docker Desktop 把 /var/run/docker.sock 解析成 /run/host-services/docker.proxy.sock，按源与目标一起认
+  const isDockerSocket = (m) => /docker(\.proxy)?\.sock$/.test(String(m.Source))
+    || String(m.Destination) === '/var/run/docker.sock';
   const mounts = (info.Mounts ?? []).map((m) => m.Source);
   check('Manager 已不再挂载宿主 docker.sock',
-        !mounts.some((m) => String(m).includes('docker.sock')), mounts.join(' ') || '（无绑定挂载）');
+        !(info.Mounts ?? []).some(isDockerSocket), mounts.join(' ') || '（无绑定挂载）');
   check('Manager 已不需要附加属组',
         (info.HostConfig.GroupAdd ?? []).length === 0, JSON.stringify(info.HostConfig.GroupAdd ?? []));
 
@@ -829,9 +838,16 @@ async function main() {
     [COMPOSE_PROJECT_LABEL]: PROJECT, [COMPOSE_SERVICE_LABEL]: 'docker-proxy',
   });
   check('特权集中在代理上：只有它挂 socket，且是只读',
-        (proxyInfo.Mounts ?? []).some((m) => String(m.Source).includes('docker.sock') && m.RW === false));
+        (proxyInfo.Mounts ?? []).some((m) => isDockerSocket(m) && m.RW === false)
+          && (proxyInfo.Mounts ?? []).filter(isDockerSocket).every((m) => m.RW === false),
+        (proxyInfo.Mounts ?? []).map((m) => `${m.Source}:${m.Destination}:${m.RW ? 'rw' : 'ro'}`).join(' '));
   check('代理运行精确指定的策略镜像与入口', proxyInfo.Image === proxyImageId
     && JSON.stringify(proxyInfo.Config.Cmd) === JSON.stringify(['node', 'dist/docker-policy-main.js']));
+  // 走到这里实例已建成并写入 settings.js：在原生 Linux 上这依赖代理凭属组进入 0770 的实例目录
+  check('代理不带任何能力，只凭实例数据属组只读核验实例目录',
+    JSON.stringify(proxyInfo.HostConfig.CapDrop) === JSON.stringify(['ALL'])
+      && JSON.stringify(proxyInfo.HostConfig.GroupAdd ?? []) === JSON.stringify(['1000']),
+    `CapDrop=${JSON.stringify(proxyInfo.HostConfig.CapDrop)} GroupAdd=${JSON.stringify(proxyInfo.HostConfig.GroupAdd ?? [])}`);
   const controllerInfo = await captureContainer(NET_CONTROLLER, {
     [COMPOSE_PROJECT_LABEL]: PROJECT, [COMPOSE_SERVICE_LABEL]: 'network-isolation',
   });
@@ -1014,10 +1030,10 @@ async function main() {
   const restartedH = {
     cookie: restartedCookie, 'x-csrf-token': restartedCsrf, 'content-type': 'application/json',
   };
-  const deleteInstance = async (id, phase) => {
+  const deleteInstance = async (id, phase, query = '') => {
     const started = Date.now();
     try {
-      return await fetch(`${B}/api/instances/${id}`, {
+      return await fetch(`${B}/api/instances/${id}${query}`, {
         method: 'DELETE', headers: restartedH, signal: AbortSignal.timeout(30_000),
       });
     } catch (error) {
@@ -1046,10 +1062,49 @@ async function main() {
         } catch { diagnostic.internalHealth = 'unavailable'; }
       }
       diagnostic.freshHealth = await probeFreshHttpStatus(`${B}/healthz`);
+      try { diagnostic.managerLogs = compose('logs', '--tail', '40', 'manager').split('\n').slice(-40); }
+      catch { diagnostic.managerLogs = 'unavailable'; }
       throw new Error(`${phase}: ${JSON.stringify(diagnostic)}`, { cause: error });
     }
   };
-  const brokenDeleted = await deleteInstance(BROKEN_ID, 'delete broken instance');
+  const listIds = async () => {
+    const res = await fetch(`${B}/api/instances`, { headers: { cookie: restartedCookie } });
+    const body = await res.json().catch(() => ({}));
+    return { status: res.status, ids: Array.isArray(body.instances) ? body.instances.map((instance) => instance.id) : undefined };
+  };
+  const dataDirPresent = (instanceId) => lstat(join(TEST_DATA_ROOT, instanceId))
+    .then((stat) => stat.isDirectory() && !stat.isSymbolicLink(), (error) => {
+      if (isFsNotFound(error)) return false;
+      throw error;
+    });
+
+  // 同名容器/网络不归本平台所有时，删除必须失败关闭：既不碰冒名资源，也不丢实例记录与数据
+  const brokenRefused = await deleteInstance(BROKEN_ID, 'delete broken instance', '?removeData=true');
+  const brokenRefusedBody = await brokenRefused.text().catch(() => '');
+  const impostorAfterRefusal = await inspectOrAbsent(raw.getNetwork(`${NET}-${BROKEN_ID}`));
+  const foreignContainerAfterRefusal = await inspectOrAbsent(raw.getContainer(`tle-nr-${BROKEN_ID}`));
+  const afterRefusal = await listIds();
+  check('同名资源归属不符时删除被拒绝，冒名容器和网络原样保留',
+        brokenRefused.status >= 400
+          && foreignContainerAfterRefusal?.Config.Labels?.[MANAGED_LABEL] === 'false'
+          && impostorAfterRefusal?.Labels?.[MANAGED_LABEL] === 'false',
+        `HTTP ${brokenRefused.status} ${brokenRefusedBody.slice(0, 120)}`);
+  check('删除被拒绝时损坏实例的记录与数据目录都保留',
+        afterRefusal.ids?.includes(BROKEN_ID) === true && await dataDirPresent(BROKEN_ID),
+        `IDs=${afterRefusal.ids?.join(',') ?? '无'}`);
+  await removeExactContainer(`tle-nr-${BROKEN_ID}`, (current) => {
+    assert.ok(hasLabels(current.Config?.Labels, verifyLabels('foreign-container', BROKEN_ID)));
+    assert.equal(current.Config?.Labels?.[MANAGED_LABEL], 'false');
+  });
+  await removeExactNetwork(`${NET}-${BROKEN_ID}`, (current) => {
+    assert.ok(hasLabels(current.Labels, verifyLabels('foreign-network', BROKEN_ID)));
+    assert.equal(current.Labels?.[MANAGED_LABEL], 'false');
+  });
+  const brokenPurged = await deleteInstance(BROKEN_ID, 'purge broken instance', '?removeData=true');
+  check('冒名资源移走后显式删除损坏实例返回 204', brokenPurged.status === 204,
+        `HTTP ${brokenPurged.status}`);
+
+  // 默认删除只清理运行资源，保留实例数据与台账；显式 removeData=true 才连记录与数据一起删
   const healthyDeleted = await deleteInstance(ID, 'delete healthy instance');
   check('删除健康实例返回 204', healthyDeleted.status === 204,
         `HTTP ${healthyDeleted.status}`);
@@ -1066,35 +1121,19 @@ async function main() {
   immutableContainerIds.delete(`tle-nr-${ID}`);
   immutableNetworkIds.delete(`${NET}-${ID}`);
 
-  const afterDeleteListRes = await fetch(`${B}/api/instances`, {
-    headers: { cookie: restartedCookie },
-  });
-  const afterDeleteList = await afterDeleteListRes.json().catch(() => ({}));
-  const afterDeleteIds = Array.isArray(afterDeleteList.instances)
-    ? afterDeleteList.instances.map((instance) => instance.id)
-    : [];
-  check('删除后实例列表不再包含健康或损坏实例记录',
-        afterDeleteListRes.status === 200
-          && Array.isArray(afterDeleteList.instances)
-          && !afterDeleteIds.includes(ID)
-          && !afterDeleteIds.includes(BROKEN_ID),
-        `HTTP ${afterDeleteListRes.status}; IDs=${afterDeleteIds.join(',') || '空'}`);
+  const kept = await listIds();
+  const keptData = await dataDirPresent(ID);
+  check('默认删除只清理运行资源，实例记录与数据目录保留', kept.ids?.includes(ID) === true && keptData,
+        `IDs=${kept.ids?.join(',') ?? '无'} data=${keptData}`);
+  const healthyPurged = await deleteInstance(ID, 'purge healthy instance', '?removeData=true');
+  check('显式删除数据后返回 204', healthyPurged.status === 204, `HTTP ${healthyPurged.status}`);
+  check('显式删除数据后两个实例目录都已不存在', !(await dataDirPresent(ID)) && !(await dataDirPresent(BROKEN_ID)));
 
-  const impostorAfterDelete = await inspectOrAbsent(raw.getNetwork(`${NET}-${BROKEN_ID}`));
-  const foreignContainerAfterDelete = await inspectOrAbsent(raw.getContainer(`tle-nr-${BROKEN_ID}`));
-  check('删除损坏实例只删数据库记录，冒名容器和网络仍保留',
-        brokenDeleted.status === 204
-          && foreignContainerAfterDelete?.Config.Labels?.['com.mqttsnet.thinglinks-edge.managed'] === 'false'
-          && impostorAfterDelete?.Labels?.['com.mqttsnet.thinglinks-edge.managed'] === 'false',
-        `HTTP ${brokenDeleted.status}`);
-  await removeExactContainer(`tle-nr-${BROKEN_ID}`, (current) => {
-    assert.ok(hasLabels(current.Config?.Labels, verifyLabels('foreign-container', BROKEN_ID)));
-    assert.equal(current.Config?.Labels?.[MANAGED_LABEL], 'false');
-  });
-  await removeExactNetwork(`${NET}-${BROKEN_ID}`, (current) => {
-    assert.ok(hasLabels(current.Labels, verifyLabels('foreign-network', BROKEN_ID)));
-    assert.equal(current.Labels?.[MANAGED_LABEL], 'false');
-  });
+  const afterDelete = await listIds();
+  check('删除后实例列表不再包含健康或损坏实例记录',
+        afterDelete.status === 200 && Array.isArray(afterDelete.ids)
+          && !afterDelete.ids.includes(ID) && !afterDelete.ids.includes(BROKEN_ID),
+        `HTTP ${afterDelete.status}; IDs=${afterDelete.ids?.join(',') || '空'}`);
 
   // Only this disposable deployment loses its key. It must fail closed with its DB intact.
   sh(['exec', MGR, 'node', '-e', "require('node:fs').unlinkSync(process.env.MASTER_KEY_FILE)"]);

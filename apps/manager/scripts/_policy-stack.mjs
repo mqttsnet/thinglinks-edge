@@ -17,6 +17,11 @@
  * the relay: the relay *is* the Manager's network identity, exactly like the real
  * Manager container. Nothing here weakens a policy check.
  *
+ * A verifier that runs the real Manager image as a container passes
+ * `managerContainer` instead: no relay is created, the policy serves that container,
+ * and the caller attaches it to `network` and points DOCKER_HOST at `dockerHost`,
+ * exactly as compose does.
+ *
  * Every resource carries the invocation's exact ownership labels and is removed by
  * immutable ID. Kernel rules survive the isolation service by design, so close()
  * first asks it to unregister every network it still knows.
@@ -92,10 +97,16 @@ async function execOutput(raw, id, cmd) {
  * @param {string} [input.image]           policy/network image; defaults to MANAGER_IMAGE
  * @param {string} [input.imageRepo]
  * @param {import('dockerode')} [input.raw]
+ * @param {string} [input.managerContainer]  name of a real Manager container the caller
+ *   will run on `network`; when given, no relay is created
+ * @param {string[]} [input.allowedHostEndpoints]  TLE_POLICY_ALLOWED_HOST_ENDPOINTS entries
+ * @param {Record<string,string>} [input.networkLabels]  extra labels for the stack network
+ *   (e.g. the Compose project label a restore maintenance identity is checked against)
  */
 export async function startPolicyStack({
   identity, instanceDataRoot, networkPrefix = identity.networkPrefix, allowedTags, portRange,
   image = process.env.MANAGER_IMAGE?.trim() || '', imageRepo = 'nodered/node-red', raw = new Docker(),
+  managerContainer, allowedHostEndpoints = [], networkLabels = {},
 }) {
   if (!image) throw new Error('policy stack requires MANAGER_IMAGE (the image under test)');
   await raw.getImage(image).inspect().catch((error) => {
@@ -160,7 +171,9 @@ export async function startPolicyStack({
       await raw.createVolume({ Name: name, Labels: labels(`policy-${role}`) });
       owned.volumes.push({ role: `policy-${role}`, name });
     }
-    const network = await raw.createNetwork({ Name: names.network, Driver: 'bridge', Labels: labels('policy-network') });
+    const network = await raw.createNetwork({
+      Name: names.network, Driver: 'bridge', Labels: { ...networkLabels, ...labels('policy-network') },
+    });
     owned.networks.push({ id: network.id, name: names.network });
 
     // Host networking shares one port space with every other deployment on the host
@@ -210,7 +223,7 @@ export async function startPolicyStack({
       Env: [
         `TLE_POLICY_DATA_ROOT=${instanceDataRoot}`,
         `TLE_POLICY_NETWORK_PREFIX=${networkPrefix}`,
-        `TLE_POLICY_MANAGER_CONTAINER=${names.relay}`,
+        `TLE_POLICY_MANAGER_CONTAINER=${managerContainer ?? names.relay}`,
         `TLE_POLICY_IMAGE_REPO=${imageRepo}`,
         `TLE_POLICY_ALLOWED_TAGS=${allowedTags.join(',')}`,
         `TLE_POLICY_PORT_MIN=${portRange.min}`,
@@ -218,13 +231,16 @@ export async function startPolicyStack({
         `TLE_POLICY_NETWORK_SOCKET=${CONTROL_DIR}/control.sock`,
         `TLE_POLICY_NETWORK_HEALTH_PORT=${healthPort}`,
         `TLE_POLICY_STATE_ROOT=${POLICY_STATE}`,
-        'TLE_POLICY_ALLOWED_HOST_ENDPOINTS=[]',
+        `TLE_POLICY_ALLOWED_HOST_ENDPOINTS=${JSON.stringify(allowedHostEndpoints)}`,
       ],
       Healthcheck: {
         Test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:2375/healthz'],
         Interval: 1_000_000_000, Timeout: 3_000_000_000, Retries: 60, StartPeriod: 0,
       },
       HostConfig: {
+        // As in compose: the policy enters 0770 instance directories only through the
+        // owning group. In-process verifier Managers create them as the runner user.
+        GroupAdd: [...new Set(['1000', ...(process.platform === 'linux' ? [String(process.getgid())] : [])])],
         NetworkMode: network.id, CapDrop: ['ALL'], ReadonlyRootfs: true,
         SecurityOpt: ['no-new-privileges:true'], Memory: 192 * 1024 ** 2, PidsLimit: 64,
         Tmpfs: { '/tmp': 'rw,noexec,nosuid,nodev,size=16m' },
@@ -236,6 +252,19 @@ export async function startPolicyStack({
       },
     });
     await waitHealthy(raw, proxyId, 'Docker policy proxy');
+
+    if (managerContainer) {
+      return {
+        /** Attach the Manager container here (NetworkMode or connect). */
+        network: { id: network.id, name: names.network },
+        /** DOCKER_HOST for the Manager container, as compose sets it. */
+        dockerHost: `tcp://${names.proxy}:2375`,
+        managerContainer,
+        proxyContainer: names.proxy,
+        healthPort,
+        close,
+      };
+    }
 
     const relayId = await create('relay', {
       name: names.relay,
