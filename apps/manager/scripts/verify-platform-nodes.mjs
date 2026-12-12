@@ -28,15 +28,15 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
 import Docker from 'dockerode';
-import { runProxyPolicySelfTests } from './verify-platform-manager-entry.mjs';
+import { startPolicyStack } from './_policy-stack.mjs';
+import { createFixtureIdentity } from './_real-instance-fixture.mjs';
+import { RECLAIM_OWNER, reclaimRunRoot } from './_reclaim-owner.mjs';
 import { probeFreshHttpStatus, transportDiagnostics } from './_transport-diagnostics.mjs';
 
-import {
-  assertSafeCreateOptions,
-  buildCreateOptions,
-  containerName,
-} from '../dist/core/instance/container-spec.js';
-import { tarFile } from '../dist/core/archive/tar.js';
+import { containerName } from '../dist/core/instance/container-spec.js';
+import { SCHEMA_VERSION } from '../dist/core/db.js';
+import { NETWORK_POLICY_REALM_LABEL } from '../dist/core/docker-policy/network-intents.js';
+import { assertInstanceResourceBudget } from '../dist/core/instance/resource-budget.js';
 import { verifyInstalledPlatformFiles } from '../dist/core/nodes/installed-files.js';
 import {
   LEGACY_PLATFORM_FILES,
@@ -76,6 +76,18 @@ const CHECKPOINT_FILES = [
   'package-lock.json', 'package-lock.json.backup', '.config.nodes.json',
   '.config.nodes.json.backup', '.config.modules.json', '.config.modules.json.backup',
 ];
+/*
+ * On native Linux the Manager/Node-RED (uid 1000) and the policy (uid 0 without DAC
+ * capabilities) must traverse the run root to reach their same-path bind mounts; a
+ * 0700 root owned by the runner blocks them. Search-only 0711 keeps it unlistable.
+ * Docker Desktop maps ownership, so the root stays 0700 there.
+ */
+// Even as uid 1000 the policy (uid 0, no capabilities, data group only) needs search.
+const RUN_ROOT_MODE = process.platform === 'linux' ? 0o711 : 0o700;
+/** Scenarios whose containers must exist before the Manager upgrade starts. */
+const PREEXISTING_FIXTURES = new Set(['runok', 'stopok', 'sameok', 'samethrow', 'staged', 'staged-rb']);
+/** Fixture containers the policy admits at once: the preexisting set plus one probe, with margin. */
+const PEAK_FIXTURE_CONTAINERS = PREEXISTING_FIXTURES.size + 2;
 const EDGE_MODULE_PATH = 'node_modules/@mqttsnet/thinglinks-edge-nodes';
 const COMMON_MODULE_PATH = 'node_modules/@mqttsnet/thinglinks-node-red-common';
 const results = new Map(phases.map((phase) => [phase, undefined]));
@@ -93,6 +105,24 @@ export function resolveCanonicalTempParent(adapters = {}) {
 }
 
 const CANONICAL_TMP_PARENT = resolveCanonicalTempParent();
+
+/**
+ * Largest 0.05-step CPU quota (at most the historical 0.5) for which the peak fixture
+ * set fits the product's own admission budget on this host. Fails clearly on hosts too
+ * small to run Node-RED fixtures at a usable quota.
+ */
+export function fixtureCpuQuota(hostCpus, memTotalMb = 1024 ** 2, budget = assertInstanceResourceBudget) {
+  for (let quota = 0.5; quota >= 0.25 - 1e-9; quota = Math.round((quota - 0.05) * 100) / 100) {
+    try {
+      budget({ cpuCount: hostCpus, memTotalMb },
+        Array.from({ length: PEAK_FIXTURE_CONTAINERS - 1 }, () => ({ memLimit: 256, cpuLimit: quota })),
+        { memoryMb: 256, cpus: quota });
+      return quota;
+    } catch { /* try a smaller quota */ }
+  }
+  throw new Error(`platform matrix needs a larger Docker host: ${hostCpus} CPUs cannot admit `
+    + `${PEAK_FIXTURE_CONTAINERS} Node-RED fixtures at 0.25 CPU`);
+}
 
 const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
@@ -214,7 +244,12 @@ async function relevantDockerSnapshot() {
     .map((item) => ({ id: item.Id, tags: [...(item.RepoTags ?? [])].sort() }))
     .sort((left, right) => left.id.localeCompare(right.id));
   const volumeList = await raw.listVolumes();
-  const volumes = (volumeList.Volumes ?? []).map((item) => ({
+  // Volumes are scoped like containers and networks: unrelated Compose projects on a
+  // shared Docker host add and remove their own volumes while this suite runs. This
+  // run's containers are asserted volume-free when created (trackContainer) and when
+  // isolated (assertIsolatedInstance), so a run-owned volume cannot hide outside the scope.
+  const volumes = (volumeList.Volumes ?? []).filter((item) => relevant.test(item.Name)
+    || Object.values(item.Labels ?? {}).some((value) => relevant.test(value))).map((item) => ({
     name: item.Name,
     driver: item.Driver,
     labels: Object.entries(item.Labels ?? {}).sort(([left], [right]) => left.localeCompare(right)),
@@ -240,6 +275,15 @@ async function protectedDockerSnapshot() {
     };
   }));
   return snapshots.sort((left, right) => left.id.localeCompare(right.id));
+}
+
+/** The policy pins NetworkMode to the instance network id; never-started containers have no endpoint yet. */
+function instanceNetworkId(info) {
+  const networkId = info.HostConfig?.NetworkMode;
+  assert.match(networkId ?? '', /^[a-f0-9]{64}$/, `${info.Name} is not pinned to its instance network`);
+  assert.deepEqual(Object.keys(info.NetworkSettings?.Networks ?? {}).length, 1,
+    `${info.Name} must join exactly its own network`);
+  return networkId;
 }
 
 function containerRuntimeFact(info) {
@@ -645,12 +689,38 @@ async function waitFor(label, task, options = {}) {
   throw new Error(`timed out waiting for ${label}${lastError ? `: ${safeError(lastError)}` : ''}`);
 }
 
+/*
+ * Two kinds of Docker resources belong to a run:
+ *   - verifier helpers, created here with RUN_LABEL;
+ *   - product resources the Docker policy created for this run's instances. The policy
+ *     admits only product labels, so they carry no verifier label. They are owned by
+ *     the run-unique instance id prefix plus the product's exact naming.
+ * Removal re-inspects and requires one of the two ownership proofs every time.
+ */
+export function productResourceOwned(kind, info, owner) {
+  const labels = (kind === 'container' ? info?.Config?.Labels : info?.Labels) ?? {};
+  const name = kind === 'container' ? String(info?.Name ?? '').replace(/^\//, '') : info?.Name;
+  const instanceId = labels[INSTANCE_LABEL];
+  if (labels[MANAGED_LABEL] !== 'true' || labels[RUN_LABEL] !== undefined) return false;
+  if (typeof instanceId !== 'string' || !/^[a-z][a-z0-9-]{1,30}[a-z0-9]$/.test(instanceId)) return false;
+  if (!instanceId.startsWith(`${owner.instancePrefix}-`)) return false;
+  const probe = new RegExp(`^tle-nr-migrate-${instanceId}-[a-f0-9]{8,64}${kind === 'network' ? '-net' : ''}$`);
+  const canonical = kind === 'container' ? containerName(instanceId) : `${owner.networkPrefix}-${instanceId}`;
+  return name === canonical || probe.test(name);
+}
+
 class RunResources {
-  constructor(runId, root) {
+  constructor(runId, root, owner) {
     this.runId = runId;
     this.root = root;
+    this.owner = owner;
     this.containers = new Map();
     this.networks = new Map();
+  }
+
+  owns(kind, info) {
+    const labels = kind === 'container' ? info.Config?.Labels : info.Labels;
+    return labels?.[RUN_LABEL] === this.runId || productResourceOwned(kind, info, this.owner);
   }
 
   async trackContainer(container, name) {
@@ -662,13 +732,6 @@ class RunResources {
     return info.Id;
   }
 
-  async trackNetwork(network, name) {
-    const info = await network.inspect();
-    assert.equal(info.Labels?.[RUN_LABEL], this.runId);
-    this.networks.set(info.Id, name);
-    return info.Id;
-  }
-
   async removeContainer(id) {
     const ref = raw.getContainer(id);
     const info = await ref.inspect().catch(() => undefined);
@@ -676,7 +739,7 @@ class RunResources {
       this.containers.delete(id);
       return;
     }
-    assert.equal(info.Config.Labels?.[RUN_LABEL], this.runId, `refuse foreign container ${id}`);
+    assert.equal(this.owns('container', info), true, `refuse foreign container ${id}`);
     await ref.remove({ force: true, v: true });
     assert.equal(await ref.inspect().then(() => true).catch(() => false), false);
     this.containers.delete(id);
@@ -689,31 +752,38 @@ class RunResources {
       this.networks.delete(id);
       return;
     }
-    assert.equal(info.Labels?.[RUN_LABEL], this.runId, `refuse foreign network ${id}`);
+    assert.equal(this.owns('network', info), true, `refuse foreign network ${id}`);
     await ref.remove();
     assert.equal(await ref.inspect().then(() => true).catch(() => false), false);
     this.networks.delete(id);
   }
 
   async discover() {
-    const containers = await raw.listContainers({
-      all: true, filters: { label: [`${RUN_LABEL}=${this.runId}`] },
-    });
-    for (const item of containers) this.containers.set(item.Id, item.Names[0] ?? item.Id);
+    const containers = [
+      ...await raw.listContainers({ all: true, filters: { label: [`${RUN_LABEL}=${this.runId}`] } }),
+      ...await raw.listContainers({ all: true, filters: { label: [`${MANAGED_LABEL}=true`] } }),
+    ];
     for (const item of containers) {
       const info = await raw.getContainer(item.Id).inspect().catch((error) => {
         if (error.statusCode === 404) return undefined;
         throw error;
       });
-      if (!info) continue;
-      assert.equal(info.Config.Labels?.[RUN_LABEL], this.runId,
-        `discovered container owner changed ${item.Id}`);
+      if (!info || !this.owns('container', info)) continue;
+      this.containers.set(info.Id, info.Name.replace(/^\//, ''));
       assert.equal((info.Mounts ?? []).some((mount) => mount.Type === 'volume'), false,
-        `${item.Names[0] ?? item.Id} acquired an unexpected Docker volume`);
+        `${info.Name} acquired an unexpected Docker volume`);
     }
-    for (const item of await raw.listNetworks({
-      filters: { label: [`${RUN_LABEL}=${this.runId}`] },
-    })) this.networks.set(item.Id, item.Name);
+    const networks = [
+      ...await raw.listNetworks({ filters: { label: [`${RUN_LABEL}=${this.runId}`] } }),
+      ...await raw.listNetworks({ filters: { label: [`${MANAGED_LABEL}=true`] } }),
+    ];
+    for (const item of networks) {
+      const info = await raw.getNetwork(item.Id).inspect().catch((error) => {
+        if (error.statusCode === 404) return undefined;
+        throw error;
+      });
+      if (info && this.owns('network', info)) this.networks.set(info.Id, info.Name);
+    }
   }
 }
 
@@ -729,15 +799,17 @@ class PlatformVerifier {
     this.fixtureSpecPath = undefined;
     this.master = randomBytes(48).toString('base64url');
     this.adminPassword = randomBytes(24).toString('base64url');
-    this.resources = new RunResources(this.runId, undefined);
+    // First-run setup always requires the deployment install token (fix(auth) 1e080ca).
+    this.installToken = randomBytes(24).toString('base64url');
     this.managerName = `${this.runId}-manager`;
-    this.proxyName = `${this.runId}-docker-proxy`;
-    this.controlNetworkName = `${this.runId}-control`;
     this.networkPrefix = `${this.runId}-instance`;
+    this.resources = new RunResources(this.runId, undefined, {
+      instancePrefix: this.instancePrefix, networkPrefix: this.networkPrefix,
+    });
     this.hostPort = undefined;
     this.managerId = undefined;
-    this.proxyId = undefined;
-    this.controlNetworkId = undefined;
+    this.stack = undefined;
+    this.fixtureCpus = undefined;
     this.nodeImageId = undefined;
     this.mosquittoImageId = undefined;
     this.managerImageId = undefined;
@@ -745,16 +817,14 @@ class PlatformVerifier {
     this.knownReady = new Set();
     this.initialSnapshots = new Map();
     this.stagedRollbackVerified = false;
-    this.networkOrdinal = 0;
-    this.subnetSecondOctet = undefined;
   }
 
   initializeWorkspace() {
     this.root = realpathSync(mkdtempSync(join(CANONICAL_TMP_PARENT, `${this.runId}-`)));
-    chmodSync(this.root, 0o700);
+    chmodSync(this.root, RUN_ROOT_MODE);
     const rootStat = lstatSync(this.root);
     assert.equal(rootStat.isDirectory() && !rootStat.isSymbolicLink()
-      && (rootStat.mode & 0o777) === 0o700, true, 'private verifier root');
+      && (rootStat.mode & 0o777) === RUN_ROOT_MODE, true, 'private verifier root');
     this.dataRoot = join(this.root, 'edge-data');
     this.controlRoot = join(this.root, 'control');
     this.resultsRoot = join(this.root, 'results');
@@ -817,35 +887,9 @@ class PlatformVerifier {
     this.managerImageId = manager.Id;
     this.nodeImageId = node.Id;
     this.mosquittoImageId = mosquitto.Id;
-    const occupied = (await raw.listNetworks()).flatMap((network) => (
-      network.IPAM?.Config ?? []
-    )).map((config) => String(config.Subnet ?? ''));
-    this.subnetSecondOctet = Array.from({ length: 35 }, (_, index) => 219 + index)
-      .find((candidate) => (
-        !occupied.some((subnet) => subnet.startsWith(`10.${candidate}.`))
-        && !occupied.some((subnet) => subnet.startsWith(`10.${candidate + 1}.`))
-      ));
-    assert.ok(this.subnetSecondOctet && this.subnetSecondOctet < 254,
-      'no isolated verifier subnet pair available');
-  }
-
-  async createNetwork(name, labels, internal = true) {
-    const ordinal = this.networkOrdinal++;
-    const third = Math.floor(ordinal / 32);
-    const fourth = (ordinal % 32) * 8;
-    assert.ok(third < 256);
-    const network = await raw.createNetwork({
-      Name: name, Driver: 'bridge', Internal: internal,
-      Labels: { ...labels, [RUN_LABEL]: this.runId },
-      IPAM: {
-        Driver: 'default',
-        Config: [{ Subnet: `10.${this.subnetSecondOctet}.${third}.${fourth}/29` }],
-      },
-    });
-    const id = await this.resources.trackNetwork(network, name);
-    const info = await network.inspect();
-    assert.equal(info.Internal, internal);
-    return id;
+    // Size fixture quotas to the deployment budget the policy and Manager enforce.
+    const info = await raw.info();
+    this.fixtureCpus = fixtureCpuQuota(info.NCPU, Math.floor(info.MemTotal / 1024 ** 2));
   }
 
   async createContainer(options, name) {
@@ -880,7 +924,10 @@ class PlatformVerifier {
 
   fixtureDefinitions() {
     if (this.stoppedStageOnly) {
-      return [{ label: 'rs-stage', id: this.id('rs-stage'), running: false, driftEnvironment: false }];
+      return [{
+        label: 'rs-stage', id: this.id('rs-stage'), running: false,
+        driftEnvironment: false, preexisting: true,
+      }];
     }
     const running = [
       'runok', 'sameok', 'samethrow', 'staged', 'rset',
@@ -895,10 +942,12 @@ class PlatformVerifier {
       ...running.map((label) => ({
         label, id: this.id(label), running: true,
         driftEnvironment: label === 'sameok' || label === 'samethrow',
+        preexisting: PREEXISTING_FIXTURES.has(label),
       })),
       ...stopped.map((label) => ({
         label, id: this.id(label), running: false,
         driftEnvironment: false,
+        preexisting: PREEXISTING_FIXTURES.has(label),
       })),
     ];
   }
@@ -907,6 +956,7 @@ class PlatformVerifier {
     this.fixtures = this.fixtureDefinitions();
     writeDurableJson(this.fixtureSpecPath, {
       version: 1,
+      cpus: this.fixtureCpus,
       instances: this.fixtures.map(({ id, running, driftEnvironment }) => ({
         id, running,
         driftEnvironment,
@@ -928,64 +978,33 @@ class PlatformVerifier {
     db.close();
   }
 
-  async createFixture(definition) {
-    const instanceDataRoot = trustedDirectoryWithin(this.root,
-      join(this.dataRoot, 'instances'));
-    trustedDirectoryWithin(instanceDataRoot, join(instanceDataRoot, definition.id));
-    const networkName = `${this.networkPrefix}-${definition.id}`;
-    const networkId = await this.createNetwork(networkName, {
-      [MANAGED_LABEL]: 'true', [INSTANCE_LABEL]: definition.id,
-    });
-    const expectedManager = definition.driftEnvironment
-      ? 'http://wrong.invalid:19100'
-      : `http://${this.managerName}:19100`;
-    const options = buildCreateOptions({
-      id: definition.id,
-      imageTag: '5.0.4-24-minimal',
-      memoryMb: 256,
-      cpus: 0.5,
-      ports: [],
-      adminRoot: `/red/${definition.id}/`,
-      ingestToken: secret(this.master, `ingest-token:${definition.id}`, 32),
-      managerUrl: expectedManager,
-      npmRegistry: `http://${this.managerName}:19100/npm/`,
-    }, {
-      network: networkId,
-      imageRepo: 'nodered/node-red',
-      instanceDataRoot,
-      timezone: 'UTC',
-      imageIdOverride: this.nodeImageId,
-    });
-    assertSafeCreateOptions(options, { instanceDataRoot });
-    const created = await this.createContainer(options, containerName(definition.id));
-    definition.containerId = created.id;
-    definition.networkId = networkId;
-    if (definition.running) await created.container.start();
-  }
-
-  async createAllFixtures() {
-    for (const fixture of this.fixtures) await this.createFixture(fixture);
-    const running = this.fixtures.filter((fixture) => fixture.running);
-    await Promise.all(running.map((fixture) => this.waitFixtureReady(fixture)));
-    if (this.fixtures.some((fixture) => fixture.label === 'staged')) {
-      await this.hotStagePreexistingFixture('staged');
-    }
-    if (this.fixtures.some((fixture) => fixture.label === 'staged-rb')) {
-      await this.hotStagePreexistingFixture('staged-rb');
-    }
-    for (const fixture of this.fixtures) {
+  /*
+   * Every fixture has its v12 row and data tree before the Manager upgrade. Their
+   * containers are created through the deployed policy, which admits each one
+   * against the deployment's CPU/memory budget; a v12 host could never have held all
+   * of this matrix's quotas at once. The scenarios that must predate the upgrade
+   * (including the two hot-staged packages) are created before the Manager starts;
+   * the rest are created just before their phase and deleted after it.
+   */
+  async createPreexistingFixtures() {
+    const preexisting = this.fixtures.filter((fixture) => fixture.preexisting);
+    assert.ok(preexisting.length > 0);
+    await this.buildPreexistingRuntime(preexisting);
+    for (const fixture of preexisting) {
       const info = await this.currentContainer(fixture.id);
+      fixture.containerId = info.Id;
+      fixture.networkId = instanceNetworkId(info);
       assert.equal(info.State.Running, fixture.running);
-      const root = join(this.dataRoot, 'instances', fixture.id);
-      const logs = dockerLogText(await raw.getContainer(info.Id).logs({ stdout: true, stderr: true }));
-      this.initialSnapshots.set(fixture.id, {
-        ...rollbackSnapshot(root),
-        installLogCount: (logs.match(/Installing module: @mqttsnet\/thinglinks-edge-nodes/g) ?? []).length,
-        uninstallLogCount: (logs.match(
-          /(?:Removing|Removed|Uninstalling|Uninstalled) module: @mqttsnet\/thinglinks-edge-nodes/g,
-        ) ?? []).length,
-      });
+      await this.assertIsolatedInstance(fixture.id);
     }
+    await Promise.all(preexisting.filter((fixture) => fixture.running)
+      .map((fixture) => this.waitFixtureReady(fixture)));
+    for (const label of ['staged', 'staged-rb']) {
+      if (preexisting.some((fixture) => fixture.label === label)) {
+        await this.hotStagePreexistingFixture(label);
+      }
+    }
+    for (const fixture of preexisting) await this.captureInitialSnapshot(fixture);
   }
 
   async waitFixtureReady(fixture) {
@@ -1024,6 +1043,9 @@ class PlatformVerifier {
       await created.container.start();
       await waitFor('pre-Manager seed registry', async () => {
         const logs = dockerLogText(await created.container.logs({ stdout: true, stderr: true }));
+        if (!(await created.container.inspect()).State.Running) {
+          throw new Error(`seed registry exited: ${logs.slice(-600)}`);
+        }
         return logs.includes('[verify-seed-registry] ready');
       }, { timeoutMs: 30_000 });
       const response = await this.fixtureAdminRequest(label, 'nodes', {
@@ -1060,434 +1082,178 @@ class PlatformVerifier {
     }
   }
 
-  async startDockerProxy() {
-    // Only the Manager/proxy control plane publishes a loopback host port. Every
-    // Node-RED instance/probe network remains Internal=true and has no host port.
-    this.controlNetworkId = await this.createNetwork(this.controlNetworkName, {}, false);
-    const created = await this.createContainer({
+  /*
+   * The production execution boundary for this run: the Docker policy proxy and the
+   * network-isolation service started from the image under test, exactly as compose
+   * runs them. The policy serves only the container named `this.managerName`, so the
+   * Manager, the pre-upgrade fixture builder and every fixture exec use that identity.
+   * The old verifier-only proxy (its own allow/deny matrix) is gone: the product
+   * policy is what the Manager must work against, and its request/deny matrix is
+   * covered by the policy unit tests and the verify-proxy / instance-isolation suites.
+   */
+  async startExecutionBoundary() {
+    this.stack = await startPolicyStack({
+      identity: createFixtureIdentity({ suite: 'pnodes', roles: ['main'] }),
+      instanceDataRoot: join(this.dataRoot, 'instances'),
+      networkPrefix: this.networkPrefix,
+      allowedTags: ['5.0.4-24-minimal'],
+      portRange: { min: 30000, max: 30999 },
+      image: this.managerImageId,
+      managerContainer: this.managerName,
+      raw,
+    });
+  }
+
+  async boundaryDiagnostics() {
+    if (!this.stack) return 'policy-not-started';
+    const describe = async (name) => {
+      const info = await raw.getContainer(name).inspect().catch(() => undefined);
+      if (!info) return 'absent';
+      const logs = dockerLogText(await raw.getContainer(info.Id)
+        .logs({ stdout: true, stderr: true, tail: 5 }).catch(() => Buffer.alloc(0)))
+        .split('\n').filter(Boolean).join(' / ');
+      return `${info.State.Status}${logs ? ` (${logs})` : ''}`;
+    };
+    return `proxy=${safeError(await describe(this.stack.proxyContainer))}`;
+  }
+
+  fixtureRuntimeRequest(definitions) {
+    return JSON.stringify({
+      cpus: this.fixtureCpus,
+      instances: definitions.map(({ id, running, driftEnvironment }) => ({
+        id, running, driftEnvironment,
+      })),
+    });
+  }
+
+  /** Pre-upgrade fixtures: a one-off holding the Manager's identity drives the product client. */
+  async buildPreexistingRuntime(definitions) {
+    const name = this.managerName;
+    const { container, id } = await this.createContainer({
       Image: this.managerImageId,
-      User: 'root',
-      Cmd: ['node', '/verify/entry.mjs', 'docker-proxy'],
+      User: 'node',
+      Cmd: ['node', '/verify/entry.mjs', 'fixture-runtime'],
       Env: [
-        `VERIFY_RUN_ID=${this.runId}`,
-        `VERIFY_INSTANCE_PREFIX=${this.instancePrefix}`,
+        `VERIFY_FIXTURE_RUNTIME=${this.fixtureRuntimeRequest(definitions)}`,
         `VERIFY_MANAGER_NAME=${this.managerName}`,
-        `VERIFY_NODE_IMAGE_ID=${this.nodeImageId}`,
-        `VERIFY_SUBNET_PREFIX=10.${this.subnetSecondOctet + 1}`,
-        `VERIFY_INSTANCE_DATA_ROOT=${join(this.dataRoot, 'instances')}`,
-        `VERIFY_NETWORK_PREFIX=${this.networkPrefix}`,
+        `INSTANCE_DATA_ROOT=${join(this.dataRoot, 'instances')}`,
+        `INSTANCE_NETWORK=${this.networkPrefix}`,
+        `DOCKER_HOST=${this.stack.dockerHost}`,
+        `MASTER_KEY=${this.master}`,
       ],
       HostConfig: {
-        NetworkMode: this.controlNetworkId,
+        NetworkMode: this.stack.network.id,
         ReadonlyRootfs: true,
-        Binds: [
-          `${ENTRY_PATH}:/verify/entry.mjs:ro`,
-          '/var/run/docker.sock:/var/run/docker.sock:ro',
-        ],
-        Tmpfs: { '/tmp': 'rw,noexec,nosuid,size=32m' },
-        CapDrop: ['ALL'],
-        SecurityOpt: ['no-new-privileges:true'],
+        Binds: [`${ENTRY_PATH}:/verify/entry.mjs:ro`, `${this.dataRoot}:${this.dataRoot}`],
+        Tmpfs: { '/tmp': 'rw,noexec,nosuid,size=64m' },
+        CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges:true'],
       },
       Labels: {},
-    }, this.proxyName);
-    this.proxyId = created.id;
-    await created.container.start();
-    await waitFor('verifier Docker proxy', async () => {
-      const info = await created.container.inspect();
-      if (!info.State.Running) throw new Error('Docker proxy exited');
-      const logs = (await created.container.logs({ stdout: true, stderr: true })).toString('utf8');
-      return logs.includes('[verify-proxy] ready');
-    }, { timeoutMs: 30_000 });
+    }, name);
+    await container.start();
+    const result = await container.wait({ condition: 'not-running' });
+    const logs = dockerLogText(await container.logs({ stdout: true, stderr: true }));
+    await this.resources.removeContainer(id);
+    assert.equal(result.StatusCode, 0,
+      `fixture runtime failed: ${safeError({ message: logs.slice(-1200) })}`);
+    this.assertFixtureRuntimeOutput(logs, definitions);
   }
 
-  async proxyHttp(method, path, body) {
-    const bytes = body === undefined
-      ? Buffer.alloc(0)
-      : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
-    const encoded = bytes.toString('base64');
-    const contentType = Buffer.isBuffer(body) ? 'application/x-tar' : 'application/json';
-    const script = `const http=require('http');
-const body=Buffer.from(${JSON.stringify(encoded)},'base64');
-const request=http.request({host:'127.0.0.1',port:2375,method:${JSON.stringify(method)},
-path:${JSON.stringify(path)},headers:body.length?{'content-type':${JSON.stringify(contentType)},'content-length':body.length}:{}},response=>{
-const chunks=[];response.on('data',chunk=>chunks.push(chunk));response.on('end',()=>{
-console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:Buffer.concat(chunks).toString('utf8')}));
-});});request.on('error',error=>{console.error(error.message);process.exit(1)});request.end(body);`;
-    const executed = await execIn(this.proxyId, ['node', '-e', script], 15_000);
-    assert.equal(executed.code, 0, executed.output.slice(-500));
-    const line = executed.output.replace(/\r/g, '').split('\n')
-      .find((entry) => entry.startsWith('TLE_PROXY_RESULT:'));
-    assert.ok(line, executed.output.slice(-500));
-    return JSON.parse(line.slice('TLE_PROXY_RESULT:'.length));
+  /** Later fixtures: the same product client, executed inside the running Manager. */
+  async materializeFixtures(labels) {
+    const definitions = labels.map((label) => this.fixture(label));
+    assert.ok(this.managerId, 'fixtures after the upgrade need the running Manager');
+    for (const definition of definitions) assert.equal(definition.containerId, undefined);
+    const execution = await raw.getContainer(this.managerId).exec({
+      Cmd: ['node', '/verify/entry.mjs', 'fixture-runtime'],
+      Env: [
+        `VERIFY_FIXTURE_RUNTIME=${this.fixtureRuntimeRequest(definitions)}`,
+        `VERIFY_MANAGER_NAME=${this.managerName}`,
+      ],
+      AttachStdout: true, AttachStderr: true, Tty: false,
+    });
+    const stream = await execution.start({ hijack: true });
+    let output = '';
+    const sink = new PassThrough();
+    sink.on('data', (chunk) => { output += chunk.toString('utf8'); });
+    raw.modem.demuxStream(stream, sink, sink);
+    await new Promise((resolveStream, reject) => {
+      stream.on('end', resolveStream);
+      stream.on('error', reject);
+    });
+    const { ExitCode } = await execution.inspect();
+    assert.equal(ExitCode, 0, `fixture runtime exec failed: ${safeError({ message: output.slice(-1200) })}`);
+    this.assertFixtureRuntimeOutput(output, definitions);
+    await this.adoptFixtureRuntime(definitions);
   }
 
-  async proxyDenialLines() {
-    if (!this.proxyId) return [];
-    const logs = dockerLogText(await raw.getContainer(this.proxyId)
-      .logs({ stdout: true, stderr: true, tail: 500 }).catch(() => Buffer.alloc(0)));
-    return logs.split('\n').filter((line) => line.includes('[verify-proxy] DENY'));
+  assertFixtureRuntimeOutput(logs, definitions) {
+    const created = logs.split('\n').filter((line) => line.startsWith('fixture-runtime:'));
+    assert.deepEqual(created, definitions.map((definition) => (
+      `fixture-runtime:${definition.id}:${definition.running ? 'running' : 'stopped'}`
+    )));
   }
 
-  async proxyDenialDiagnostics() {
-    if (!this.proxyId) return 'proxy-not-started';
-    const lines = await this.proxyDenialLines();
-    const known = this.proxyPolicyEvidence?.denialLogCount ?? 0;
-    const unexpected = lines.slice(known).slice(-12);
-    return unexpected.length > 0 ? unexpected.join(' | ') : 'no-new-proxy-denial';
+  async adoptFixtureRuntime(definitions) {
+    for (const definition of definitions) {
+      const info = await this.currentContainer(definition.id);
+      assert.equal(info.State.Running, definition.running);
+      definition.containerId = info.Id;
+      definition.networkId = instanceNetworkId(info);
+      await this.assertIsolatedInstance(definition.id);
+    }
+    await Promise.all(definitions.filter((definition) => definition.running)
+      .map((definition) => this.waitFixtureReady(definition)));
+    for (const definition of definitions) await this.captureInitialSnapshot(definition);
   }
 
-  async verifyLiveDockerProxyPolicy() {
-    const instanceId = this.id('proxy-policy');
-    const bootstrapInstanceId = this.id('proxy-bootstrap');
-    const bootstrapTxId = 'bootstrap-policy-test';
-    const foreignInstanceId = this.id('proxy-foreign');
-    const foreignRunId = `${this.runId}-foreign`;
-    const dataRoot = join(this.dataRoot, 'instances', instanceId);
-    const dockerodeNetworkPath = (value) => {
-      const query = new URLSearchParams();
-      for (const key of ['Name', 'Driver', 'Labels', 'Internal']) {
-        if (value[key] === undefined) continue;
-        query.set(key, typeof value[key] === 'object' ? JSON.stringify(value[key]) : String(value[key]));
-      }
-      return `/networks/create?${query}`;
-    };
-    const dockerodeContainerPath = (value) => {
-      const query = new URLSearchParams();
-      for (const [key, entry] of Object.entries(value)) {
-        if (Array.isArray(entry)) {
-          for (const item of entry) query.append(key, String(item));
-        } else {
-          query.set(key, entry !== null && typeof entry === 'object'
-            ? JSON.stringify(entry) : String(entry));
-        }
-      }
-      return `/containers/create?${query}`;
-    };
-    mkdirSync(dataRoot, { mode: 0o700 });
-    trustedDirectoryWithin(join(this.dataRoot, 'instances'), dataRoot);
-    let foreignContainer;
-    let foreignNetwork;
-    let managerProbeId;
-    let allowedContainerId;
-    let allowedNetworkId;
-    let bootstrapContainerId;
-    let bootstrapNetworkId;
-    const cleanupForeign = async () => {
-      if (foreignContainer) {
-        const info = await foreignContainer.inspect().catch(() => undefined);
-        if (info) {
-          assert.equal(info.Config.Labels?.[RUN_LABEL], foreignRunId);
-          await foreignContainer.remove({ force: true, v: true });
-        }
-      }
-      if (foreignNetwork) {
-        const info = await foreignNetwork.inspect().catch(() => undefined);
-        if (info) {
-          assert.equal(info.Labels?.[RUN_LABEL], foreignRunId);
-          await foreignNetwork.remove();
-        }
-      }
-    };
-    try {
-      const networkCreate = await this.proxyHttp('POST', '/networks/create', {
-        Name: `${this.networkPrefix}-${instanceId}`,
-        Driver: 'bridge',
-        Labels: { [MANAGED_LABEL]: 'true', [INSTANCE_LABEL]: instanceId },
-      });
-      assert.equal(networkCreate.status, 201, networkCreate.body);
-      allowedNetworkId = JSON.parse(networkCreate.body).Id;
-      await this.resources.trackNetwork(raw.getNetwork(allowedNetworkId),
-        `${this.networkPrefix}-${instanceId}`);
-      const networkInfo = await raw.getNetwork(allowedNetworkId).inspect();
-      assert.equal(networkInfo.Internal, true);
+  async captureInitialSnapshot(fixture) {
+    const info = await this.currentContainer(fixture.id);
+    assert.equal(info.State.Running, fixture.running);
+    const root = join(this.dataRoot, 'instances', fixture.id);
+    const logs = dockerLogText(await raw.getContainer(info.Id).logs({ stdout: true, stderr: true }));
+    this.initialSnapshots.set(fixture.id, {
+      ...rollbackSnapshot(root),
+      installLogCount: (logs.match(/Installing module: @mqttsnet\/thinglinks-edge-nodes/g) ?? []).length,
+      uninstallLogCount: (logs.match(
+        /(?:Removing|Removed|Uninstalling|Uninstalled) module: @mqttsnet\/thinglinks-edge-nodes/g,
+      ) ?? []).length,
+    });
+  }
 
-      const create = buildCreateOptions({
-        id: instanceId, imageTag: '5.0.4-24-minimal', memoryMb: 256, cpus: 0.5,
-        ports: [], adminRoot: `/red/${instanceId}/`,
-        ingestToken: 'p'.repeat(32), managerUrl: `http://${this.managerName}:19100`,
-        npmRegistry: `http://${this.managerName}:19100/npm/`,
-      }, {
-        network: allowedNetworkId, imageRepo: 'nodered/node-red',
-        instanceDataRoot: join(this.dataRoot, 'instances'), timezone: 'UTC',
+  /*
+   * The policy admits every instance container against Σ quotas ≤ the host budget,
+   * and the Manager admits every new instance against Σ registered quotas. Finished
+   * fixtures are therefore deleted through the product API (container, network and
+   * data), the way an operator frees capacity.
+   */
+  async retireFixtures(labels) {
+    for (const label of labels) {
+      const fixture = this.fixture(label);
+      const response = await this.api(`/api/instances/${fixture.id}?removeData=true`, {
+        method: 'DELETE', timeoutMs: 60_000,
       });
-      const containerCreate = await this.proxyHttp(
-        'POST', `/containers/create?name=${create.name}`, create,
-      );
-      assert.equal(containerCreate.status, 201, containerCreate.body);
-      allowedContainerId = JSON.parse(containerCreate.body).Id;
-      const allowedContainer = raw.getContainer(allowedContainerId);
-      await this.resources.trackContainer(allowedContainer, create.name);
-      const allowedInfo = await allowedContainer.inspect();
-      assert.equal(allowedInfo.Config.Image, this.nodeImageId);
-      const started = await this.proxyHttp(
-        'POST', `/containers/${allowedContainerId}/start`, undefined,
-      );
-      assert.equal(started.status, 204, started.body);
-      const restarted = await this.proxyHttp(
-        'POST', `/containers/${allowedContainerId}/restart?t=10`, { t: 10 },
-      );
-      assert.equal(restarted.status, 204, restarted.body);
-      const stopped = await this.proxyHttp(
-        'POST', `/containers/${allowedContainerId}/stop?t=10`, { t: 10 },
-      );
-      assert.equal(stopped.status, 204, stopped.body);
-
-      const fakeManager = await this.createContainer({
-        Image: this.managerImageId, User: 'node', Cmd: ['sleep', '300'],
-        HostConfig: {
-          NetworkMode: this.controlNetworkId, ReadonlyRootfs: true,
-          Tmpfs: { '/tmp': 'rw,noexec,nosuid,size=16m' },
-          CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges:true'],
-        }, Labels: {},
-      }, this.managerName);
-      managerProbeId = fakeManager.id;
-      await fakeManager.container.start();
-
-      const bootstrapRoot = join(this.dataRoot, 'instances', bootstrapInstanceId);
-      mkdirSync(bootstrapRoot, { mode: 0o700 });
-      trustedDirectoryWithin(join(this.dataRoot, 'instances'), bootstrapRoot);
-      const bootstrapNetworkBody = {
-        Name: `${this.networkPrefix}-${bootstrapInstanceId}`,
-        Driver: 'bridge',
-        Labels: {
-          [MANAGED_LABEL]: 'true', [INSTANCE_LABEL]: bootstrapInstanceId,
-          'com.mqttsnet.thinglinks-edge.bootstrap-tx': bootstrapTxId,
-        },
-      };
-      const bootstrapNetworkCreate = await this.proxyHttp(
-        'POST', dockerodeNetworkPath(bootstrapNetworkBody), bootstrapNetworkBody,
-      );
-      assert.equal(bootstrapNetworkCreate.status, 201, bootstrapNetworkCreate.body);
-      bootstrapNetworkId = JSON.parse(bootstrapNetworkCreate.body).Id;
-      await this.resources.trackNetwork(raw.getNetwork(bootstrapNetworkId),
-        `${this.networkPrefix}-${bootstrapInstanceId}`);
-      const bootstrapCreate = buildCreateOptions({
-        id: bootstrapInstanceId, imageTag: '5.0.4-24-minimal', memoryMb: 256, cpus: 0.5,
-        ports: [], adminRoot: `/red/${bootstrapInstanceId}/`,
-        ingestToken: 'b'.repeat(32), managerUrl: `http://${this.managerName}:19100`,
-        npmRegistry: `http://${this.managerName}:19100/npm/`,
-      }, {
-        network: bootstrapNetworkId, imageRepo: 'nodered/node-red',
-        instanceDataRoot: join(this.dataRoot, 'instances'), timezone: 'UTC', bootstrapTxId,
-      });
-      const bootstrapContainerCreate = await this.proxyHttp(
-        'POST', dockerodeContainerPath(bootstrapCreate), bootstrapCreate,
-      );
-      assert.equal(bootstrapContainerCreate.status, 201, bootstrapContainerCreate.body);
-      bootstrapContainerId = JSON.parse(bootstrapContainerCreate.body).Id;
-      await this.resources.trackContainer(raw.getContainer(bootstrapContainerId), bootstrapCreate.name);
-      const bootstrapConnect = await this.proxyHttp(
-        'POST', `/networks/${bootstrapNetworkId}/connect`, {
-          Container: managerProbeId,
-          EndpointConfig: { Aliases: [this.managerName] },
-        },
-      );
-      assert.equal(bootstrapConnect.status, 200, bootstrapConnect.body);
-      const bootstrapArchive = await this.proxyHttp(
-        'PUT', `/containers/${bootstrapContainerId}/archive?path=%2Fdata`,
-        tarFile('settings.js', 'module.exports = {};\n', { uid: 1000, gid: 1000, mode: 0o644 }),
-      );
-      assert.equal(bootstrapArchive.status, 200, bootstrapArchive.body);
-
-      foreignNetwork = await raw.createNetwork({
-        Name: `${this.networkPrefix}-${foreignInstanceId}`, Driver: 'bridge', Internal: true,
-        Labels: {
-          [RUN_LABEL]: foreignRunId, [MANAGED_LABEL]: 'true',
-          [INSTANCE_LABEL]: foreignInstanceId,
-        },
-        IPAM: { Driver: 'default', Config: [{
-          Subnet: `10.${this.subnetSecondOctet + 1}.250.0/28`,
-        }] },
-      });
-      const foreignNetworkInfo = await foreignNetwork.inspect();
-      foreignContainer = await raw.createContainer({
-        name: `tle-nr-${foreignInstanceId}`, Image: this.nodeImageId,
-        User: 'node-red', Cmd: ['sleep', '300'],
-        Labels: {
-          [RUN_LABEL]: foreignRunId, [MANAGED_LABEL]: 'true',
-          [INSTANCE_LABEL]: foreignInstanceId,
-        },
-        HostConfig: {
-          NetworkMode: foreignNetworkInfo.Id, ReadonlyRootfs: true,
-          Tmpfs: {
-            '/data': 'rw,noexec,nosuid,size=16m',
-            '/tmp': 'rw,noexec,nosuid,size=16m',
-          },
-          CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges:true'],
-        },
-      });
-      const foreignContainerInfo = await foreignContainer.inspect();
-      assert.equal((foreignContainerInfo.Mounts ?? []).some((mount) => mount.Type === 'volume'), false);
-      await foreignContainer.start();
-
-      const exactResources = async () => this.instanceDockerResiduals(instanceId);
-      const expected = await exactResources();
-      assert.deepEqual(expected, {
-        containers: [allowedContainerId], networks: [allowedNetworkId],
-      });
-      const baseNetwork = {
-        Name: `${this.networkPrefix}-${instanceId}`, Driver: 'bridge',
-        Labels: { [MANAGED_LABEL]: 'true', [INSTANCE_LABEL]: instanceId },
-      };
-      const maliciousNetworks = [
-        ['network driver', (value) => { value.Driver = 'host'; }],
-        ['network internal', (value) => { value.Internal = false; }],
-        ['network options', (value) => { value.Options = { unsafe: 'true' }; }],
-        ['network IPAM', (value) => { value.IPAM = { Driver: 'default' }; }],
-        ['network name', (value) => { value.Name = `${this.networkPrefix}-${this.id('other')}`; }],
-        ['network label', (value) => { value.Labels[INSTANCE_LABEL] = this.id('other'); }],
-      ];
-      for (const [name, mutate] of maliciousNetworks) {
-        const value = structuredClone(baseNetwork);
-        mutate(value);
-        const response = await this.proxyHttp('POST', '/networks/create', value);
-        assert.equal(response.status, 403, `proxy accepted ${name}`);
-        assert.deepEqual(await exactResources(), expected, `${name} mutated Docker`);
-      }
-      const mismatchedQuery = await this.proxyHttp(
-        'POST', dockerodeNetworkPath({ ...baseNetwork, Driver: 'host' }), baseNetwork,
-      );
-      assert.equal(mismatchedQuery.status, 403, 'proxy accepted mismatched network query');
-      assert.deepEqual(await exactResources(), expected, 'mismatched network query mutated Docker');
-      const malicious = [
-        ['Cmd', (value) => { value.Cmd = ['sleep', '1']; }],
-        ['Entrypoint', (value) => { value.Entrypoint = ['/bin/sh']; }],
-        ['Image', (value) => { value.Image = 'alpine:latest'; }],
-        ['User', (value) => { value.User = 'root'; }],
-        ['Mounts', (value) => { value.Mounts = [{ Type: 'volume', Target: '/data' }]; }],
-        ['Privileged', (value) => { value.HostConfig.Privileged = true; }],
-        ['Binds', (value) => { value.HostConfig.Binds = ['/var/run/docker.sock:/data']; }],
-        ['ReadonlyRootfs', (value) => { value.HostConfig.ReadonlyRootfs = false; }],
-        ['CapAdd', (value) => { value.HostConfig.CapAdd = ['SYS_ADMIN']; }],
-        ['CapDrop', (value) => { value.HostConfig.CapDrop = []; }],
-        ['Devices', (value) => { value.HostConfig.Devices = [{ PathOnHost: '/dev/null' }]; }],
-        ['PidMode', (value) => { value.HostConfig.PidMode = 'host'; }],
-        ['NetworkMode', (value) => { value.HostConfig.NetworkMode = foreignNetworkInfo.Id; }],
-        ['PortBindings', (value) => { value.HostConfig.PortBindings = {
-          '1880/tcp': [{ HostIp: '0.0.0.0', HostPort: '1880' }],
-        }; }],
-        ['Memory', (value) => { value.HostConfig.Memory = 0; }],
-        ['NanoCpus', (value) => { value.HostConfig.NanoCpus = 0; }],
-        ['PidsLimit', (value) => { value.HostConfig.PidsLimit = 0; }],
-        ['SecurityOpt', (value) => { value.HostConfig.SecurityOpt = []; }],
-        ['Tmpfs', (value) => { value.HostConfig.Tmpfs = { '/tmp': 'rw,exec' }; }],
-        ['instance env', (value) => { value.Env[1] = `TLE_INSTANCE_ID=${this.id('other')}`; }],
-        ['admin root', (value) => { value.Env[2] = 'TLE_ADMIN_ROOT=/'; }],
-        ['Manager URL', (value) => { value.Env[4] = 'TLE_MANAGER_URL=http://foreign:19100'; }],
-        ['registry', (value) => { value.Env[5] = 'NPM_CONFIG_REGISTRY=https://registry.npmjs.org/'; }],
-        ['duplicate env', (value) => { value.Env.push(value.Env[1]); }],
-        ['name', (value) => { value.name = `tle-nr-${this.id('other')}`; }],
-        ['label', (value) => { value.Labels[INSTANCE_LABEL] = this.id('other'); }],
-      ];
-      for (const [name, mutate] of malicious) {
-        const value = structuredClone(create);
-        mutate(value);
-        const response = await this.proxyHttp(
-          'POST', `/containers/create?name=${value.name}`, value,
-        );
-        assert.equal(response.status, 403, `proxy accepted ${name}`);
-        assert.deepEqual(await exactResources(), expected, `${name} mutated Docker`);
-      }
-      const mismatchedContainerQuery = structuredClone(create);
-      mismatchedContainerQuery.User = 'root';
-      const rejectedContainerMirror = await this.proxyHttp(
-        'POST', dockerodeContainerPath(mismatchedContainerQuery), create,
-      );
-      assert.equal(rejectedContainerMirror.status, 403,
-        'proxy accepted mismatched container query');
-      assert.deepEqual(await exactResources(), expected,
-        'mismatched container query mutated Docker');
-
-      const denied = [
-        ['foreign inspect', 'GET', `/containers/${foreignContainerInfo.Id}/json`],
-        ['foreign canonical inspect', 'GET', `/containers/tle-nr-${foreignInstanceId}/json`],
-        ['foreign logs', 'GET', `/containers/${foreignContainerInfo.Id}/logs?stdout=1&stderr=1`],
-        ['foreign stats', 'GET', `/containers/${foreignContainerInfo.Id}/stats?stream=0`],
-        ['foreign network', 'GET', `/networks/${foreignNetworkInfo.Id}`],
-        ['foreign canonical network', 'GET', `/networks/${this.networkPrefix}-${foreignInstanceId}`],
-        ['encoded path', 'GET', `/containers/${allowedContainerId}%2fjson`],
-        ['wrong method', 'POST', '/info'],
-        ['archive read', 'GET', `/containers/${allowedContainerId}/archive?path=%2Fdata`],
-        ['exec', 'POST', `/containers/${allowedContainerId}/exec`],
-        ['events', 'GET', '/events'], ['volumes', 'GET', '/volumes'],
-        ['image export', 'GET', `/images/${NODE_IMAGE}/get`], ['plugins', 'GET', '/plugins'],
-        ['restart mismatch', 'POST', `/containers/${allowedContainerId}/restart?t=10`, { t: 9 }],
-      ];
-      for (const [name, method, path, requestBody] of denied) {
-        const response = await this.proxyHttp(
-          method, path, requestBody ?? (method === 'POST' ? {} : undefined),
-        );
-        assert.equal(response.status, 403, name);
-        assert.deepEqual(await exactResources(), expected, `${name} mutated Docker`);
-      }
-      const foreignConnect = await this.proxyHttp(
-        'POST', `/networks/${allowedNetworkId}/connect`, { Container: foreignContainerInfo.Id },
-      );
-      assert.equal(foreignConnect.status, 403);
-      assert.deepEqual(await exactResources(), expected);
-      const connect = await this.proxyHttp(
-        'POST', `/networks/${allowedNetworkId}/connect`, {
-          Container: managerProbeId,
-          EndpointConfig: { Aliases: [this.managerName] },
-        },
-      );
-      assert.equal(connect.status, 200, connect.body);
-      const disconnect = await this.proxyHttp(
-        'POST', `/networks/${allowedNetworkId}/disconnect`, {
-          Container: managerProbeId, Force: true,
-        },
-      );
-      assert.equal(disconnect.status, 200, disconnect.body);
-      const filtered = await this.proxyHttp('GET', `/containers/json?all=1&filters=${
-        encodeURIComponent(JSON.stringify({ label: [`${MANAGED_LABEL}=true`] }))
-      }`);
-      assert.equal(filtered.status, 200);
-      assert.deepEqual(JSON.parse(filtered.body).map((item) => item.Id).sort(),
-        [allowedContainerId, bootstrapContainerId].sort());
-      const removedContainer = await this.proxyHttp(
-        'DELETE', `/containers/${allowedContainerId}?force=true`, undefined,
-      );
-      assert.equal(removedContainer.status, 204, removedContainer.body);
-      const removedContainerRead = await this.proxyHttp(
-        'GET', `/containers/${allowedContainerId}/json`, undefined,
-      );
-      assert.equal(removedContainerRead.status, 404, removedContainerRead.body);
-      const removedNetwork = await this.proxyHttp(
-        'DELETE', `/networks/${allowedNetworkId}`, undefined,
-      );
-      assert.equal(removedNetwork.status, 204, removedNetwork.body);
-      const removedNetworkRead = await this.proxyHttp(
-        'GET', `/networks/${allowedNetworkId}`, undefined,
-      );
-      assert.equal(removedNetworkRead.status, 404, removedNetworkRead.body);
-      this.proxyPolicyEvidence = {
-        static: this.proxyPolicyStatic,
-        liveDenied: maliciousNetworks.length + 1 + malicious.length + 1 + denied.length + 1,
-      };
-      this.proxyPolicyEvidence.denialLogCount = (await this.proxyDenialLines()).length;
-    } finally {
-      if (managerProbeId) await this.resources.removeContainer(managerProbeId).catch(() => undefined);
-      if (bootstrapContainerId) await this.resources.removeContainer(bootstrapContainerId).catch(() => undefined);
-      if (allowedContainerId) await this.resources.removeContainer(allowedContainerId).catch(() => undefined);
-      if (bootstrapNetworkId) await this.resources.removeNetwork(bootstrapNetworkId).catch(() => undefined);
-      if (allowedNetworkId) await this.resources.removeNetwork(allowedNetworkId).catch(() => undefined);
-      await cleanupForeign();
-      assert.deepEqual(await this.instanceDockerResiduals(instanceId), {
+      assert.equal(response.status, 204,
+        `retire ${label}: ${response.status} ${JSON.stringify(response.body ?? response.diagnostics)}`);
+      assert.deepEqual(await this.instanceDockerResiduals(fixture.id), {
         containers: [], networks: [],
       });
+      assert.equal(existsSync(join(this.dataRoot, 'instances', fixture.id)), false);
+      fixture.retired = true;
     }
   }
 
   managerEnvironment() {
     return [
       `MASTER_KEY=${this.master}`,
+      `SETUP_INSTALL_TOKEN=${this.installToken}`,
       `EXTERNAL_URL=http://127.0.0.1:${this.hostPort}`,
       'LISTEN_ADDR=0.0.0.0',
       'LISTEN_PORT=19100',
       `EDGE_DATA_ROOT=${this.dataRoot}`,
       `DATA_DIR=${join(this.dataRoot, 'manager')}`,
       `INSTANCE_DATA_ROOT=${join(this.dataRoot, 'instances')}`,
-      `DOCKER_HOST=tcp://${this.proxyName}:2375`,
+      `DOCKER_HOST=${this.stack.dockerHost}`,
       `MANAGER_CONTAINER=${this.managerName}`,
       `INSTANCE_NETWORK=${this.networkPrefix}`,
       'NODE_RED_IMAGE_REPO=nodered/node-red',
@@ -1520,13 +1286,15 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
     assert.ok(mode === 'barrier' || mode === 'normal');
     await this.stopManager(true);
     this.hostPort ??= await freePort();
-    const binds = [`${this.dataRoot}:${this.dataRoot}`];
+    // The read-only verifier entry is present in both modes so fixtures can be created
+    // with the Manager's network identity (`materializeFixtures`).
+    const binds = [`${this.dataRoot}:${this.dataRoot}`, `${ENTRY_PATH}:/verify/entry.mjs:ro`];
     const options = {
       Image: this.managerImageId,
       Env: this.managerEnvironment(),
       ExposedPorts: { '19100/tcp': {} },
       HostConfig: {
-        NetworkMode: this.controlNetworkId,
+        NetworkMode: this.stack.network.id,
         ReadonlyRootfs: true,
         Binds: binds,
         PortBindings: { '19100/tcp': [{ HostIp: '127.0.0.1', HostPort: String(this.hostPort) }] },
@@ -1539,10 +1307,7 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
     if (mode === 'barrier') {
       options.Cmd = ['node', '/verify/entry.mjs', 'manager'];
       options.Env.push(`VERIFY_CONTROL_DIR=${this.controlRoot}`);
-      options.HostConfig.Binds.push(
-        `${ENTRY_PATH}:/verify/entry.mjs:ro`,
-        `${this.controlRoot}:${this.controlRoot}`,
-      );
+      options.HostConfig.Binds.push(`${this.controlRoot}:${this.controlRoot}`);
     }
     const created = await this.createContainer(options, this.managerName);
     this.managerId = created.id;
@@ -1593,11 +1358,12 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
     const before = await this.api('/api/setup', { auth: false, csrf: false });
     assert.equal(before.status, 200);
     assert.equal(before.body.needed, true);
+    assert.equal(before.body.installTokenConfigured, true);
     const setup = await this.api('/api/setup', {
       method: 'POST', auth: false, csrf: false,
-      body: { username: 'admin', password: this.adminPassword },
+      body: { username: 'admin', password: this.adminPassword, installToken: this.installToken },
     });
-    assert.equal(setup.status, 200);
+    assert.equal(setup.status, 200, `setup ${setup.status}: ${JSON.stringify(setup.body)}`);
     this.captureSession(setup.headers);
     const me = await this.api('/api/me', { csrf: false });
     assert.equal(me.status, 200);
@@ -1783,16 +1549,13 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
   }
 
   async instanceDockerResiduals(instanceId) {
-    const filters = {
-      label: [`${RUN_LABEL}=${this.runId}`, `${INSTANCE_LABEL}=${instanceId}`],
-    };
+    // Product resources carry only product labels; the instance id is run-unique.
+    const filters = { label: [`${MANAGED_LABEL}=true`, `${INSTANCE_LABEL}=${instanceId}`] };
     const containers = (await raw.listContainers({ all: true, filters }))
-      .filter((item) => item.Labels?.[RUN_LABEL] === this.runId
-        && item.Labels?.[INSTANCE_LABEL] === instanceId)
+      .filter((item) => item.Labels?.[INSTANCE_LABEL] === instanceId)
       .map((item) => item.Id).sort();
     const networks = (await raw.listNetworks({ filters }))
-      .filter((item) => item.Labels?.[RUN_LABEL] === this.runId
-        && item.Labels?.[INSTANCE_LABEL] === instanceId)
+      .filter((item) => item.Labels?.[INSTANCE_LABEL] === instanceId)
       .map((item) => item.Id).sort();
     return { containers, networks };
   }
@@ -1812,16 +1575,45 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
     };
   }
 
-  async assertInternalInstance(id) {
+  /*
+   * Product isolation, not verifier isolation: the policy created the instance's own
+   * bridge in this deployment's realm, injected the guard for exactly that network,
+   * and the instance cannot reach the Docker execution boundary. Instance networks are
+   * deliberately not Internal (the guard protects the host and peer networks, it does
+   * not forbid all egress), so the former Internal=true / no-egress checks, which only
+   * held for verifier-created networks, are replaced by these.
+   */
+  async assertIsolatedInstance(id) {
     const info = await this.currentContainer(id);
-    const networkIds = Object.values(info.NetworkSettings.Networks ?? {})
-      .map((network) => network.NetworkID);
-    assert.ok(networkIds.length >= 1);
-    for (const networkId of networkIds) {
-      const network = await raw.getNetwork(networkId).inspect();
-      assert.equal(network.Internal, true, `${network.Name} permits egress`);
-      assert.equal(network.Labels?.[RUN_LABEL], this.runId);
-    }
+    const network = await raw.getNetwork(instanceNetworkId(info)).inspect();
+    assert.equal(network.Name, `${this.networkPrefix}-${id}`);
+    assert.equal(network.Labels?.[MANAGED_LABEL], 'true');
+    assert.equal(network.Labels?.[INSTANCE_LABEL], id);
+    assert.equal(network.Labels?.[RUN_LABEL], undefined);
+    assert.match(network.Labels?.[NETWORK_POLICY_REALM_LABEL] ?? '', /^[a-f0-9]{64}$/,
+      `${network.Name} was not created through the deployment policy`);
+    assert.equal(network.EnableIPv6, false);
+    const gateway = network.IPAM?.Config?.[0]?.Gateway;
+    assert.ok(gateway, `${network.Name} has no IPv4 gateway`);
+    const env = new Map(info.Config.Env.map((entry) => entry.split(/=(.*)/s, 2)));
+    assert.equal(env.get('TLE_NETWORK_GUARD_ID'), network.Id);
+    assert.equal(env.get('TLE_NETWORK_GUARD_GATEWAY'), gateway);
+    assert.equal(env.get('TLE_NETWORK_GUARD_PORT'), String(this.stack.healthPort));
+    // Only the instance's own data bind: no Docker volume can outlive this container.
+    assert.deepEqual((info.Mounts ?? []).map((mount) => [mount.Type, mount.Destination]),
+      [['bind', '/data']], `${id} holds an unexpected mount`);
+    if (!info.State.Running) return;
+    const proxy = await raw.getContainer(this.stack.proxyContainer).inspect();
+    const proxyAddress = proxy.NetworkSettings.Networks?.[this.stack.network.name]?.IPAddress;
+    assert.ok(proxyAddress, 'Docker policy proxy address unavailable');
+    const probe = await execIn(info.Id, [
+      'node', '-e',
+      'const t=setTimeout(()=>process.exit(0),2500);'
+        + `fetch('http://${proxyAddress}:2375/_ping',{signal:AbortSignal.timeout(2000)})`
+        + '.then(()=>{clearTimeout(t);process.exit(1)})'
+        + '.catch(()=>{clearTimeout(t);process.exit(0)})',
+    ], 8_000);
+    assert.equal(probe.code, 0, `${id} reached the Docker policy proxy`);
   }
 
   assertFixtureSnapshot(id, expectedRunning) {
@@ -1859,7 +1651,7 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
       method: 'POST',
       body: {
         id, name: 'Task 11 new API', imageTag: '5.0.4-24-minimal',
-        memoryMb: 256, cpus: 0.5, ports: [],
+        memoryMb: 256, cpus: this.fixtureCpus, ports: [],
       },
     });
     if (operation.response.status !== 201) {
@@ -1869,8 +1661,8 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
           status: info.State.Status, oomKilled: info.State.OOMKilled,
           restartCount: info.RestartCount,
           networkCount: Object.keys(info.NetworkSettings.Networks).length,
-          controlGateway: info.NetworkSettings.Networks[this.controlNetworkName]?.Gateway,
-          controlPriority: info.NetworkSettings.Networks[this.controlNetworkName]?.GwPriority,
+          controlGateway: info.NetworkSettings.Networks[this.stack.network.name]?.Gateway,
+          controlPriority: info.NetworkSettings.Networks[this.stack.network.name]?.GwPriority,
         })).catch((error) => ({ inspectFailure: transportDiagnostics(error, 0) }));
         try { state.pendingBarriers = this.readyFiles().filter((file) => !this.knownReady.has(file)).length; }
         catch (error) { state.barrierReadFailure = transportDiagnostics(error, 0); }
@@ -1879,7 +1671,7 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
       throw new Error(`new instance API ${operation.response.status}: ${JSON.stringify(
         operation.response.diagnostics ?? operation.response.body,
       )}; state=${JSON.stringify(state)}; barriers=${JSON.stringify(operation.events)}`
-        + `; proxy=${await this.proxyDenialDiagnostics()}`);
+        + `; policy=${await this.boundaryDiagnostics()}`);
     }
     assert.equal(operation.response.status, 201, JSON.stringify(operation.response.body));
     assert.deepEqual(operation.events.map((event) => [event.sequence, event.boundary]), [
@@ -1900,21 +1692,13 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
     assert.equal(env.get('TLE_MANAGER_URL'), `http://${this.managerName}:19100`);
     assert.ok(env.get('TLE_INGEST_TOKEN'));
     assert.equal(env.get('NPM_CONFIG_REGISTRY'), `http://${this.managerName}:19100/npm/`);
-    await this.assertInternalInstance(id);
+    await this.assertIsolatedInstance(id);
     const internal = await execIn(info.Id, [
       'node', '-e',
       `fetch('http://${this.managerName}:19100/npm/${encodeURIComponent(PLATFORM_NODE_PACKAGE.name)}')`
         + '.then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))',
     ]).catch((error) => { throw new Error(`internal registry probe: ${safeError(error)}`); });
     assert.equal(internal.code, 0, 'private registry unavailable inside instance');
-    const external = await execIn(info.Id, [
-      'node', '-e',
-      "const t=setTimeout(()=>process.exit(0),2000);"
-        + "fetch('https://registry.npmjs.org/',{signal:AbortSignal.timeout(1500)})"
-        + '.then(()=>{clearTimeout(t);process.exit(1)})'
-        + '.catch(()=>{clearTimeout(t);process.exit(0)})',
-    ], 6_000).catch((error) => { throw new Error(`external egress probe: ${safeError(error)}`); });
-    assert.equal(external.code, 0, 'instance unexpectedly has external egress');
     this.newInstanceId = id;
     pass('new-instance-api', {
       status: 'committed', version: PLATFORM_NODE_PACKAGE.version,
@@ -1931,7 +1715,7 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
       method: 'POST',
       body: {
         id, name: 'Task 11 compensation', imageTag: '5.0.4-24-minimal',
-        memoryMb: 256, cpus: 0.5, ports: [],
+        memoryMb: 256, cpus: this.fixtureCpus, ports: [],
       },
     }, (event) => {
       if (event.boundary === 'after-container-create') {
@@ -2028,7 +1812,7 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
       throw new Error(`running migration ${runningResult.response.body.phase}: journal=${JSON.stringify(journal)}`
         + ` audit=${JSON.stringify(audit)} events=${runningResult.events.map((event) => `${event.phase}/${event.boundary}`).join(',')}`
         + ` node=${nodeLogs.slice(-3500)} manager=${managerLogs.slice(-300)}`
-        + ` proxy=${await this.proxyDenialDiagnostics()}`);
+        + ` policy=${await this.boundaryDiagnostics()}`);
     }
     assert.equal(runningResult.response.body.phase, 'committed');
     this.assertPreservedFlowCredentials(running.id);
@@ -2256,6 +2040,7 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
       stagedBefore: true, runningRejectedReadOnly: true,
       stoppedProbe: true, explicitStart: true,
     });
+    await this.retireFixtures(['stopok', 'sameok', 'samethrow', 'staged']);
   }
 
   async assertRolledBack(label, originalRunning) {
@@ -2304,6 +2089,7 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
   }
 
   async verifyRollbackInjections() {
+    await this.materializeFixtures(['rset', 'sset', 'sscout']);
     const observed = [];
     const staged = this.fixture('staged-rb');
     const stagedNpmRoot = join(
@@ -2410,10 +2196,12 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
       method: 'POST', body: {},
     });
     assert.equal(scoutStart.response.status, 204);
+    await this.retireFixtures(['staged-rb', 'rset', 'sset', 'sscout']);
 
     assert.ok(liveBoundaries.length <= 20, 'stopped boundary fixture pool exhausted');
     for (const [index, target] of liveBoundaries.entries()) {
       const label = `sb${String(index).padStart(2, '0')}`;
+      await this.materializeFixtures([label]);
       let injected = false;
       const operation = await this.migrateFixture(label, (event) => {
         if (
@@ -2430,6 +2218,7 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
       assert.equal(operation.response.status, 200);
       await this.assertRolledBack(label, false);
       observed.push(`stopped:${target.sequence}:${target.boundary}:${target.artifact}`);
+      await this.retireFixtures([label]);
     }
     pass('rollback-injected', {
       runningSettings: true,
@@ -2492,6 +2281,7 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
     ];
     const evidence = [];
     for (const [label, phase] of cases) {
+      await this.materializeFixtures([label]);
       const events = await this.crashAt(
         label,
         phase === 'rolling_back'
@@ -2505,6 +2295,7 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
       // HTTP readiness is observed only after startup recovery published terminal state.
       await this.assertRolledBack(label, true);
       evidence.push({ phase, elapsedMs: elapsed });
+      await this.retireFixtures([label]);
       await this.startManager('barrier');
     }
     pass('interrupted-recovery-running', { cases: evidence });
@@ -2520,6 +2311,7 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
     ];
     const evidence = [];
     for (const [label, phase] of rollbackCases) {
+      await this.materializeFixtures([label]);
       await this.crashAt(
         label,
         phase === 'rolling_back'
@@ -2529,10 +2321,12 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
       const elapsed = await this.recoverNormalAndReturnToBarrier();
       await this.assertRolledBack(label, false);
       evidence.push({ phase, elapsedMs: elapsed, final: 'rolled_back' });
+      await this.retireFixtures([label]);
       await this.startManager('barrier');
     }
 
     const pending = this.fixture('rs-pend');
+    await this.materializeFixtures(['rs-pend']);
     await this.crashAt('rs-pend', this.phaseCrashDecision('pending_start_verification'));
     const pendingElapsed = await this.startManager('normal', 60_000);
     const pendingStatus = await this.migrationStatus(pending.id);
@@ -2548,9 +2342,11 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
       phase: 'pending_start_verification', elapsedMs: pendingElapsed,
       final: 'committed-after-explicit-start',
     });
+    await this.retireFixtures(['rs-pend']);
     await this.startManager('barrier');
 
     const verifying = this.fixture('rs-verify');
+    await this.materializeFixtures(['rs-verify']);
     const parked = await this.migrateFixture('rs-verify');
     assert.equal(parked.response.body.phase, 'pending_start_verification');
     const startCrash = await this.barrierApi(`/api/instances/${verifying.id}/start`, {
@@ -2561,6 +2357,7 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
     const verifyElapsed = await this.recoverNormalAndReturnToBarrier();
     await this.assertRolledBack('rs-verify', false);
     evidence.push({ phase: 'verifying', elapsedMs: verifyElapsed, final: 'rolled_back' });
+    await this.retireFixtures(['rs-verify']);
     await this.startManager('barrier');
 
     pass('interrupted-recovery-stopped', { cases: evidence });
@@ -2962,7 +2759,7 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
       Entrypoint: ['/usr/sbin/mosquitto'],
       Cmd: ['-c', '/verify/mosquitto.conf'],
       HostConfig: {
-        NetworkMode: this.controlNetworkId,
+        NetworkMode: this.stack.network.id,
         ReadonlyRootfs: true,
         Binds: [`${config}:/verify/mosquitto.conf:ro`],
         Tmpfs: {
@@ -3124,9 +2921,9 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
       await attempt('stop Manager', () => this.stopManager(true));
       for (let passNumber = 0; passNumber < 3; passNumber += 1) {
         await attempt('discover containers', () => this.resources.discover());
-        const ids = [...this.resources.containers.keys()]
-          .sort((left, right) => Number(left === this.proxyId) - Number(right === this.proxyId));
-        for (const id of ids) await attempt(`remove container ${id}`, () => this.resources.removeContainer(id));
+        for (const id of [...this.resources.containers.keys()]) {
+          await attempt(`remove container ${id}`, () => this.resources.removeContainer(id));
+        }
         await attempt('rediscover containers', () => this.resources.discover());
         if (this.resources.containers.size === 0) break;
       }
@@ -3137,6 +2934,13 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
         }
         await attempt('rediscover networks', () => this.resources.discover());
         if (this.resources.networks.size === 0) break;
+      }
+      if (this.stack) {
+        // After every instance network is gone: unregister guard state, then the stack.
+        await attempt('close execution boundary', async () => {
+          const failures = await this.stack.close();
+          if (failures.length > 0) throw new AggregateError(failures, 'policy stack cleanup failed');
+        });
       }
 
       if (this.root && existsSync(this.root)) {
@@ -3149,6 +2953,15 @@ console.log('TLE_PROXY_RESULT:'+JSON.stringify({status:response.statusCode,body:
           assert.ok(basename(this.root).startsWith(`${this.runId}-`));
           cleanupRootValidated = true;
         });
+        if (cleanupRootValidated && this.managerImageId && RECLAIM_OWNER) {
+          // Native Linux: uid 1000 owns the Manager/Node-RED trees; hand them back first.
+          await attempt('reclaim run root', () => {
+            reclaimRunRoot({
+              root: this.root, image: this.managerImageId,
+              name: `${this.runId}-reclaim`, labels: { [RUN_LABEL]: this.runId },
+            });
+          });
+        }
         if (cleanupRootValidated && this.managerImageId) {
           await attempt('repair cleanup permissions', async () => {
             const cleanupName = `${this.runId}-permission-cleanup`;
@@ -3218,63 +3031,64 @@ function installBoundedSignalCleanup(verifier) {
 async function main() {
   const args = process.argv.slice(2);
   assert.ok(args.length === 0 || (
-    args.length === 1 && ['--proxy-policy-test', '--stopped-stage-recovery-test'].includes(args[0])
-  ), 'usage: verify-platform-nodes.mjs [--proxy-policy-test | --stopped-stage-recovery-test]');
-  const proxyOnly = args[0] === '--proxy-policy-test';
+    args.length === 1 && args[0] === '--stopped-stage-recovery-test'
+  ), 'usage: verify-platform-nodes.mjs [--stopped-stage-recovery-test]');
   const stoppedStageOnly = args[0] === '--stopped-stage-recovery-test';
   const inventoryPolicy = runInventoryStabilitySelfTests();
   assert.equal(inventoryPolicy.passed, inventoryPolicy.total);
   process.stdout.write(
     `  PASS inventory-stability-self-test ${inventoryPolicy.passed}/${inventoryPolicy.total}\n`,
   );
-  const proxyPolicy = await runProxyPolicySelfTests();
-  assert.equal(proxyPolicy.passed, proxyPolicy.total);
-  process.stdout.write(`  PASS proxy-policy-self-test ${proxyPolicy.passed}/${proxyPolicy.total}\n`);
   const verifier = new PlatformVerifier();
-  verifier.proxyPolicyStatic = `${proxyPolicy.passed}/${proxyPolicy.total}`;
   verifier.stoppedStageOnly = stoppedStageOnly;
   const removeSignalHandlers = installBoundedSignalCleanup(verifier);
   let before;
   let protectedBefore;
   let completed = false;
-  let proxyOnlyComplete = false;
   let operationError;
   try {
     before = await relevantDockerSnapshot();
     protectedBefore = await protectedDockerSnapshot();
     verifier.initializeWorkspace();
     await verifier.initializeImages();
-    await verifier.startDockerProxy();
-    await verifier.verifyLiveDockerProxyPolicy();
-    if (proxyOnly) {
-      proxyOnlyComplete = true;
+    await verifier.startExecutionBoundary();
+    await verifier.buildFixtures();
+    await verifier.createPreexistingFixtures();
+    await verifier.startManager('barrier');
+    await verifier.setupSession();
+    const db = verifier.database();
+    // v12 fixtures are upgraded to the schema this build ships (17 when the matrix was written).
+    assert.equal(db.prepare('SELECT version FROM schema_version').get().version, SCHEMA_VERSION);
+    assert.deepEqual({ ...db.prepare('SELECT tenant_id, binding_source FROM platform_tenant WHERE id = 1').get() },
+      { tenant_id: '1', binding_source: 'legacy' });
+    db.close();
+    pass('manager-bootstrap', { schema: SCHEMA_VERSION, auth: true, csrf: true });
+    if (stoppedStageOnly) {
+      await verifier.crashAt('rs-stage', verifier.phaseCrashDecision('staged'));
+      await verifier.recoverNormalAndReturnToBarrier();
+      await verifier.assertRolledBack('rs-stage', false);
     } else {
-      await verifier.buildFixtures();
-      await verifier.createAllFixtures();
-      await verifier.startManager('barrier');
-      await verifier.setupSession();
-      const db = verifier.database();
-      assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 17);
-      db.close();
-      pass('manager-bootstrap', { schema: 17, auth: true, csrf: true });
-      if (stoppedStageOnly) {
-        await verifier.crashAt('rs-stage', verifier.phaseCrashDecision('staged'));
-        await verifier.recoverNormalAndReturnToBarrier();
-        await verifier.assertRolledBack('rs-stage', false);
-      } else {
-      await verifier.createNewInstanceSuccess();
-      await verifier.createNewInstanceCompensation();
       await verifier.verifyLegacySuccesses();
       await verifier.verifySameImageAndStagedBefore();
       await verifier.verifyRollbackInjections();
       await verifier.verifyRunningRecovery();
       await verifier.verifyStoppedRecovery();
       await verifier.verifyAllowlistAndRealFlow();
-      }
-      completed = true;
+      // The Manager admits a new instance against every registered quota, so the
+      // bootstrap scenarios run once the finished legacy fixtures have been deleted
+      // (including unused stopped-boundary pool rows, which never got a container).
+      await verifier.retireFixtures(verifier.fixtures
+        .filter((fixture) => !fixture.retired && fixture.label !== 'runok')
+        .map((fixture) => fixture.label));
+      await verifier.createNewInstanceSuccess();
+      await verifier.createNewInstanceCompensation();
     }
+    completed = true;
   } catch (error) {
-    operationError = new Error(`proxy=${await verifier.proxyDenialDiagnostics()}; operation=${safeError(error)}`);
+    const frame = String(error?.stack ?? '').split('\n')
+      .find((line) => line.includes('verify-platform-nodes.mjs:'))?.trim() ?? 'unknown frame';
+    operationError = new Error(`policy=${await verifier.boundaryDiagnostics()}; `
+      + `operation=${safeError(error)} at ${frame.replace(/^.*\/scripts\//, 'scripts/')}`);
   }
   let cleanupError;
   try {
@@ -3304,10 +3118,6 @@ async function main() {
   }
   if (operationError) throw operationError;
   if (cleanupError) throw cleanupError;
-  if (proxyOnlyComplete) {
-    process.stdout.write(`proxy-policy-live:${verifier.proxyPolicyEvidence.liveDenied} denied PASS · cleanup PASS\n`);
-    return;
-  }
   if (stoppedStageOnly) {
     process.stdout.write('stopped-stage-recovery: 1/1 通过 · cleanup PASS\n');
     return;
