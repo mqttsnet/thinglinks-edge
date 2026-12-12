@@ -29,6 +29,34 @@ import { deploymentRealm } from '../docker-policy/config.ts';
 import { NETWORK_POLICY_REALM_LABEL } from '../docker-policy/network-intents.ts';
 import { isIP } from 'node:net';
 
+type IsolationGuardFault = 'network' | 'environment' | 'port';
+
+/**
+ * Manager-side mirror of the execution policy's startup gate: the instance network must
+ * carry this deployment's realm label, and the container exactly one policy-injected guard
+ * for that network. Instances created before network isolation fail it until rebuilt.
+ */
+function isolationGuardFault(
+  environment: readonly string[],
+  network: Docker.NetworkInspectInfo,
+  realm: string,
+): IsolationGuardFault | undefined {
+  const gateway = network.IPAM?.Config?.[0]?.Gateway;
+  if (network.Labels?.[NETWORK_POLICY_REALM_LABEL] !== realm || network.EnableIPv6 !== false
+    || network.IPAM?.Config?.length !== 1 || typeof gateway !== 'string' || isIP(gateway) !== 4) {
+    return 'network';
+  }
+  for (const expected of [`TLE_NETWORK_GUARD_ID=${network.Id}`, `TLE_NETWORK_GUARD_GATEWAY=${gateway}`]) {
+    const prefix = expected.slice(0, expected.indexOf('=') + 1);
+    const values = environment.filter(value => value.startsWith(prefix));
+    if (values.length !== 1 || values[0] !== expected) return 'environment';
+  }
+  const ports = environment.filter(value => value.startsWith('TLE_NETWORK_GUARD_PORT='));
+  const port = Number(ports[0]?.split('=')[1]);
+  if (ports.length !== 1 || !Number.isInteger(port) || port < 1024 || port > 65535) return 'port';
+  return undefined;
+}
+
 /** 平台管理的容器统一打这个标签，列举与操作一律按标签过滤 */
 export const MANAGED_LABEL = 'com.mqttsnet.thinglinks-edge.managed';
 const INSTANCE_LABEL = 'com.mqttsnet.thinglinks-edge.instance';
@@ -236,6 +264,27 @@ export class DockerClient {
         (entry): entry is string => typeof entry === 'string',
       ),
     };
+  }
+
+  /**
+   * Read-only migration fact: whether this container would pass the execution policy's
+   * startup gate on its current instance network. A missing network is stale (a same-image
+   * rebuild recreates it); foreign ownership or an unreadable daemon fails closed.
+   */
+  async migrationIsolationCurrent(instanceId: string, environment: readonly string[]): Promise<boolean> {
+    assertValidId(instanceId);
+    let network: Docker.NetworkInspectInfo;
+    try {
+      network = await this.assertOwnedNetwork(instanceId);
+    } catch (error) {
+      if ((error as { statusCode?: number }).statusCode === 404) return false;
+      throw error;
+    }
+    return isolationGuardFault(environment, network, this.deploymentRealm()) === undefined;
+  }
+
+  private deploymentRealm(): string {
+    return deploymentRealm({ dataRoot: this.opts.instanceDataRoot, networkPrefix: this.opts.network });
   }
 
   private requireBootstrapTxId(txId: string): void {
@@ -1230,21 +1279,10 @@ export class DockerClient {
     }
     const network = await this.assertOwnedNetwork(instanceId);
     const dataDirectory = instanceDataDir(this.opts.instanceDataRoot, instanceId);
-    const realm = deploymentRealm({ dataRoot: this.opts.instanceDataRoot, networkPrefix: this.opts.network });
-    const gateway = network.IPAM?.Config?.[0]?.Gateway;
-    if (network.Labels?.[NETWORK_POLICY_REALM_LABEL] !== realm || network.EnableIPv6 !== false
-      || network.IPAM?.Config?.length !== 1 || typeof gateway !== 'string' || isIP(gateway) !== 4) {
-      throw new Error('实例网络尚未通过本部署网络保护配置，不能修改运行凭据');
-    }
-    const environment = info.Config.Env ?? [];
-    for (const expected of [`TLE_NETWORK_GUARD_ID=${network.Id}`, `TLE_NETWORK_GUARD_GATEWAY=${gateway}`]) {
-      const prefix = expected.slice(0, expected.indexOf('=') + 1);
-      const values = environment.filter(value => value.startsWith(prefix));
-      if (values.length !== 1 || values[0] !== expected) throw new Error('实例启动门禁与实际网络不一致');
-    }
-    const ports = environment.filter(value => value.startsWith('TLE_NETWORK_GUARD_PORT='));
-    const port = Number(ports[0]?.split('=')[1]);
-    if (ports.length !== 1 || !Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('实例网络门禁端口不可用');
+    const fault = isolationGuardFault(info.Config.Env ?? [], network, this.deploymentRealm());
+    if (fault === 'network') throw new Error('实例网络尚未通过本部署网络保护配置，不能修改运行凭据');
+    if (fault === 'environment') throw new Error('实例启动门禁与实际网络不一致');
+    if (fault === 'port') throw new Error('实例网络门禁端口不可用');
     assertContainerRuntimeIsolation(info as unknown as Record<string, unknown>, {
       containerName: containerName(instanceId), dataDirectory, network: network.Id,
       networkName: this.instanceNetwork(instanceId), restartPolicy: 'unless-stopped', portRange: this.opts.portRange,

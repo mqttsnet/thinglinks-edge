@@ -236,6 +236,9 @@ export const api = {
       method: 'POST', body: JSON.stringify({ imageTag }),
     }),
 
+  /** 同镜像重建：版本不变，按实例记录与当前隔离约束重建容器和实例网络 */
+  rebuildInstance: (id: string) => request<void>(`/api/instances/${id}/rebuild`, { method: 'POST' }),
+
   // ── 云平台对接 ──────────────────────────────────────
 
   cloud: () => request<{

@@ -282,7 +282,7 @@ function mainVerifierInvocations(invocations) {
 function assertCompleteVerifierRun(invocations) {
   const entry = readFileSync(VERIFY_ALL, 'utf8');
   const expected = (entry.match(/^run "/gm) ?? []).length;
-  assert.equal(expected, 26, 'verify-all verifier inventory changed');
+  assert.equal(expected, 27, 'verify-all verifier inventory changed');
   const actual = mainVerifierInvocations(invocations);
   assert.equal(actual.length, expected, actual.join('\n'));
   for (const script of [
@@ -290,6 +290,7 @@ function assertCompleteVerifierRun(invocations) {
     'verify-compose.mjs',
     'verify-nodes.mjs',
     'verify-platform-nodes.mjs',
+    'verify-legacy-isolation-rebuild.mjs',
   ]) {
     assert.ok(actual.some((line) => line.includes(`scripts/${script}`)), `missing ${script}`);
   }

@@ -30,6 +30,7 @@ const instances = {
   logsButton: '日志',
   menu: {
     upgrade: '升级版本',
+    rebuild: '同镜像重建',
     deviceHttp: '设备 HTTP 接入',
     resetPassword: '重置编辑器口令',
     remove: '删除实例',
@@ -127,6 +128,15 @@ const instances = {
     confirm: '升级',
     upgraded: '已从 {from} 升级到 {to}',
     failed: '升级失败，实例保持原版本运行',
+  },
+  rebuild: {
+    title: '同镜像重建 · {id}',
+    intro: '按实例记录和当前隔离约束重新创建容器与实例网络，镜像版本 {tag} 不变。网络隔离启用前创建的实例启动或重启被拒绝时，用这一步恢复。',
+    keeps: '数据目录、流程、凭据、账号、端口与访问地址全部保留。',
+    restarts: '运行中的实例重建后重新启动，采集会中断数秒；已停止的实例重建后保持停止。',
+    rollback: '重建失败时按原镜像与原运行状态恢复。原镜像已不在本机或不在批准范围内时不会改动实例，请改用“升级版本”。',
+    confirm: '重建',
+    rebuilt: '已按当前隔离约束重建',
   },
   reset: {
     title: '重置口令 · {id}',
