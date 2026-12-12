@@ -139,6 +139,20 @@ if [ -f "$counter" ]; then suffix=after; else suffix=before; : > "$counter"; fi
 command cat "$FAKE_STATE/$kind.$suffix"
 `);
 
+  // 默认模拟受支持的身份（原生 Linux 上须是 1000:1000），让入口在任意宿主上都走完整流程
+  executable(join(bin, 'id'), String.raw`
+case "$1" in
+  -u) if [ -n "$FAKE_UID" ]; then printf '%s\n' "$FAKE_UID"; else echo 1000; fi ;;
+  -g) if [ -n "$FAKE_GID" ]; then printf '%s\n' "$FAKE_GID"; else echo 1000; fi ;;
+  *) exec /usr/bin/id "$@" ;;
+esac
+`);
+
+  executable(join(bin, 'uname'), String.raw`
+if [ -n "$FAKE_UNAME" ] && [ "$1" = -s ]; then printf '%s\n' "$FAKE_UNAME"; exit 0; fi
+exec /usr/bin/uname "$@"
+`);
+
   executable(join(bin, 'git'), String.raw`
 printf '%s\n' "$*" >> "$FAKE_LOG/git"
 case "$*" in
@@ -814,9 +828,26 @@ test('共享 Docker 主机的既有 ThingLinks 资源丢失会让 gate 失败', 
   }
 });
 
+test('原生 Linux 上非 1000:1000 身份在任何构建与 Docker 操作之前被拒绝', () => {
+  for (const [uid, gid] of [['1001', '1001'], ['0', '0'], ['1000', '118']]) {
+    const bed = fakeBed({ env: { FAKE_UNAME: 'Linux', FAKE_UID: uid, FAKE_GID: gid } });
+    const result = bed.run();
+    assert.equal(result.status, 1, `${uid}:${gid}`);
+    assert.match(result.stderr, new RegExp(`1000:1000 运行 pnpm verify（当前 ${uid}:${gid}）`));
+    assert.deepEqual(bed.commands('docker'), []);
+    assert.deepEqual(bed.commands('pnpm'), []);
+  }
+  const darwin = fakeBed({ env: { FAKE_UNAME: 'Darwin', FAKE_UID: '501', FAKE_GID: '20' } }).run();
+  assert.doesNotMatch(darwin.stderr, /1000:1000 运行 pnpm verify/);
+});
+
 test('GitHub Actions 直接复用入口并运行入口回归，不在 workflow 另建 Manager 镜像', () => {
   const workflow = readFileSync(join(REPO, '.github/workflows/ci.yml'), 'utf8');
-  assert.equal((workflow.match(/run:\s+pnpm verify/g) ?? []).length, 1);
+  assert.equal((workflow.match(/^\s+pnpm verify\s*$/gm) ?? []).length, 1);
+  // 原生 Linux 上与 Manager/Node-RED 同为 1000:1000 运行，见 verify-all.sh 的前置检查
+  assert.match(workflow, /sudo -H -u "\$VERIFY_USER" env \\\n(?:[^\n]*\\\n)*\s+pnpm verify\n/);
+  assert.match(workflow, /useradd -u 1000 -g 1000 /);
+  assert.match(workflow, /if: always\(\)\n\s+run: sudo chown -R "\$\(id -u\):\$\(id -g\)" "\$GITHUB_WORKSPACE"/);
   assert.match(workflow, /on:\s*\n\s+push:\s*\n\s+pull_request:/);
   assert.doesNotMatch(workflow, /push:\s*\n\s+branches:/);
   assert.equal((workflow.match(/docker (?:build|compose .*build)/g) ?? []).length, 0);
