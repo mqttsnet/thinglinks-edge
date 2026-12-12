@@ -83,6 +83,8 @@ export interface PlatformMigrationContainerInspection {
 export interface PlatformMigrationDocker {
   expectedMigrationEnvironment(): { managerUrl: string; npmRegistry: string };
   inspectMigrationRuntime(instanceId: string): Promise<PlatformMigrationContainerInspection>;
+  /** Read-only: the inspected container carries this deployment's network-isolation startup guard. */
+  migrationIsolationCurrent(instanceId: string, environment: readonly string[]): Promise<boolean>;
   writeSettings(instanceId: string, settings: string): Promise<void>;
   restart(instanceId: string): Promise<void>;
   stop(instanceId: string): Promise<void>;
@@ -3543,7 +3545,15 @@ export class PlatformMigrationService {
     if (!IMAGE_ID.test(inspection.imageId)) throw controlled('preflight', 'immutable image id is missing or invalid');
     const expected = this.o.docker.expectedMigrationEnvironment();
     const environment = exactEnvironment(inspection.environment);
-    const needsEnvironmentRepair = (
+    let isolationCurrent: boolean;
+    try {
+      isolationCurrent = await this.o.docker.migrationIsolationCurrent(instanceId, inspection.environment);
+    } catch {
+      throw controlled('preflight', 'managed network inspection failed');
+    }
+    // Containers created before network isolation lack the policy-injected startup guard
+    // (and their network the realm label); the policy refuses the cutover restart.
+    const needsEnvironmentRepair = !isolationCurrent || (
       !expected.managerUrl
       || normalizeManagerUrl(environment.get('TLE_MANAGER_URL') ?? '')
         !== normalizeManagerUrl(expected.managerUrl)
@@ -3556,7 +3566,9 @@ export class PlatformMigrationService {
       )
     );
     if (needsEnvironmentRepair && !this.o.repair) {
-      throw controlled('preflight', 'container environment identity mismatch');
+      throw controlled('preflight', isolationCurrent
+        ? 'container environment identity mismatch'
+        : 'container network isolation guard requires same-image rebuild');
     }
     if (
       !expected.npmRegistry

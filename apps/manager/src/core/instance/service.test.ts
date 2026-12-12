@@ -418,7 +418,7 @@ test('public same-image rebuild is gated and passes the complete persisted spec 
       captured = input;
       f.calls.push(`recreate:${input.spec.id}:${input.running}:${input.imageId}`);
     };
-  await f.service.recreateSameImage('line-a');
+  await f.service.recreateSameImage('line-a', 'admin');
 
   const recreated = f.calls.find((call) => call.startsWith('recreate:'));
   assert.equal(
@@ -447,8 +447,11 @@ test('same-image rebuild preserves an originally stopped instance and does not w
     running: false, imageId: `sha256:${'b'.repeat(64)}`, environment: [],
   });
 
-  await f.service.recreateSameImage('line-a');
-  assert.deepEqual(f.calls, [`recreate:line-a:false:sha256:${'b'.repeat(64)}`]);
+  await f.service.recreateSameImage('line-a', 'admin');
+  assert.deepEqual(f.calls, [
+    `assertImagePresent:sha256:${'b'.repeat(64)}`,
+    `recreate:line-a:false:sha256:${'b'.repeat(64)}`,
+  ]);
 });
 
 test('same-image rebuild compensates with the same immutable input and original running state', async () => {
@@ -463,7 +466,7 @@ test('same-image rebuild compensates with the same immutable input and original 
   };
 
   await assert.rejects(
-    () => f.service.recreateSameImage('line-a'),
+    () => f.service.recreateSameImage('line-a', 'admin'),
     (error: unknown) => {
       assert.match((error as Error).message, /恢复|rebuild/i);
       assert.doesNotMatch((error as Error).message, /raw-token/);
@@ -491,7 +494,7 @@ test('same-image stopped rebuild failure compensates without starting or readine
     if (attempts === 1) throw new Error('raw-secret');
   };
 
-  await assert.rejects(() => f.service.recreateSameImage('line-a'), /恢复/);
+  await assert.rejects(() => f.service.recreateSameImage('line-a', 'admin'), /恢复/);
   assert.equal(attempts, 2);
   assert.equal(f.calls.some((call) => call.startsWith('start:') || call.startsWith('ready:')), false);
 });
@@ -503,7 +506,7 @@ test('same-image rebuild plus compensation failure persists a manual fence witho
   };
 
   await assert.rejects(
-    () => f.service.recreateSameImage('line-a'),
+    () => f.service.recreateSameImage('line-a', 'admin'),
     (error: unknown) => {
       assert.match((error as Error).message, /人工处理/);
       assert.doesNotMatch((error as Error).message, /raw-secret|TLE_INGEST_TOKEN/);
@@ -528,7 +531,7 @@ for (const terminal of ['committed', 'rolled_back'] as const) {
     };
 
     await assert.rejects(
-      () => f.service.recreateSameImage('line-a'),
+      () => f.service.recreateSameImage('line-a', 'admin'),
       (error: unknown) => /人工处理/.test((error as Error).message)
         && !/must-not-escape|password/.test((error as Error).message),
     );
@@ -550,11 +553,121 @@ test('same-image double failure verifies the manual fence instead of swallowing 
   }).fenceSameImageRebuildFailureExact = () => undefined;
 
   await assert.rejects(
-    () => f.service.recreateSameImage('line-a'),
+    () => f.service.recreateSameImage('line-a', 'admin'),
     (error: unknown) => /未能持久化人工围栏/.test((error as Error).message)
       && !/must-not-escape|token=/.test((error as Error).message),
   );
   assert.equal(f.repo.nodeRuntime('line-a')?.migrationState, 'committed');
+});
+
+test('operator same-image rebuild records the operator, not the system, in the audit trail', async () => {
+  const f = fixture();
+  await f.service.recreateSameImage('line-a', 'ops-1');
+
+  const audit = f.db.prepare(
+    "SELECT actor, result, detail FROM audit WHERE action = 'same-image-rebuild' AND target = 'line-a'",
+  ).all() as Array<{ actor: string; result: string; detail: string }>;
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0]?.actor, 'ops-1');
+  assert.equal(audit[0]?.result, 'ok');
+  assert.deepEqual(JSON.parse(audit[0]!.detail), { reason: 'operator', running: true });
+});
+
+test('same-image rebuild refuses an unavailable original image before any mutation or manual fence', async () => {
+  const f = fixture();
+  (f.docker as unknown as { assertImagePresent(image: string): Promise<void> })
+    .assertImagePresent = async (image) => {
+      f.calls.push(`assertImagePresent:${image}`);
+      throw new Error('registryAuth=raw-secret-must-not-escape');
+    };
+
+  await assert.rejects(
+    () => f.service.recreateSameImage('line-a', 'ops-1'),
+    (error: unknown) => {
+      assert.ok(error instanceof ServiceError);
+      assert.match(error.message, /未做任何改动/);
+      assert.doesNotMatch(error.message, /raw-secret|registryAuth/);
+      return true;
+    },
+  );
+
+  assert.deepEqual(f.calls, [`assertImagePresent:sha256:${'a'.repeat(64)}`]);
+  assert.deepEqual(f.repo.nodeRuntime('line-a'), {
+    mode: 'legacy', platformVersion: '', migrationState: 'idle', migrationError: 'none',
+  });
+  assert.equal(
+    (f.db.prepare("SELECT COUNT(*) AS n FROM audit WHERE action LIKE 'same-image-rebuild%'").get() as { n: number }).n,
+    0,
+  );
+  await f.service.stop('line-a', 'ops-1');
+  assert.ok(f.calls.includes('stop:line-a'), 'a refused rebuild leaves the instance operable');
+});
+
+test('rebuild route requires CSRF and per-instance operate permission and passes the operator as actor', async () => {
+  const f = fixture();
+  const guards: unknown[] = [];
+  const app = Fastify({ logger: false });
+  registerInstances(app, {
+    config: { basePath: '' },
+    service: f.service,
+    guard: (_req: unknown, _reply: unknown, opts: unknown) => {
+      guards.push(opts);
+      return { username: 'ops-1', role: 'operator' };
+    },
+    users: { grantFor: () => undefined },
+    fail: badRequest,
+  } as unknown as HttpContext);
+  try {
+    const response = await app.inject({ method: 'POST', url: '/api/instances/line-a/rebuild' });
+    assert.equal(response.statusCode, 204, response.body);
+    assert.deepEqual(guards, [{ csrf: true, need: 'instance:operate', instance: 'line-a' }]);
+    assert.ok(f.calls.includes(`recreate:line-a:true:sha256:${'a'.repeat(64)}`));
+    const audit = f.db.prepare(
+      "SELECT actor FROM audit WHERE action = 'same-image-rebuild' AND target = 'line-a'",
+    ).get() as { actor: string };
+    assert.equal(audit.actor, 'ops-1');
+  } finally {
+    await app.close();
+    f.db.close();
+  }
+});
+
+test('rebuild route performs nothing when the guard rejects the request or the service refuses it', async () => {
+  const f = fixture();
+  const app = Fastify({ logger: false });
+  let allow = false;
+  registerInstances(app, {
+    config: { basePath: '' },
+    service: f.service,
+    guard: (_req: unknown, reply: { code(status: number): { send(body: unknown): void } }) => {
+      if (allow) return { username: 'ops-1', role: 'operator' };
+      reply.code(403).send({ error: '权限不足：instance:operate' });
+      return undefined;
+    },
+    users: { grantFor: () => undefined },
+    fail: badRequest,
+  } as unknown as HttpContext);
+  try {
+    const denied = await app.inject({ method: 'POST', url: '/api/instances/line-a/rebuild' });
+    assert.equal(denied.statusCode, 403);
+    assert.equal(f.calls.length, 0);
+
+    allow = true;
+    (f.docker as unknown as { inspectMigrationRuntime(): Promise<never> }).inspectMigrationRuntime = async () => {
+      throw new Error('TLE_INGEST_TOKEN=raw-secret-must-not-escape');
+    };
+    const refused = await app.inject({ method: 'POST', url: '/api/instances/line-a/rebuild' });
+    assert.equal(refused.statusCode, 400);
+    assert.doesNotMatch(refused.body, /raw-secret|TLE_INGEST_TOKEN/);
+    assert.equal(f.calls.some((call) => call.startsWith('recreate:')), false);
+    assert.equal(
+      (f.db.prepare("SELECT COUNT(*) AS n FROM audit WHERE action LIKE 'same-image-rebuild%'").get() as { n: number }).n,
+      0,
+    );
+  } finally {
+    await app.close();
+    f.db.close();
+  }
 });
 
 test('platform migration lease reuses same-image under-lease primitive without nested gate acquisition', async () => {
@@ -562,7 +675,10 @@ test('platform migration lease reuses same-image under-lease primitive without n
   await f.gate.run('line-a', 'platform-migration', async (lease) => {
     await f.service.recreateSameImageUnderLease('line-a', lease, 'environment-repair');
     assert.equal(f.gate.current('line-a'), 'platform-migration');
-    await assert.rejects(() => f.service.recreateSameImage('line-a'), /platform-migration/);
+    assert.equal((f.db.prepare(
+      "SELECT actor FROM audit WHERE action = 'same-image-rebuild' AND target = 'line-a'",
+    ).get() as { actor: string }).actor, 'system');
+    await assert.rejects(() => f.service.recreateSameImage('line-a', 'admin'), /platform-migration/);
   });
   assert.equal(f.calls.filter((call) => call.startsWith('recreate:')).length, 1);
 

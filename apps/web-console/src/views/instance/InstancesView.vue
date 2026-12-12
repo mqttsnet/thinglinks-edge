@@ -298,6 +298,26 @@ async function upgradeImage(inst: Instance) {
   });
 }
 
+/**
+ * 同镜像重建。
+ *
+ * 网络隔离启用前建的实例缺少执行策略注入的启动门禁，启动和重启都会被拒绝；
+ * 这里给现场一个不换版本、不删数据的恢复入口。运行状态由后端保持原样。
+ */
+function rebuild(inst: Instance) {
+  dialog.warning({
+    title: t('instances.rebuild.title', { id: inst.id }),
+    content: () => h('div', { style: 'display:flex;flex-direction:column;gap:6px;font-size:12px;line-height:1.7' }, [
+      h('div', null, t('instances.rebuild.intro', { tag: inst.imageTag })),
+      h('div', null, t('instances.rebuild.keeps')),
+      h('div', null, t('instances.rebuild.restarts')),
+      h('div', { class: 'muted' }, t('instances.rebuild.rollback')),
+    ]),
+    positiveText: t('instances.rebuild.confirm'), negativeText: t('common.cancel'),
+    onPositiveClick: () => act(() => api.rebuildInstance(inst.id), t('instances.rebuild.rebuilt')),
+  });
+}
+
 function resetPassword(inst: Instance) {
   dialog.info({
     title: t('instances.reset.title', { id: inst.id }),
@@ -350,6 +370,7 @@ function moreOptions(inst: Instance) {
   const items: { label: string; key: string; props?: Record<string, string> }[] = [];
   if (canOperate(inst.id)) {
     items.push({ label: t('instances.menu.upgrade'), key: 'upgrade' });
+    items.push({ label: t('instances.menu.rebuild'), key: 'rebuild' });
     items.push({ label: t('instances.menu.deviceHttp'), key: 'device-http' });
   }
   if (can('instance:credentials')) items.push({ label: t('instances.menu.resetPassword'), key: 'reset' });
@@ -362,6 +383,7 @@ function moreOptions(inst: Instance) {
 
 function onMore(key: string | number, inst: Instance): void {
   if (key === 'upgrade') upgradeImage(inst);
+  if (key === 'rebuild') rebuild(inst);
   if (key === 'device-http') void deviceHttpBindings.value?.open(inst);
   if (key === 'reset') resetPassword(inst);
   if (key === 'remove') confirmRemove(inst);
