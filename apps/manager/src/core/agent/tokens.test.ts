@@ -22,7 +22,8 @@ test('a token is shown once, stored only as a digest, and authenticates until re
     const { token, record } = store.issue({ name: 'line bot', scopes: ['field:read'], instanceIds: ['line-a'] }, 'admin', known);
     assert.match(token, /^tle_[0-9a-f]{16}_[A-Za-z0-9_-]{43}$/);
     const stored = db.prepare('SELECT * FROM agent_token').get() as Record<string, unknown>;
-    assert.equal(JSON.stringify(stored).includes(token.split('_').at(-1)!), false);
+    // The secret is base64url and may itself contain '_': strip the prefix, never split on it.
+    assert.equal(JSON.stringify(stored).includes(token.replace(/^tle_[0-9a-f]{16}_/, '')), false);
     assert.equal(record.ratePerMinute, 60);
     const ok = store.authenticate(token);
     assert.equal(ok.ok, true);

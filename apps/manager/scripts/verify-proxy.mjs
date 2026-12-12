@@ -3,6 +3,8 @@
  *
  * 实例容器保持生产配置原样（1880 不映射宿主），
  * 由一个显式的 socat 边车容器为宿主测试搭桥 —— 这是测试脚手架，不改变生产拓扑。
+ * Manager 的 Docker 调用走与 compose 相同的执行策略与网络隔离（_policy-stack.mjs），
+ * 实例网络由产品经策略创建并登记，入口的网络守卫才会放行。
  *
  * 用法： node scripts/verify-proxy.mjs [basePath]
  */
@@ -44,6 +46,9 @@ import {
 } from '../dist/index.js';
 import { buildServer } from '../dist/http/app.js';
 import { startEditorOriginServers } from '../dist/http/editor-origin-server.js';
+import { createFixtureIdentity } from './_real-instance-fixture.mjs';
+import { startPolicyStack } from './_policy-stack.mjs';
+import { reclaimRunRoot } from './_reclaim-owner.mjs';
 
 const BASE_PATH = process.argv[2] ?? '';
 const RUN_LABEL = 'com.mqttsnet.thinglinks-edge.verifier-run';
@@ -74,6 +79,7 @@ let protectedBefore;
 let managerApp;
 let editorListeners;
 let managerDb;
+let policyStack;
 const ownedContainerIds = new Map();
 const ownedNetworkIds = new Map();
 const check = (name, ok, detail = '') => {
@@ -258,6 +264,7 @@ async function removeRunDataRoot() {
   const ownerStat = await lstat(DATA_OWNER);
   assert.ok(ownerStat.isFile() && !ownerStat.isSymbolicLink(), 'refuse untrusted data owner');
   assert.equal(await readFile(DATA_OWNER, 'utf8'), RUN_ID, 'refuse foreign verifier data root');
+  reclaimRunRoot({ root: RUN_DATA_ROOT });
   await rm(RUN_DATA_ROOT, { recursive: true, force: false });
   await requirePathAbsent(RUN_DATA_ROOT, 'verifier data root');
   RUN_DATA_ROOT = undefined;
@@ -391,13 +398,17 @@ async function cleanup() {
     assert.equal(info.Config?.Labels?.[INSTANCE_LABEL], ID);
   }));
   await attempt('scoped container cleanup', cleanupScopedContainers);
+  // 产品经执行策略创建的网络只带产品标签；归属以捕获到的不可变 ID 为准
   await attempt('instance network cleanup', () => removeExactNetwork(INSTANCE_NET, (info) => {
     assert.equal(info.Labels?.[MANAGED_LABEL], 'true');
     assert.equal(info.Labels?.[INSTANCE_LABEL], ID);
-    assert.equal(info.Labels?.[RUN_LABEL], RUN_ID);
-    assert.equal(info.Labels?.[ROLE_LABEL], 'instance-network');
   }));
   await attempt('scoped network cleanup', cleanupScopedNetworks);
+  await attempt('policy stack', async () => {
+    const failures = policyStack ? await policyStack.close() : [];
+    policyStack = undefined;
+    if (failures.length > 0) throw new Error(failures.join('; '));
+  });
   await attempt('data cleanup', removeRunDataRoot);
   await attempt('resource ledger', async () => {
     assert.equal(ownedContainerIds.size, 0, 'owned container ids remain');
@@ -418,33 +429,41 @@ async function main() {
   do { EDITOR_PORT = await freePort(); } while (EDITOR_PORT === BRIDGE_PORT || EDITOR_PORT === MGR_PORT);
 
   const adminRoot = adminRootFor(BASE_PATH, ID);
-  const instanceNetwork = await raw.createNetwork({
-    Name: INSTANCE_NET, Driver: 'bridge', Internal: false,
-    Labels: {
-      [MANAGED_LABEL]: 'true', [INSTANCE_LABEL]: ID,
-      [RUN_LABEL]: RUN_ID, [ROLE_LABEL]: 'instance-network',
-    },
+  await requireDockerAbsent(raw.getNetwork(INSTANCE_NET), `network name ${INSTANCE_NET}`);
+  await requireDockerAbsent(raw.getContainer(containerName(ID)), `container name ${containerName(ID)}`);
+  policyStack = await startPolicyStack({
+    identity: createFixtureIdentity({ suite: 'proxy', roles: ['main'] }),
+    networkPrefix: NET,
+    instanceDataRoot: RUN_DATA_ROOT,
+    allowedTags: ['5.0.4-24-minimal'],
+    portRange: { min: 30000, max: 30999 },
+    raw,
   });
-  const instanceNetworkInfo = await instanceNetwork.inspect();
-  assert.equal(instanceNetworkInfo.Id, instanceNetwork.id);
-  assert.equal(instanceNetworkInfo.Labels?.[RUN_LABEL], RUN_ID);
-  ownedNetworkIds.set(INSTANCE_NET, instanceNetworkInfo.Id);
   const client = new DockerClient({
+    connection: policyStack.connection,
     network: NET, imageRepo: 'nodered/node-red',
     portRange: { min: 30000, max: 30999 }, instanceDataRoot: RUN_DATA_ROOT, timezone: 'Asia/Shanghai',
   });
 
-  await client.createInstance({
-    id: ID, imageTag: '5.0.4-24-minimal', memoryMb: 256, cpus: 0.5, ports: [], adminRoot,
-  }, renderSettings({
-    instanceId: ID, adminRoot, credentialSecret: NR_CREDENTIAL_SECRET,
-    credentials: [{ username: 'admin', passwordHash: bcrypt.hashSync(NR_PW, 8), permissions: '*' }],
-    nodeRuntimeMode: 'legacy',
-  }), 'legacy');
+  try {
+    await client.createInstance({
+      id: ID, imageTag: '5.0.4-24-minimal', memoryMb: 256, cpus: 0.5, ports: [], adminRoot,
+    }, renderSettings({
+      instanceId: ID, adminRoot, credentialSecret: NR_CREDENTIAL_SECRET,
+      credentials: [{ username: 'admin', passwordHash: bcrypt.hashSync(NR_PW, 8), permissions: '*' }],
+      nodeRuntimeMode: 'legacy',
+    }), 'legacy');
+  } finally {
+    // Capture whatever the product created, even on failure, so cleanup removes it by ID.
+    const networkInfo = await inspectOrAbsent(raw.getNetwork(INSTANCE_NET));
+    if (networkInfo) ownedNetworkIds.set(INSTANCE_NET, networkInfo.Id);
+    const containerInfo = await inspectOrAbsent(raw.getContainer(containerName(ID)));
+    if (containerInfo) ownedContainerIds.set(containerName(ID), containerInfo.Id);
+  }
   const instanceInfo = await raw.getContainer(containerName(ID)).inspect();
   assert.equal(instanceInfo.Config?.Labels?.[MANAGED_LABEL], 'true');
   assert.equal(instanceInfo.Config?.Labels?.[INSTANCE_LABEL], ID);
-  ownedContainerIds.set(containerName(ID), instanceInfo.Id);
+  await chmod(join(RUN_DATA_ROOT, ID), 0o777);
   await client.start(ID);
 
   let ready = false;

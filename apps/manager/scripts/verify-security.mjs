@@ -20,10 +20,10 @@ import { openDb } from '../dist/core/db.js';
 import { requireMasterKey, deriveKey, CryptoError } from '../dist/core/auth/crypto.js';
 import { AuthService } from '../dist/core/auth/service.js';
 import { InstanceRepo } from '../dist/core/instance/repo.js';
-import { InstanceService } from '../dist/core/instance/service.js';
 import { DockerClient } from '../dist/core/instance/docker-client.js';
 import { UserRepo } from '../dist/core/auth/user-repo.js';
 import { buildServer } from '../dist/http/app.js';
+import { assembleVerifierRuntime } from './_verifier-runtime.mjs';
 import { createBackup, isEncryptedBackup, restoreBackup } from '../dist/core/archive/backup.js';
 import { assertValidSpec, buildCreateOptions, assertSafeCreateOptions }
   from '../dist/core/instance/container-spec.js';
@@ -119,17 +119,14 @@ async function main() {
     network: 'tle-sec-net', imageRepo: 'nodered/node-red',
     portRange: { min: 30000, max: 30999 }, instanceDataRoot: TEST_DATA_ROOT, timezone: 'UTC',
   });
-  const service = new InstanceService({
-    db, repo, docker, basePath: '', portRange: { min: 30000, max: 30999 },
-    allowedImageTags: ['5.0.4-24-minimal'],
-  });
+  const { serverDeps } = assembleVerifierRuntime({ db, repo, docker, dataRoot: dataDir });
   const config = {
     externalUrl: `http://127.0.0.1:${port}`, basePath: '', cookieSecure: false,
     allowedOrigins: [`http://127.0.0.1:${port}`], listenAddr: '127.0.0.1', listenPort: port,
     dataDir, dataRoot: TEST_EDGE_ROOT, instanceDataRoot: TEST_DATA_ROOT,
     portRange: { min: 30000, max: 30999 }, timezone: 'UTC', updateCheckUrl: '',
   };
-  const app = buildServer({ config, db, auth, repo, service });
+  const app = buildServer({ config, db, auth, repo, ...serverDeps });
   server = app;
   await app.listen({ host: '127.0.0.1', port });
   const B = `http://127.0.0.1:${port}`;

@@ -128,13 +128,15 @@ async function main() {
   check('干净模板没有内联凭据告警', tpl.warnings.length === 0);
 
   const list = await (await fetch(`${B}/api/templates`, { headers: { cookie: admin.cookie } })).json();
-  check('模板出现在列表里', list.templates.length === 1);
-  check('列表不带 flows 内容（模板可能几百 KB）', !('flows' in list.templates[0]));
+  // 列表里还有内置的协议模板（作者 ThingLinks），只认这次保存的那一条
+  const mine = list.templates.filter((t) => t.id === tpl.id);
+  check('模板出现在列表里', mine.length === 1, `共 ${list.templates.length} 条，本次保存的 ${mine.length} 条`);
+  check('列表不带 flows 内容（模板可能几百 KB）', list.templates.every((t) => !('flows' in t)));
   /*
    * 列表页把下面这些逐个显示出来。后端少回一个字段，界面上就是一处空白或
    * 「Invalid Date」，而接口测试全绿 —— 所以按**页面实际要读的字段**来断言。
    */
-  const row = list.templates[0];
+  const row = mine[0] ?? {};
   check('列表项带齐控制台要显示的字段',
         typeof row.description === 'string' && typeof row.source === 'string'
         && Array.isArray(row.warnings) && typeof row.tabCount === 'number',
@@ -264,7 +266,9 @@ async function main() {
   check('空跑发现目标实例缺 modbus-read',
         dryExotic.compat.ok === false && dryExotic.compat.missing.includes('modbus-read'),
         dryExotic.compat.missing?.join(' '));
-  check('缺节点时说清后果（Node-RED 不会报错）', /不报错/.test(dryExotic.note ?? ''), dryExotic.note);
+  // Node-RED 部署时并不报错，所以提示必须把后果说出来：这些节点不会运行
+  check('缺节点时说清后果（Node-RED 不会报错）', /无法运行/.test(dryExotic.note ?? '')
+        && dryExotic.note.includes('modbus-read'), dryExotic.note);
   check('tab 不被误报成缺失', !dryExotic.compat.missing.includes('tab'));
 
   // ── 8. 非法模板被拒 ───────────────────────────────

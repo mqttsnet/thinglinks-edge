@@ -157,6 +157,9 @@ const ANON = new Map([
   ['/api/logout', '登出：未登录时也该能安全调用，不因为没会话而报错'],
   ['/api/change-password', '改密自身。guard 会拦住「未改初始口令」的用户，'
     + '改密路由若也走 guard，用户就被锁进无法改密的死循环（见 http/context.ts 的 allowPending）'],
+  ['POST /api/session/activity', '会话续期，与 me / logout / change-password 同属会话自身：'
+    + '处理函数自己要求已登录（401）、CSRF（403）且会话仍有效，只延长当前会话的空闲计时、不返回数据。'
+    + '不走 guard 是因为「待改初始口令 / 待绑两步验证」的会话也必须能续期，否则停在改密页会被踢出'],
   ['/npm/-/catalogue.json', '私有源的节点目录：由现场浏览器里的 Node-RED 编辑器前端取。'
     + '内容是**已批准的公开 npm 包**的名字与说明，不含任何机密'],
   ['/npm/*', '私有源的 packument 与包体：由实例容器里的 npm 取。npm 只能靠 .npmrc 的 '
@@ -164,6 +167,40 @@ const ANON = new Map([
     + '继承 /usr/src/node-red，实测已确认）—— 加了鉴权恰恰是「一开白名单就什么都装不上」。'
     + '权衡后放开只读：源里只有已批准的公开包，能访问到它的前提是已在 Manager 的网络里'],
 ]);
+
+/** prepare 模板串里允许出现的常量插值：文件（相对 src）→ 表达式 → 为什么不可能来自输入 */
+const SQL_CONSTANT_FRAGMENTS = new Map([
+  ['core/alarms/service.ts', new Map([
+    ["anomaly ? '=' : '!='", '布尔开关在两个字面量运算符之间二选一，不接触任何输入'],
+  ])],
+  ['core/audit/store.ts', new Map([
+    ['this.select()', '私有方法返回的固定 UNION 查询；其中的 boot id 与未确认请求同样走 ? 绑定'],
+    ["where.join(' AND ')", '每个条件都是字面量（列名来自常量元组），过滤值全部 push 进 args 走 ? 绑定'],
+  ])],
+  ['core/edge/history.ts', new Map([
+    ['where', '同一函数内的 const 字面量（四个列各配一个 ?），点位键值走 ? 绑定'],
+  ])],
+  ['core/edge/presence-observers/store.ts', new Map([
+    ['table', '参数类型是三个表名字面量的联合类型，调用方只能传这三个常量'],
+  ])],
+]);
+
+/** 列出 compose 里每个 ports 段的发布项；不引 YAML 依赖，只认本仓库的缩进写法 */
+export function publishedComposePorts(text) {
+  const services = [];
+  const entries = [];
+  let portsIndent = -1;
+  for (const line of text.split('\n')) {
+    const indent = line.search(/\S/);
+    if (indent < 0 || line.trim().startsWith('#')) continue;
+    if (/^\s*ports:\s*$/.test(line)) { portsIndent = indent; services.push(indent); continue; }
+    if (portsIndent < 0) continue;
+    if (indent <= portsIndent) { portsIndent = -1; continue; }
+    const match = line.match(/^\s*-\s*"?([^"#]+?)"?\s*$/);
+    if (match) entries.push(match[1]);
+  }
+  return { services, entries };
+}
 
 export function anonymousRouteReason({ path, method }) {
   return ANON.get(`${method?.toUpperCase()} ${path}`) ?? ANON.get(path);
@@ -403,10 +440,17 @@ async function main() {
     check(G3, `匿名白名单共 ${ANON.size} 条，逐条写明了暴露理由`,
           [...ANON.values()].every((v) => v.length > 12));
     const proxySrc = readFileSync(join(MGR, 'http/instance/proxy.ts'), 'utf8');
-    check(G3, `免密跳转与反代 ${manualAuthed.length + 1} 处自行判到实例级授权`,
-          manualAuthed.length > 0
-          && /canInstance\(/.test(proxySrc) && /originAllowed\(/.test(proxySrc),
-          `${manualAuthed.join(' ')} + 反代 preHandler`);
+    /*
+     * 免密跳转自 9 月起改走 guard 的实例级授权（instance: id），比手写更难漏；
+     * 反代 preHandler 仍要接管升级，只能自己判到实例级。其余手写路由（若有）已在上面
+     * 按「currentUser + canInstance」认定。
+     */
+    const ssoSrc = readFileSync(join(MGR, 'http/instance/sso.ts'), 'utf8');
+    const ssoInstanceGuard = /\/red\/:id\/sso/.test(ssoSrc)
+      && /ctx\.guard\(req, reply, \{[^}]*need: 'instance:view', instance: id \}\)/.test(ssoSrc);
+    check(G3, `免密跳转经 guard 判到实例级，反代与 ${manualAuthed.length} 处手写路由自行判到实例级`,
+          ssoInstanceGuard && /canInstance\(/.test(proxySrc) && /originAllowed\(/.test(proxySrc),
+          [ssoInstanceGuard ? 'sso: guard(instance)' : 'sso: 未判到实例级', ...manualAuthed, '反代 preHandler'].join(' + '));
     const ingestSrc = readFileSync(join(MGR, 'http/edge/ingest.ts'), 'utf8');
     check(G3, `节点接入通道 ${tokenAuthed.length} 条走每实例令牌，且实例 id 只从令牌反查`,
           tokenAuthed.length > 0
@@ -434,12 +478,24 @@ async function main() {
 
     // ── 4. 注入与输入校验 ──────────────────────────────────
     const G4 = '4 注入校验';
-    const sqlConcat = readAll(sources).flatMap(({ f, text }) =>
-      text.split('\n').map((line, i) => ({ line, i }))
+    /*
+     * prepare 模板串里的插值只允许是评审过的**常量片段**（按文件 + 表达式登记、带理由），
+     * 值一律走 ? 绑定。新增任何插值都会在这里红，逼着评审写下为什么它不可能来自输入。
+     */
+    const sqlConcat = readAll(sources).flatMap(({ f, text }) => {
+      const file = relative(MGR, f);
+      const reviewed = SQL_CONSTANT_FRAGMENTS.get(file) ?? new Map();
+      return text.split('\n').map((line, i) => ({ line, i }))
         .filter(({ line }) => /\.prepare\(\s*`[^`]*\$\{/.test(line))
-        .map(({ i }) => `${f.replace(REPO + '/', '')}:${i + 1}`));
-    check(G4, 'SQL 一律参数绑定，没有把变量拼进 prepare 的模板串',
-          sqlConcat.length === 0, sqlConcat.join(' '));
+        .flatMap(({ line, i }) => [...line.matchAll(/\$\{([^{}]+)\}/g)]
+          .map((m) => m[1].trim())
+          .filter((expression) => !reviewed.has(expression))
+          .map((expression) => `${file}:${i + 1} \${${expression}}`));
+    });
+    check(G4, 'SQL 一律参数绑定，prepare 模板串只插评审过的常量片段',
+          sqlConcat.length === 0
+            && [...SQL_CONSTANT_FRAGMENTS.values()].every((m) => [...m.values()].every((v) => v.length > 12)),
+          sqlConcat.join(' '));
 
     let rejected = false;
     try {
@@ -459,8 +515,20 @@ async function main() {
     // ── 5. 传输与存储加密 ──────────────────────────────────
     const G5 = '5 传输存储';
     const composeText = readFileSync(join(REPO, 'docker-compose.yml'), 'utf8');
-    check(G5, '端口默认只发布到回环，不裸暴露公网',
-          /BIND_ADDR:-127\.0\.0\.1/.test(composeText));
+    /*
+     * 9 月起默认发布到 0.0.0.0（边缘设备要在现场局域网直接访问，见 .env.example），
+     * 所以这条钉的是真实控制：对外端口全部由 BIND_ADDR 一处收口、可收到回环；
+     * 只有 Manager 发布端口，Docker 套接字代理、网络隔离控制面与实例 1880 一律不发布。
+     */
+    const published = publishedComposePorts(composeText);
+    const envExample = readFileSync(join(REPO, '.env.example'), 'utf8');
+    check(G5, '对外端口由 BIND_ADDR 一处收口（可收到回环），只有 Manager 发布',
+          published.services.length === 1
+            && published.entries.length > 0
+            && published.entries.every((entry) => entry.startsWith('${BIND_ADDR:-'))
+            && !published.entries.some((entry) => /:(1880|2375|2376)$/.test(entry))
+            && /BIND_ADDR=127\.0\.0\.1/.test(envExample),
+          `${published.services.length} 个 ports 段：${published.entries.join(' ')}`);
     check(G5, '实例端口不允许映射 1880（唯一入口必须是 Manager 反代）',
           readFileSync(join(MGR, 'core/instance/container-spec.ts'), 'utf8')
             .includes('实例 1880 端口不得映射到宿主'));

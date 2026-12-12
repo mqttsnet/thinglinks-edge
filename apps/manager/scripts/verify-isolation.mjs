@@ -14,13 +14,8 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { tarFile } from '../dist/core/archive/tar.js';
 import { adminRootFor } from '../dist/core/config.js';
-import {
-  assertSafeCreateOptions,
-  buildCreateOptions,
-  containerName,
-} from '../dist/core/instance/container-spec.js';
+import { containerName } from '../dist/core/instance/container-spec.js';
 import { DockerClient } from '../dist/core/instance/docker-client.js';
 import { renderSettings } from '../dist/core/instance/settings-template.js';
 import {
@@ -30,6 +25,8 @@ import {
   exactResourceLabels,
   resolveCanonicalTempParent,
 } from './_real-instance-fixture.mjs';
+import { startPolicyStack } from './_policy-stack.mjs';
+import { reclaimRunRoot } from './_reclaim-owner.mjs';
 
 const IMAGE_TAG = '5.0.4-24-minimal';
 const MANAGED_LABEL = 'com.mqttsnet.thinglinks-edge.managed';
@@ -168,6 +165,7 @@ async function cleanupOwnedRunRoot(owner) {
   await rename(owner.root, quarantine);
   const movedMarker = join(quarantine, '.verifier-owner');
   assert.equal(await readFile(movedMarker, 'utf8'), owner.payload);
+  reclaimRunRoot({ root: quarantine });
   await rm(quarantine, { recursive: true, force: false });
   const replacement = await lstat(owner.root).catch((error) => {
     if (error?.code === 'ENOENT') return undefined;
@@ -193,49 +191,13 @@ async function execIn(containerId, script) {
   return out.replace(/[\x00-\x08\x0b-\x1f]/g, '');
 }
 
-async function createAndStart(client, dataRoot, ledger, id, slot) {
+async function createAndStart(client, dataRoot, ledger, id) {
   await client.assertBootstrapResourcesAbsent(id);
-  const networkName = client.instanceNetwork(id);
-  await requireDockerNameAbsent(raw, 'network', networkName);
-  const networkLabels = {
-    [MANAGED_LABEL]: 'true',
-    [INSTANCE_LABEL]: id,
-    ...exactResourceLabels(identity, `${slot}-network`, id),
-  };
-  const createdNetwork = await raw.createNetwork({
-    Name: networkName,
-    Driver: 'bridge',
-    Internal: true,
-    Labels: networkLabels,
-  });
-  const network = await captureCreatedDockerResource(raw, ledger, {
-    kind: 'network', name: networkName, labels: networkLabels, created: createdNetwork,
-  });
-
+  // Created through the Docker policy as in production: the instance network is
+  // registered with network isolation and the entrypoint's guard is injected.
+  // Product resources carry only product labels; ownership is the captured ID.
+  const productLabels = { [MANAGED_LABEL]: 'true', [INSTANCE_LABEL]: id };
   const adminRoot = adminRootFor('', id);
-  const options = buildCreateOptions(
-    { id, imageTag: IMAGE_TAG, memoryMb: 256, cpus: 0.5, ports: [], adminRoot },
-    {
-      network: network.id,
-      imageRepo: 'nodered/node-red',
-      instanceDataRoot: dataRoot,
-      timezone: 'Asia/Shanghai',
-    },
-  );
-  const containerLabels = {
-    ...options.Labels,
-    ...exactResourceLabels(identity, `${slot}-container`, id),
-  };
-  options.Labels = containerLabels;
-  assertSafeCreateOptions(options, { instanceDataRoot: dataRoot });
-  await mkdir(join(dataRoot, id), { mode: 0o777 });
-  const createdContainer = await raw.createContainer(options);
-  const container = await captureCreatedDockerResource(raw, ledger, {
-    kind: 'container',
-    name: containerName(id),
-    labels: containerLabels,
-    created: createdContainer,
-  });
   const settings = renderSettings({
     instanceId: id,
     adminRoot,
@@ -246,16 +208,29 @@ async function createAndStart(client, dataRoot, ledger, id, slot) {
       permissions: '*',
     }],
   });
-  await raw.getContainer(container.id).putArchive(
-    tarFile('settings.js', settings, { uid: 1000, gid: 1000, mode: 0o644 }),
-    { path: '/data' },
-  );
-  await raw.getContainer(container.id).start();
+  try {
+    await client.createInstance(
+      { id, imageTag: IMAGE_TAG, memoryMb: 256, cpus: 0.5, ports: [], adminRoot },
+      settings,
+      'legacy',
+    );
+  } finally {
+    for (const [kind, name] of [['network', client.instanceNetwork(id)], ['container', containerName(id)]]) {
+      const info = await inspectOrAbsent(raw, kind, name);
+      if (info) ledger.push({ kind, id: info.Id, name, labels: productLabels });
+    }
+  }
+  const container = ledger.find((entry) => entry.kind === 'container' && entry.name === containerName(id));
+  if (!container) throw new Error(`instance container was not created: ${id}`);
+  // Host-mode verifier uid differs from the official Node-RED uid 1000 on CI.
+  await chmod(join(dataRoot, id), 0o777);
+  await client.start(id);
   return container;
 }
 
-async function runVerification(dataRoot, ledger) {
+async function runVerification(dataRoot, ledger, connection) {
   const client = new DockerClient({
+    connection,
     network: NET,
     imageRepo: 'nodered/node-red',
     portRange: { min: 30000, max: 30999 },
@@ -263,8 +238,8 @@ async function runVerification(dataRoot, ledger) {
     timezone: 'Asia/Shanghai',
   });
   const resources = new Map();
-  resources.set(A, await createAndStart(client, dataRoot, ledger, A, 'a'));
-  resources.set(B, await createAndStart(client, dataRoot, ledger, B, 'b'));
+  resources.set(A, await createAndStart(client, dataRoot, ledger, A));
+  resources.set(B, await createAndStart(client, dataRoot, ledger, B));
 
   for (const id of [A, B]) {
     let ready = false;
@@ -300,24 +275,37 @@ async function runVerification(dataRoot, ledger) {
   const shared = netsA.filter((name) => netsB.includes(name));
   check('两实例不共处任何网络', shared.length === 0,
     `A=[${netsA.join(',')}] B=[${netsB.join(',')}]`);
-  check('资源带本次不可混淆的 invocation 标签',
-    infoA.Config.Labels[VERIFIER_INVOCATION_LABEL] === identity.invocation
-      && infoB.Config.Labels[VERIFIER_INVOCATION_LABEL] === identity.invocation);
+  // 执行策略只放行产品标签；本次运行的归属落在随机实例 ID 上
+  check('归属落在本次 invocation 的随机实例 ID 上',
+    [[infoA, A], [infoB, B]].every(([info, id]) => info.Config.Labels[INSTANCE_LABEL] === id
+      && id.includes(identity.invocation) && !(VERIFIER_INVOCATION_LABEL in info.Config.Labels)),
+    `${A} ${B}`);
 }
 
 async function main() {
   console.log('\n──── 实例间网络隔离 · 真实容器验证 ────\n');
   const ledger = [];
   let owner;
+  let policyStack;
   let primaryError;
   try {
     owner = await createOwnedRunRoot((captured) => { owner = captured; });
-    await runVerification(owner.dataRoot, ledger);
+    policyStack = await startPolicyStack({
+      identity,
+      instanceDataRoot: owner.dataRoot,
+      allowedTags: [IMAGE_TAG],
+      portRange: { min: 30000, max: 30999 },
+      raw,
+    });
+    await runVerification(owner.dataRoot, ledger, policyStack.connection);
   } catch (error) {
     primaryError = error;
   }
 
   const cleanupFailures = await cleanupTrackedDockerResources(raw, ledger);
+  if (policyStack) {
+    cleanupFailures.push(...(await policyStack.close()).map((failure) => `policy stack: ${failure}`));
+  }
   if (cleanupFailures.length === 0) {
     try {
       await cleanupOwnedRunRoot(owner);
