@@ -69,6 +69,7 @@ import { tarArchive, untar } from '../dist/core/archive/tar.js';
 import { adminSession } from './_session.mjs';
 import { createFixtureIdentity } from './_real-instance-fixture.mjs';
 import { startPolicyStack } from './_policy-stack.mjs';
+import { reclaimRunRoot } from './_reclaim-owner.mjs';
 
 const RUN_ID = randomUUID().replaceAll('-', '').slice(0, 12);
 const NET = `tle-nodes-net-${RUN_ID}`;
@@ -726,6 +727,8 @@ async function cleanup() {
         throw error;
       }
       const root = await assertRunRoot(RUN_ROOT);
+      // Node-RED and the npm bootstrap write as uid 1000
+      reclaimRunRoot({ root });
       await rm(root, { recursive: true, force: false });
       try {
         await lstat(root);

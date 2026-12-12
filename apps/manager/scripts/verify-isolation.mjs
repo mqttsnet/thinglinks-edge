@@ -26,6 +26,7 @@ import {
   resolveCanonicalTempParent,
 } from './_real-instance-fixture.mjs';
 import { startPolicyStack } from './_policy-stack.mjs';
+import { reclaimRunRoot } from './_reclaim-owner.mjs';
 
 const IMAGE_TAG = '5.0.4-24-minimal';
 const MANAGED_LABEL = 'com.mqttsnet.thinglinks-edge.managed';
@@ -164,6 +165,7 @@ async function cleanupOwnedRunRoot(owner) {
   await rename(owner.root, quarantine);
   const movedMarker = join(quarantine, '.verifier-owner');
   assert.equal(await readFile(movedMarker, 'utf8'), owner.payload);
+  reclaimRunRoot({ root: quarantine });
   await rm(quarantine, { recursive: true, force: false });
   const replacement = await lstat(owner.root).catch((error) => {
     if (error?.code === 'ENOENT') return undefined;

@@ -28,7 +28,7 @@ import {
 import { adminSession } from './_session.mjs';
 import { createFixtureIdentity } from './_real-instance-fixture.mjs';
 import { startPolicyStack } from './_policy-stack.mjs';
-import { reclaimRunRoot } from './_reclaim-owner.mjs';
+import { readDataOwnerFile, reclaimRunRoot } from './_reclaim-owner.mjs';
 
 const RUN_ID = randomUUID().replaceAll('-', '').slice(0, 12);
 const RUN_LABEL = 'com.mqttsnet.thinglinks-edge.verifier-run';
@@ -686,7 +686,7 @@ async function main() {
   for (let i = 0; i < 40 && manifest === null; i++) {
     await sleep(500);
     try {
-      manifest = JSON.parse(await readFile(nodesManifest, 'utf8'));
+      manifest = JSON.parse((await readDataOwnerFile(nodesManifest, { image: IMAGE })).toString('utf8'));
     } catch (error) {
       if (!isFsNotFound(error)) throw error;
     }

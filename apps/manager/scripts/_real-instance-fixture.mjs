@@ -21,6 +21,7 @@ import { createServer as createTcpServer } from 'node:net';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 
 import { startPolicyStack } from './_policy-stack.mjs';
+import { reclaimRunRoot } from './_reclaim-owner.mjs';
 
 export const VERIFIER_RUN_LABEL = 'com.mqttsnet.thinglinks-edge.verifier-run';
 export const VERIFIER_SUITE_LABEL = 'com.mqttsnet.thinglinks-edge.verifier-suite';
@@ -775,6 +776,8 @@ export async function createRealInstanceFixture(options) {
       try {
         const actual = await assertRunRoot();
         if (failures.length === 0) {
+          // Node-RED writes flows, npm caches and private files as uid 1000
+          reclaimRunRoot({ root: actual });
           await rm(actual, { recursive: true, force: false });
           await lstat(actual).then(
             () => { throw new Error(`verifier run root remains: ${actual}`); },

@@ -26,7 +26,7 @@ import { probeFreshHttpStatus, transportDiagnostics } from './_transport-diagnos
 import { chooseVerifierSubnet } from './_verifier-subnet.mjs';
 import { assertNetworkIsolationDeployment } from './verify-offline-bundle.mjs';
 import { captureDockerResource, cleanupTrackedDockerResources, requireDockerNameAbsent } from './verify-offline.mjs';
-import { reclaimRunRoot } from './_reclaim-owner.mjs';
+import { readDataOwnerFile, reclaimRunRoot } from './_reclaim-owner.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const RUN_ID = randomUUID().replaceAll('-', '').slice(0, 12);
@@ -763,7 +763,7 @@ async function main() {
   };
   // settings.js 是 Manager 下发且实例运行必需的数据；只比哈希，避免验证输出任何凭据。
   const settingsDigestBeforeRecreate = createHash('sha256')
-    .update(await readFile(`${TEST_DATA_ROOT}/${ID}/settings.js`)).digest('hex');
+    .update(await readDataOwnerFile(`${TEST_DATA_ROOT}/${ID}/settings.js`, { image: managerImageId })).digest('hex');
 
   /*
    * 两条实例记录都已完成各自的 bootstrap 后，再把先登记的那条替换成同名
@@ -979,7 +979,7 @@ async function main() {
   check('重建 Manager 不重启健康实例',
         JSON.stringify(nodeRedStateAfterRecreate) === JSON.stringify(nodeRedStateBeforeRecreate));
   const settingsDigestAfterRecreate = createHash('sha256')
-    .update(await readFile(`${TEST_DATA_ROOT}/${ID}/settings.js`)).digest('hex');
+    .update(await readDataOwnerFile(`${TEST_DATA_ROOT}/${ID}/settings.js`, { image: managerImageId })).digest('hex');
   check('重建 Manager 不改实例持久化 settings 数据',
         settingsDigestAfterRecreate === settingsDigestBeforeRecreate);
 

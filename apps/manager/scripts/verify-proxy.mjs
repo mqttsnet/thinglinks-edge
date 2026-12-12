@@ -48,6 +48,7 @@ import { buildServer } from '../dist/http/app.js';
 import { startEditorOriginServers } from '../dist/http/editor-origin-server.js';
 import { createFixtureIdentity } from './_real-instance-fixture.mjs';
 import { startPolicyStack } from './_policy-stack.mjs';
+import { reclaimRunRoot } from './_reclaim-owner.mjs';
 
 const BASE_PATH = process.argv[2] ?? '';
 const RUN_LABEL = 'com.mqttsnet.thinglinks-edge.verifier-run';
@@ -263,6 +264,7 @@ async function removeRunDataRoot() {
   const ownerStat = await lstat(DATA_OWNER);
   assert.ok(ownerStat.isFile() && !ownerStat.isSymbolicLink(), 'refuse untrusted data owner');
   assert.equal(await readFile(DATA_OWNER, 'utf8'), RUN_ID, 'refuse foreign verifier data root');
+  reclaimRunRoot({ root: RUN_DATA_ROOT });
   await rm(RUN_DATA_ROOT, { recursive: true, force: false });
   await requirePathAbsent(RUN_DATA_ROOT, 'verifier data root');
   RUN_DATA_ROOT = undefined;

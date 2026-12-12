@@ -29,6 +29,7 @@ import {
   resolveCanonicalTempParent,
 } from './_real-instance-fixture.mjs';
 import { startPolicyStack } from './_policy-stack.mjs';
+import { reclaimRunRoot } from './_reclaim-owner.mjs';
 
 const BASE_PATH = process.argv[2] ?? '';
 const IMAGE_TAG = '5.0.4-24-minimal';
@@ -163,6 +164,7 @@ async function cleanupOwnedRunRoot(owner) {
   }), undefined);
   await rename(owner.root, quarantine);
   assert.equal(await readFile(join(quarantine, '.verifier-owner'), 'utf8'), owner.payload);
+  reclaimRunRoot({ root: quarantine });
   await rm(quarantine, { recursive: true, force: false });
   const replacement = await lstat(owner.root).catch((error) => {
     if (error?.code === 'ENOENT') return undefined;
