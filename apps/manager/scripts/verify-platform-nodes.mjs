@@ -2448,7 +2448,9 @@ class PlatformVerifier {
     }, [
       `${this.dataRoot}:${this.dataRoot}`,
       `${targetRoot}:${targetRoot}`,
-    ], 'root');
+      // 以镜像用户 node（1000）渲染：原生 Linux 上 root 写出的 0640 settings.js
+      // 验证者与 harness 里的 Node-RED 都读不到
+    ]);
     assert.match(logs, new RegExp(`harness-settings:${allowEdge ? 'allow' : 'deny'}`));
     const settings = readFileSync(join(targetRoot, 'settings.js'), 'utf8');
     assert.match(settings, /denyList:\s*\["\*"\]/);
