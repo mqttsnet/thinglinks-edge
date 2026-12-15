@@ -1,7 +1,7 @@
 # CI 基线（T0.3）：每个 PR 和 dev、main 上的推送都跑 lint + typecheck + 单元测试。
 #
 # 分支流程：功能分支从 dev 拉出，PR 合进 dev；发版时由 dev 向 main 提 PR。
-# 两个 job 都是 dev、main 分支保护里的必过检查，合并前必须全绿。
+# dev、main 开了分支保护，合并前必须通过其中设定的必过检查。
 # 功能分支只在开了 PR 后才跑，同一提交不再 push、PR 各跑一遍。
 #
 # 分成两个 job 是有原因的：
