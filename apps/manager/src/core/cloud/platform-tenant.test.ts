@@ -70,10 +70,12 @@ test('persisted Cloud client mismatch fails closed even on a read path', () => {
   db.close();
 });
 
+const RETAINED_INSTANCE = `INSERT INTO instance (id,name,image_tag,mem_limit,cpu_limit,admin_root,cred_secret)
+  VALUES ('retained','Retained instance','test-image',128,0.5,'/red','test-only')`;
+
 test('cleared legacy connection cannot let a new tenant inherit retained deployment state', () => {
+  // Each Cloud-specific trace also sits beside a local instance: local state must not dilute the evidence.
   const seeds = [
-    `INSERT INTO instance (id,name,image_tag,mem_limit,cpu_limit,admin_root,cred_secret)
-      VALUES ('retained','Retained instance','test-image',128,0.5,'/red','test-only')`,
     "INSERT INTO cloud_command_gateway(gateway_id) VALUES ('retained-gateway')",
     "INSERT INTO cloud_presence(gateway_id,instance_id,device_id) VALUES ('retained-gateway','retained','device')",
     "INSERT INTO system_alert_event(id,incident_id,kind,source,phase,message,occurred_at,delivery) VALUES ('pending','incident','cloud','gateway','triggered','pending event',1,'pending')",
@@ -86,6 +88,7 @@ test('cleared legacy connection cannot let a new tenant inherit retained deploym
     const tables = ['instance', 'cloud_command_gateway', 'cloud_presence', 'system_alert_event', 'audit', 'system_alert_config', 'cloud_outage'];
     let before: unknown[] = [];
     const db = migrateLegacy('old-client@1', old => {
+      old.exec(RETAINED_INSTANCE);
       old.exec(seed);
       old.exec('DELETE FROM cloud_config');
       before = tables.map(table => old.prepare(`SELECT * FROM ${table}`).all());
@@ -94,9 +97,40 @@ test('cleared legacy connection cannot let a new tenant inherit retained deploym
       const repo = new CloudConfigRepo(db, KEY);
       assert.deepEqual(repo.tenantSettings(), { tenantId: null, bound: false, source: 'unresolved' }, seed);
       repo.clear();
-      repo.checkSpoolOwnership(0);
+      repo.checkSpoolOwnership(12);
       assert.throws(() => new PlatformTenantStore(db).bind('2', 'admin'), /无法确认/);
       assert.equal(repo.tenantSettings().source, 'unresolved');
+      assert.deepEqual(tables.map(table => db.prepare(`SELECT * FROM ${table}`).all()), before, 'retained state must not be deleted or rewritten');
+    } finally { db.close(); }
+  }
+});
+
+test('local instances, field data and command declarations alone do not imply Cloud ownership', () => {
+  // Instances register field data and declare commands through local Manager routes whether or not Cloud exists.
+  const seeds = [
+    '',
+    "INSERT INTO field_device (instance_id,node_id,name) VALUES ('retained','plc','PLC')",
+    "INSERT INTO field_tag (instance_id,node_id,tag_id) VALUES ('retained','plc','temperature')",
+    "INSERT INTO field_value_history (instance_id,node_id,tag_id,at,value) VALUES ('retained','plc','temperature','2026-01-01T00:00:00Z','21.5')",
+    "INSERT INTO cloud_command_binding (instance_id,consumer_id,node_id,service_code,commands_json,last_seen) VALUES ('retained','consumer','plc','svc','[]',1)",
+  ];
+  const tables = ['instance', 'field_device', 'field_tag', 'field_value_history', 'cloud_command_binding'];
+  for (const seed of seeds) {
+    let before: unknown[] = [];
+    const db = migrateLegacy(undefined, old => {
+      old.exec(RETAINED_INSTANCE);
+      old.exec(seed);
+      before = tables.map(table => old.prepare(`SELECT * FROM ${table}`).all());
+    });
+    try {
+      const repo = new CloudConfigRepo(db, KEY);
+      assert.deepEqual(repo.tenantSettings(), { tenantId: null, bound: false, source: 'unconfigured' }, seed);
+      // Before v26, ingest spooled every batch while Cloud was unconfigured; that backlog belongs to this deployment.
+      repo.checkSpoolOwnership(12);
+      assert.equal(repo.tenantSettings().source, 'unconfigured', seed);
+      new PlatformTenantStore(db).bind('2', 'admin');
+      assert.deepEqual(repo.tenantSettings(), { tenantId: '2', bound: true, source: 'manual' }, seed);
+      assert.throws(() => new PlatformTenantStore(db).bind('3', 'admin'), /固定绑定/);
       assert.deepEqual(tables.map(table => db.prepare(`SELECT * FROM ${table}`).all()), before, 'retained state must not be deleted or rewritten');
     } finally { db.close(); }
   }

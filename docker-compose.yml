@@ -83,6 +83,11 @@ services:
       - edge-network-control:/run/tle-network
       - edge-policy-state:/var/lib/tle-policy
     user: "0:0"
+    # 实例数据目录是 1000:1000、0770（init-data 与以 uid 1000 运行的 Manager 创建）。
+    # 代理以 root 运行但丢弃了全部能力，原生 Linux 上只能凭属组进入这些目录核验
+    # 归属与 settings.js；不加这一组，建实例在 Linux 上一律被策略拒绝（Docker Desktop 会掩盖）。
+    # 实例数据仍是只读挂载，这个属组只带来读与遍历。
+    group_add: ["1000"]
     cap_drop: [ALL]
     networks: [edge-docker]
     read_only: true

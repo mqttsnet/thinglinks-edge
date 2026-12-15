@@ -32,6 +32,7 @@ const instances: SameShape<typeof zh> = {
   logsButton: 'Logs',
   menu: {
     upgrade: 'Upgrade version',
+    rebuild: 'Rebuild (same image)',
     deviceHttp: 'Device HTTP ingress',
     resetPassword: 'Reset editor password',
     remove: 'Delete instance',
@@ -129,6 +130,15 @@ const instances: SameShape<typeof zh> = {
     confirm: 'Upgrade',
     upgraded: 'Upgraded from {from} to {to}',
     failed: 'Upgrade failed; the instance keeps running the original version',
+  },
+  rebuild: {
+    title: 'Rebuild (same image) · {id}',
+    intro: 'Recreates the container and instance network from the instance record and the current isolation rules; the image version {tag} stays the same. Use it when an instance created before network isolation is refused on start or restart.',
+    keeps: 'The data directory, flows, credentials, accounts, ports and access URLs are all kept.',
+    restarts: 'A running instance starts again after the rebuild, interrupting acquisition for a few seconds; a stopped instance stays stopped.',
+    rollback: 'If the rebuild fails, the original image and running state are restored. If the original image is no longer on this machine or no longer approved, nothing is changed; use “Upgrade version” instead.',
+    confirm: 'Rebuild',
+    rebuilt: 'Rebuilt with the current isolation rules',
   },
   reset: {
     title: 'Reset password · {id}',

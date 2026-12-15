@@ -17,9 +17,9 @@ import { openDb } from '../dist/core/db.js';
 import { deriveKey } from '../dist/core/auth/crypto.js';
 import { AuthService } from '../dist/core/auth/service.js';
 import { InstanceRepo } from '../dist/core/instance/repo.js';
-import { InstanceService } from '../dist/core/instance/service.js';
 import { DockerClient } from '../dist/core/instance/docker-client.js';
 import { buildServer } from '../dist/http/app.js';
+import { assembleVerifierRuntime } from './_verifier-runtime.mjs';
 import { Spool } from '../dist/core/spool/spool.js';
 import { CloudConfigRepo } from '../dist/core/cloud/config-repo.js';
 import { CloudRuntime } from '../dist/core/cloud/runtime.js';
@@ -92,10 +92,7 @@ async function main() {
     network: 'tle-diag-net', imageRepo: 'nodered/node-red',
     portRange: { min: 30000, max: 30999 }, instanceDataRoot: TEST_DATA_ROOT, timezone: 'Asia/Shanghai',
   });
-  const service = new InstanceService({
-    db, repo, docker, basePath: '', portRange: { min: 30000, max: 30999 },
-    allowedImageTags: ['5.0.4-24-minimal'],
-  });
+  const { serverDeps } = assembleVerifierRuntime({ db, repo, docker, dataRoot: dataDir });
   const config = {
     externalUrl: `http://127.0.0.1:${port}`, basePath: '', cookieSecure: false,
     allowedOrigins: [`http://127.0.0.1:${port}`], listenAddr: '127.0.0.1', listenPort: port,
@@ -122,7 +119,7 @@ async function main() {
   await cloud.apply(cloudConfig.get());
 
   const app = buildServer({
-    config, db, auth, repo, service, spool, cloud, cloudConfig,
+    config, db, auth, repo, ...serverDeps, spool, cloud, cloudConfig,
     cloudSink: (p) => cloud.publish(p),
   });
   server = app;

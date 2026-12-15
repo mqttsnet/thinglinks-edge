@@ -29,6 +29,34 @@ import { deploymentRealm } from '../docker-policy/config.ts';
 import { NETWORK_POLICY_REALM_LABEL } from '../docker-policy/network-intents.ts';
 import { isIP } from 'node:net';
 
+type IsolationGuardFault = 'network' | 'environment' | 'port';
+
+/**
+ * Manager-side mirror of the execution policy's startup gate: the instance network must
+ * carry this deployment's realm label, and the container exactly one policy-injected guard
+ * for that network. Instances created before network isolation fail it until rebuilt.
+ */
+function isolationGuardFault(
+  environment: readonly string[],
+  network: Docker.NetworkInspectInfo,
+  realm: string,
+): IsolationGuardFault | undefined {
+  const gateway = network.IPAM?.Config?.[0]?.Gateway;
+  if (network.Labels?.[NETWORK_POLICY_REALM_LABEL] !== realm || network.EnableIPv6 !== false
+    || network.IPAM?.Config?.length !== 1 || typeof gateway !== 'string' || isIP(gateway) !== 4) {
+    return 'network';
+  }
+  for (const expected of [`TLE_NETWORK_GUARD_ID=${network.Id}`, `TLE_NETWORK_GUARD_GATEWAY=${gateway}`]) {
+    const prefix = expected.slice(0, expected.indexOf('=') + 1);
+    const values = environment.filter(value => value.startsWith(prefix));
+    if (values.length !== 1 || values[0] !== expected) return 'environment';
+  }
+  const ports = environment.filter(value => value.startsWith('TLE_NETWORK_GUARD_PORT='));
+  const port = Number(ports[0]?.split('=')[1]);
+  if (ports.length !== 1 || !Number.isInteger(port) || port < 1024 || port > 65535) return 'port';
+  return undefined;
+}
+
 /** 平台管理的容器统一打这个标签，列举与操作一律按标签过滤 */
 export const MANAGED_LABEL = 'com.mqttsnet.thinglinks-edge.managed';
 const INSTANCE_LABEL = 'com.mqttsnet.thinglinks-edge.instance';
@@ -180,6 +208,13 @@ const PROBE_CHECKPOINT_FILES = new Set([
   '.config.nodes.json.backup', '.config.modules.json', '.config.modules.json.backup',
 ]);
 
+/**
+ * 迁移探针目录只给同组 x 位。执行策略代理以无能力的 root 加实例数据属组（1000）运行，
+ * 建探针容器前要逐段 lstat/realpath 这条路径；原生 Linux 上没有 x 位就会 EACCES 拒绝。
+ * 同组仍读不到目录列表、也写不进去，探针里的文件各自保持原权限。
+ */
+const PROBE_DIR_MODE = 0o710;
+
 export class DockerClient {
   private readonly docker: Docker;
 
@@ -236,6 +271,27 @@ export class DockerClient {
         (entry): entry is string => typeof entry === 'string',
       ),
     };
+  }
+
+  /**
+   * Read-only migration fact: whether this container would pass the execution policy's
+   * startup gate on its current instance network. A missing network is stale (a same-image
+   * rebuild recreates it); foreign ownership or an unreadable daemon fails closed.
+   */
+  async migrationIsolationCurrent(instanceId: string, environment: readonly string[]): Promise<boolean> {
+    assertValidId(instanceId);
+    let network: Docker.NetworkInspectInfo;
+    try {
+      network = await this.assertOwnedNetwork(instanceId);
+    } catch (error) {
+      if ((error as { statusCode?: number }).statusCode === 404) return false;
+      throw error;
+    }
+    return isolationGuardFault(environment, network, this.deploymentRealm()) === undefined;
+  }
+
+  private deploymentRealm(): string {
+    return deploymentRealm({ dataRoot: this.opts.instanceDataRoot, networkPrefix: this.opts.network });
   }
 
   private requireBootstrapTxId(txId: string): void {
@@ -900,7 +956,7 @@ export class DockerClient {
       const rel = relative(parent, path);
       if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('probe directory escapes root');
       try {
-        await mkdir(path, { mode: 0o700 });
+        await mkdir(path, { mode: PROBE_DIR_MODE });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       }
@@ -913,11 +969,11 @@ export class DockerClient {
       throw new Error('Manager instance data root is untrusted');
     }
     await ensureTrustedDirectory(probesRoot, managerRoot);
-    await chmod(probesRoot, 0o700);
+    await chmod(probesRoot, PROBE_DIR_MODE);
     await ensureTrustedDirectory(instanceRoot, probesRoot);
-    await chmod(instanceRoot, 0o700);
-    await mkdir(workRoot, { mode: 0o700 });
-    await chmod(workRoot, 0o700);
+    await chmod(instanceRoot, PROBE_DIR_MODE);
+    await mkdir(workRoot, { mode: PROBE_DIR_MODE });
+    await chmod(workRoot, PROBE_DIR_MODE);
     const owner = await open(join(workRoot, MIGRATION_PROBE_OWNER_FILE), 'wx', 0o600);
     try {
       await owner.writeFile(input.txId, 'utf8');
@@ -1230,21 +1286,10 @@ export class DockerClient {
     }
     const network = await this.assertOwnedNetwork(instanceId);
     const dataDirectory = instanceDataDir(this.opts.instanceDataRoot, instanceId);
-    const realm = deploymentRealm({ dataRoot: this.opts.instanceDataRoot, networkPrefix: this.opts.network });
-    const gateway = network.IPAM?.Config?.[0]?.Gateway;
-    if (network.Labels?.[NETWORK_POLICY_REALM_LABEL] !== realm || network.EnableIPv6 !== false
-      || network.IPAM?.Config?.length !== 1 || typeof gateway !== 'string' || isIP(gateway) !== 4) {
-      throw new Error('实例网络尚未通过本部署网络保护配置，不能修改运行凭据');
-    }
-    const environment = info.Config.Env ?? [];
-    for (const expected of [`TLE_NETWORK_GUARD_ID=${network.Id}`, `TLE_NETWORK_GUARD_GATEWAY=${gateway}`]) {
-      const prefix = expected.slice(0, expected.indexOf('=') + 1);
-      const values = environment.filter(value => value.startsWith(prefix));
-      if (values.length !== 1 || values[0] !== expected) throw new Error('实例启动门禁与实际网络不一致');
-    }
-    const ports = environment.filter(value => value.startsWith('TLE_NETWORK_GUARD_PORT='));
-    const port = Number(ports[0]?.split('=')[1]);
-    if (ports.length !== 1 || !Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('实例网络门禁端口不可用');
+    const fault = isolationGuardFault(info.Config.Env ?? [], network, this.deploymentRealm());
+    if (fault === 'network') throw new Error('实例网络尚未通过本部署网络保护配置，不能修改运行凭据');
+    if (fault === 'environment') throw new Error('实例启动门禁与实际网络不一致');
+    if (fault === 'port') throw new Error('实例网络门禁端口不可用');
     assertContainerRuntimeIsolation(info as unknown as Record<string, unknown>, {
       containerName: containerName(instanceId), dataDirectory, network: network.Id,
       networkName: this.instanceNetwork(instanceId), restartPolicy: 'unless-stopped', portRange: this.opts.portRange,

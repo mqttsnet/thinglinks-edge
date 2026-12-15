@@ -8,6 +8,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -169,6 +170,57 @@ test('migration inspection returns immutable running and environment evidence on
   );
 });
 
+test('migration isolation check accepts only the current deployment guard on the owned instance network', async () => {
+  const f = fixture();
+  const root = dirname(dirname(f.instanceNodesDir));
+  const networkId = 'c'.repeat(64);
+  const owner = { [MANAGED_LABEL]: 'true', [instanceLabel]: 'line-a' };
+  const realm = deploymentRealm({ dataRoot: root, networkPrefix: 'test-edge' });
+  const current = {
+    Id: networkId, Name: 'test-edge-line-a', EnableIPv6: false,
+    IPAM: { Config: [{ Subnet: '172.30.0.0/24', Gateway: '172.30.0.1' }] },
+    Labels: { ...owner, [NETWORK_POLICY_REALM_LABEL]: realm },
+  };
+  let network: Record<string, unknown> = current;
+  const raw = rawOf(f.docker);
+  const mutations: string[] = [];
+  raw.getNetwork = () => ({
+    inspect: async () => structuredClone(network),
+    remove: async () => { mutations.push('remove-network'); },
+  });
+  const base = ['TLE_INSTANCE_ID=line-a', 'TZ=UTC'];
+  const guard = [
+    `TLE_NETWORK_GUARD_ID=${networkId}`, 'TLE_NETWORK_GUARD_GATEWAY=172.30.0.1', 'TLE_NETWORK_GUARD_PORT=31555',
+  ];
+  const check = (environment: string[]) => f.docker.migrationIsolationCurrent('line-a', environment);
+
+  assert.equal(await check([...base, ...guard]), true);
+  // Created before isolation: the policy never injected a startup guard.
+  assert.equal(await check(base), false);
+  for (const index of [0, 1, 2]) {
+    assert.equal(await check([...base, ...guard.filter((_, i) => i !== index)]), false, `guard ${index} missing`);
+  }
+  assert.equal(await check([...base, `TLE_NETWORK_GUARD_ID=${'d'.repeat(64)}`, guard[1]!, guard[2]!]), false);
+  assert.equal(await check([...base, guard[0]!, 'TLE_NETWORK_GUARD_GATEWAY=172.31.0.1', guard[2]!]), false);
+  assert.equal(await check([...base, guard[0]!, guard[1]!, 'TLE_NETWORK_GUARD_PORT=80']), false);
+  assert.equal(await check([...base, ...guard, guard[0]!]), false, 'duplicated guard');
+  // Network created before isolation carries no realm label; another deployment's realm is not ours.
+  network = { ...current, Labels: owner };
+  assert.equal(await check([...base, ...guard]), false);
+  network = { ...current, Labels: { ...owner, [NETWORK_POLICY_REALM_LABEL]: 'f'.repeat(64) } };
+  assert.equal(await check([...base, ...guard]), false);
+  network = current;
+  raw.getNetwork = () => ({ inspect: async () => { throw missing(); } });
+  assert.equal(await check([...base, ...guard]), false, 'a missing network is repaired by rebuild');
+
+  // Foreign ownership and unknown daemon state fail closed instead of being reported as repairable.
+  raw.getNetwork = () => ({ inspect: async () => ({ ...current, Labels: { [MANAGED_LABEL]: 'true', [instanceLabel]: 'line-b' } }) });
+  await assert.rejects(() => check([...base, ...guard]), /归属/);
+  raw.getNetwork = () => ({ inspect: async () => { throw Object.assign(new Error('daemon unavailable'), { statusCode: 503 }); } });
+  await assert.rejects(() => check([...base, ...guard]), /daemon unavailable/);
+  assert.deepEqual(mutations, []);
+});
+
 test('same-image recreate uses the immutable image id and preserves stopped state without a host-side reconstruction', async () => {
   const f = fixture();
   const raw = rawOf(f.docker);
@@ -306,6 +358,11 @@ test('stopped probe restores only immutable checkpoint files and owns exact cont
   assert.equal(handle.networkName, migrationProbeNetworkName('line-a', txId));
   assert.equal(readFileSync(join(probeRoot, 'settings.js'), 'utf8'), 'checkpoint-settings');
   assert.equal(existsSync(join(probeRoot, 'not-allowlisted.txt')), false);
+  // 执行策略代理以无能力的 root 加实例数据属组运行：原生 Linux 上只能凭组 x 位走到探针目录，
+  // 读不到也写不了里面的文件
+  for (const dir of [join(root, '.thinglinks-probes'), dirname(probeRoot), probeRoot]) {
+    assert.equal(statSync(dir).mode & 0o777, 0o710, dir);
+  }
   assert.equal(containerOptions?.['name'], migrationProbeName('line-a', txId));
   assert.equal(containerOptions?.['Image'], `sha256:${'e'.repeat(64)}`);
   assert.deepEqual((containerOptions?.['HostConfig'] as Record<string, unknown>)['PortBindings'], {});
