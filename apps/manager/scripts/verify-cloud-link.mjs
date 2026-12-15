@@ -149,7 +149,8 @@ export function cleanupTrackedDockerResources(runner, ledger) {
       } else {
         assertExactDockerResource(byId, expected);
         assertExactDockerResource(inspectContainerOrAbsent(runner, expected.name), expected);
-        runner(['rm', '-f', '--', expected.id], { stdio: 'pipe' });
+        // -v：broker 镜像声明的匿名卷随容器一起删，命名卷不受影响
+        runner(['rm', '-f', '-v', '--', expected.id], { stdio: 'pipe' });
         if (inspectContainerOrAbsent(runner, expected.id)) {
           throw new Error(`container ${expected.id} still exists after cleanup`);
         }
