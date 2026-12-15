@@ -8,6 +8,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -306,6 +307,11 @@ test('stopped probe restores only immutable checkpoint files and owns exact cont
   assert.equal(handle.networkName, migrationProbeNetworkName('line-a', txId));
   assert.equal(readFileSync(join(probeRoot, 'settings.js'), 'utf8'), 'checkpoint-settings');
   assert.equal(existsSync(join(probeRoot, 'not-allowlisted.txt')), false);
+  // 执行策略代理以无能力的 root 加实例数据属组运行：原生 Linux 上只能凭组 x 位走到探针目录，
+  // 读不到也写不了里面的文件
+  for (const dir of [join(root, '.thinglinks-probes'), dirname(probeRoot), probeRoot]) {
+    assert.equal(statSync(dir).mode & 0o777, 0o710, dir);
+  }
   assert.equal(containerOptions?.['name'], migrationProbeName('line-a', txId));
   assert.equal(containerOptions?.['Image'], `sha256:${'e'.repeat(64)}`);
   assert.deepEqual((containerOptions?.['HostConfig'] as Record<string, unknown>)['PortBindings'], {});
