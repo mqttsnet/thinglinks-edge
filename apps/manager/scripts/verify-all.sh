@@ -21,6 +21,15 @@ if [ "${#VERIFY_RUN_ID}" -gt 80 ]; then
 fi
 export TLE_VERIFY_RUN_ID="$VERIFY_RUN_ID"
 
+# 进程内 verifier 直接跑 Manager 代码，而产品约定 Manager 与 Node-RED 同为 uid 1000：
+# 实例目录 0770、bootstrap 工作目录 0700 都归 Manager 进程所有。原生 Linux 上换成别的
+# uid（含 root）跑，Node-RED 写不进自己的数据，只会在中途报出含糊的 EACCES。
+# Docker Desktop 会映射属主，不受此限。
+if [ "$(uname -s)" = Linux ] && [ "$(id -u):$(id -g)" != "1000:1000" ]; then
+  echo "原生 Linux 上请以 uid:gid 1000:1000 运行 pnpm verify（当前 $(id -u):$(id -g)），与 Manager 和 Node-RED 的运行身份一致" >&2
+  exit 1
+fi
+
 VERIFY_RUN_LABEL='com.mqttsnet.thinglinks-edge.verifier-run'
 EXCLUSIVE_DOCKER=${TLE_VERIFY_EXCLUSIVE_DOCKER:-0}
 case "$EXCLUSIVE_DOCKER" in
@@ -649,6 +658,16 @@ if [ "$LEFT" = 0 ] && [ "$VOLS" = 0 ] && [ "$NETS" = 0 ] \
 else
   if [ "$LEFT" != 0 ] || [ "$VOLS" != 0 ] || [ "$NETS" != 0 ]; then
     echo "  新增容器 $LEFT · 卷 $VOLS · 网络 $NETS  ✗ 有残留"
+    # 只读列出新增资源的名称、创建时间与标签，按时间对上是哪个套件留下的
+    comm -13 "$BEFORE_C" "$AFTER_C" | head -10 | while read -r id; do
+      echo "    · 容器 $(docker inspect --type container --format '{{.Name}} {{.Created}} {{json .Config.Labels}}' "$id" 2>/dev/null || echo "$id")"
+    done
+    comm -13 "$BEFORE_V" "$AFTER_V" | head -10 | while read -r id; do
+      echo "    · 卷 $(docker volume inspect --format '{{.Name}} {{.CreatedAt}} {{json .Labels}}' "$id" 2>/dev/null || echo "$id")"
+    done
+    comm -13 "$BEFORE_N" "$AFTER_N" | head -10 | while read -r id; do
+      echo "    · 网络 $(docker network inspect --format '{{.Name}} {{.Created}} {{json .Labels}}' "$id" 2>/dev/null || echo "$id")"
+    done
   fi
   if [ "$LOST_C" != 0 ] || [ "$LOST_V" != 0 ] || [ "$LOST_N" != 0 ]; then
     echo "  丢失容器 $LOST_C · 卷 $LOST_V · 网络 $LOST_N  ✗ 基线被改动"

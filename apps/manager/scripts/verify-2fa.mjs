@@ -15,9 +15,9 @@ import { openDb } from '../dist/core/db.js';
 import { deriveKey } from '../dist/core/auth/crypto.js';
 import { AuthService } from '../dist/core/auth/service.js';
 import { InstanceRepo } from '../dist/core/instance/repo.js';
-import { InstanceService } from '../dist/core/instance/service.js';
 import { DockerClient } from '../dist/core/instance/docker-client.js';
 import { buildServer } from '../dist/http/app.js';
+import { assembleVerifierRuntime } from './_verifier-runtime.mjs';
 import { UserRepo } from '../dist/core/auth/user-repo.js';
 import { codeAt, stepAt } from '../dist/core/auth/totp.js';
 import {
@@ -60,17 +60,14 @@ async function main() {
     network: 'tle-2fa-net', imageRepo: 'nodered/node-red',
     portRange: { min: 30000, max: 30999 }, instanceDataRoot: '/tmp', timezone: 'UTC',
   });
-  const service = new InstanceService({
-    db, repo, docker, basePath: '', portRange: { min: 30000, max: 30999 },
-    allowedImageTags: ['5.0.4-24-minimal'],
-  });
+  const { serverDeps } = assembleVerifierRuntime({ db, repo, docker, dataRoot: dataDir });
   app = buildServer({
     config: {
       externalUrl: `http://127.0.0.1:${port}`, basePath: '', cookieSecure: false,
       allowedOrigins: [`http://127.0.0.1:${port}`], listenAddr: '127.0.0.1', listenPort: port,
       dataDir, portRange: { min: 30000, max: 30999 }, dataRoot: '/tmp', instanceDataRoot: '/tmp',
     },
-    db, auth, repo, service,
+    db, auth, repo, ...serverDeps,
   });
   await app.listen({ host: '127.0.0.1', port });
   const B = `http://127.0.0.1:${port}`;
