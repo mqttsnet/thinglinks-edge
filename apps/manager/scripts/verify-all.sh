@@ -657,6 +657,16 @@ if [ "$LEFT" = 0 ] && [ "$VOLS" = 0 ] && [ "$NETS" = 0 ] \
 else
   if [ "$LEFT" != 0 ] || [ "$VOLS" != 0 ] || [ "$NETS" != 0 ]; then
     echo "  新增容器 $LEFT · 卷 $VOLS · 网络 $NETS  ✗ 有残留"
+    # 只读列出新增资源的名称、创建时间与标签，按时间对上是哪个套件留下的
+    comm -13 "$BEFORE_C" "$AFTER_C" | head -10 | while read -r id; do
+      echo "    · 容器 $(docker inspect --type container --format '{{.Name}} {{.Created}} {{json .Config.Labels}}' "$id" 2>/dev/null || echo "$id")"
+    done
+    comm -13 "$BEFORE_V" "$AFTER_V" | head -10 | while read -r id; do
+      echo "    · 卷 $(docker volume inspect --format '{{.Name}} {{.CreatedAt}} {{json .Labels}}' "$id" 2>/dev/null || echo "$id")"
+    done
+    comm -13 "$BEFORE_N" "$AFTER_N" | head -10 | while read -r id; do
+      echo "    · 网络 $(docker network inspect --format '{{.Name}} {{.Created}} {{json .Labels}}' "$id" 2>/dev/null || echo "$id")"
+    done
   fi
   if [ "$LOST_C" != 0 ] || [ "$LOST_V" != 0 ] || [ "$LOST_N" != 0 ]; then
     echo "  丢失容器 $LOST_C · 卷 $LOST_V · 网络 $LOST_N  ✗ 基线被改动"

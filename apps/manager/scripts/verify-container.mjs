@@ -502,16 +502,19 @@ async function main() {
   check('显式 MANAGER_IMAGE 已解析并固定为不可变镜像 ID', managerInfo.Image === IMAGE);
 
   // 就绪等待
+  // CI runner 冷启动首个 Manager 容器可能超过 15 秒；放宽到 60 秒，未就绪时先打日志再断言
   let ready = false;
-  for (let i = 0; i < 30 && !ready; i++) {
+  for (let i = 0; i < 120 && !ready; i++) {
     await sleep(500);
     ready = await fetch(`${B}/healthz`).then((r) => r.ok).catch(() => false);
   }
-  check('Manager 以非 root 在容器内启动并就绪', ready);
   if (!ready) {
-    console.log(sh('docker', ['logs', MGR]).split('\n').slice(-15).map((l) => '      ' + l).join('\n'));
-    throw new Error('Manager 容器未就绪');
+    const state = sh('docker', ['inspect', '--format', '{{.State.Status}} exit={{.State.ExitCode}}', MGR]).trim();
+    const tail = sh('sh', ['-c', 'docker logs --tail 15 "$1" 2>&1', 'sh', MGR])
+      .split('\n').filter(Boolean).join(' | ');
+    check('Manager 以非 root 在容器内启动并就绪', false, `${state}; ${tail.slice(-1500)}`);
   }
+  check('Manager 以非 root 在容器内启动并就绪', ready);
 
   /*
    * 库文件必须真的落在宿主 bind 挂载上。

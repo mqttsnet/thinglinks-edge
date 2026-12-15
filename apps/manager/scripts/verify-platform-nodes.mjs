@@ -128,8 +128,9 @@ const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const secret = (master, purpose, bytes = 32) => createHmac('sha256', master)
   .update(purpose).digest('base64url').slice(0, bytes);
+// 令牌与密钥一定带数字；不带数字的长词是阶段名（pending_start_verification 等），保留以便诊断
 const safeError = (error) => String(error?.message ?? error)
-  .replace(/(?:Bearer\s+)?[A-Za-z0-9_-]{24,}/g, '<redacted>').slice(0, 1200);
+  .replace(/(?:Bearer\s+)?(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]{24,}/g, '<redacted>').slice(0, 4000);
 
 function pathContained(root, path) {
   const rel = relative(root, path);
@@ -1750,6 +1751,32 @@ class PlatformVerifier {
     pass('new-instance-compensation', { apiStatus: 400, residuals: [] });
   }
 
+  /** 迁移没走到预期阶段时，把日志、审计与容器日志压成一行，CI 只看得到失败输出的尾部。 */
+  async migrationFailure(kind, instanceId, result) {
+    const db = this.database();
+    const journal = db.prepare(
+      `SELECT phase, error, original_running AS originalRunning, staged_before AS stagedBefore
+       FROM instance_node_migration WHERE instance_id = ?`,
+    ).get(instanceId);
+    const audit = db.prepare(
+      'SELECT action, result, detail FROM audit WHERE target = ? ORDER BY id DESC LIMIT 4',
+    ).all(instanceId);
+    db.close();
+    const logsOf = async (name, tail) => dockerLogText(await raw.getContainer(name)
+      .logs({ stdout: true, stderr: true, tail }).catch(() => Buffer.alloc(0)));
+    const managerLogs = (await logsOf(this.managerId, 200)).split('\n')
+      .filter((line) => /error|warn|fail|denied|EACCES|EPERM|migration|probe/i.test(line))
+      .slice(-12).join(' | ');
+    const nodeLogs = (await logsOf(containerName(instanceId), 300)).split('\n').filter((line) => (
+      /error|warn|install|module|palette|register/i.test(line)
+    )).slice(-12).join(' | ');
+    return `${kind} migration ${result.response.body.phase}: journal=${JSON.stringify(journal)}`
+      + ` audit=${JSON.stringify(audit)}`
+      + ` events=${result.events.map((event) => `${event.phase}/${event.boundary}`).join(',')}`
+      + ` manager=${managerLogs.slice(-1500)} node=${nodeLogs.slice(-800)}`
+      + ` policy=${await this.boundaryDiagnostics()}`;
+  }
+
   async migrateFixture(label, decide) {
     const fixture = this.fixture(label);
     return this.barrierApi(
@@ -1793,26 +1820,7 @@ class PlatformVerifier {
     const runningResult = await this.migrateFixture('runok');
     assert.equal(runningResult.response.status, 200);
     if (runningResult.response.body.phase !== 'committed') {
-      const db = this.database();
-      const journal = db.prepare(
-        `SELECT phase, error, original_running AS originalRunning, staged_before AS stagedBefore
-         FROM instance_node_migration WHERE instance_id = ?`,
-      ).get(running.id);
-      const audit = db.prepare(
-        'SELECT action, result, detail FROM audit WHERE target = ? ORDER BY id DESC LIMIT 4',
-      ).all(running.id);
-      db.close();
-      const managerLogs = dockerLogText(await raw.getContainer(this.managerId)
-        .logs({ stdout: true, stderr: true, tail: 120 }));
-      const allNodeLogs = dockerLogText(await raw.getContainer(containerName(running.id))
-        .logs({ stdout: true, stderr: true, tail: 300 }));
-      const nodeLogs = allNodeLogs.split('\n').filter((line) => (
-        /error|warn|install|module|palette|register/i.test(line)
-      )).slice(-30).join(' | ');
-      throw new Error(`running migration ${runningResult.response.body.phase}: journal=${JSON.stringify(journal)}`
-        + ` audit=${JSON.stringify(audit)} events=${runningResult.events.map((event) => `${event.phase}/${event.boundary}`).join(',')}`
-        + ` node=${nodeLogs.slice(-3500)} manager=${managerLogs.slice(-300)}`
-        + ` policy=${await this.boundaryDiagnostics()}`);
+      throw new Error(await this.migrationFailure('running', running.id, runningResult));
     }
     assert.equal(runningResult.response.body.phase, 'committed');
     this.assertPreservedFlowCredentials(running.id);
@@ -1827,7 +1835,9 @@ class PlatformVerifier {
     const stopped = this.fixture('stopok');
     const stoppedResult = await this.migrateFixture('stopok');
     assert.equal(stoppedResult.response.status, 200);
-    assert.equal(stoppedResult.response.body.phase, 'pending_start_verification');
+    if (stoppedResult.response.body.phase !== 'pending_start_verification') {
+      throw new Error(await this.migrationFailure('stopped', stopped.id, stoppedResult));
+    }
     assert.equal((await this.currentContainer(stopped.id)).State.Running, false);
     this.assertPreservedFlowCredentials(stopped.id);
     const start = await this.barrierApi(`/api/instances/${stopped.id}/start`, {

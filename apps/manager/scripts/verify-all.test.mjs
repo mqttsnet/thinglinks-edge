@@ -749,7 +749,18 @@ test('CI 独占 Docker 模式会拦截任意新增容器、卷或网络', () => 
       'ps -aq',
       'volume ls -q',
       'network ls -q',
+      'volume inspect --format {{.Name}} {{.CreatedAt}} {{json .Labels}} volume-new',
+      'network inspect --format {{.Name}} {{.Created}} {{json .Labels}} network-new',
     ]);
+    // 残留明细只读：按 ID 检视，绝不删除
+    const docker = bed.commands('docker');
+    assert.ok(docker.includes(
+      'inspect --type container --format {{.Name}} {{.Created}} {{json .Config.Labels}} container-new',
+    ), docker.join('\n'));
+    assert.equal(docker.some((line) => (
+      /^(?:rm|volume rm|network rm) /.test(line) && /-new\b/.test(line)
+    )), false, docker.join('\n'));
+    assert.match(result.stdout, /· 卷 /);
   } finally {
     bed.cleanup();
   }
