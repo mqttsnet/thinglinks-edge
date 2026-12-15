@@ -817,8 +817,8 @@ test('共享 Docker 主机的既有 ThingLinks 资源丢失会让 gate 失败', 
 test('GitHub Actions 直接复用入口并运行入口回归，不在 workflow 另建 Manager 镜像', () => {
   const workflow = readFileSync(join(REPO, '.github/workflows/ci.yml'), 'utf8');
   assert.equal((workflow.match(/run:\s+pnpm verify/g) ?? []).length, 1);
-  assert.match(workflow, /on:\s*\n\s+push:\s*\n\s+pull_request:/);
-  assert.doesNotMatch(workflow, /push:\s*\n\s+branches:/);
+  // 功能分支只在 PR 上跑；dev 与 main 的推送也跑（分支流程见 CONTRIBUTING.md）
+  assert.match(workflow, /on:\s*\n\s+pull_request:\s*\n\s+push:\s*\n\s+branches: \[main, dev\]\n/);
   assert.equal((workflow.match(/docker (?:build|compose .*build)/g) ?? []).length, 0);
   assert.match(workflow, /node --test apps\/manager\/scripts\/verify-all\.test\.mjs/);
   assert.match(workflow, /apps\/manager\/scripts\/build-offline-bundle\.test\.mjs/);
