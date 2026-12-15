@@ -47,6 +47,13 @@ test('default Compose uses the Manager release for the Docker policy service and
     assert.deepEqual(proxy.command, ['node', 'dist/docker-policy-main.js']);
     assert.equal(proxy.environment.TLE_POLICY_MANAGER_CONTAINER, parsed.services.manager.container_name);
     assert.ok(proxy.volumes.some(v => v.read_only === true && v.target.endsWith('/instances')));
+    // Instance data is 1000:1000 mode 0770 (init-data, Manager uid 1000). The policy runs
+    // as root with every capability dropped, so on native Linux it can only verify those
+    // directories (assertOwnedDirectory / settings.js) through the owning group.
+    assert.equal(proxy.user, '0:0');
+    assert.deepEqual(proxy.cap_drop, ['ALL']);
+    assert.deepEqual(proxy.group_add, ['1000']);
+    assert.match([parsed.services['init-data'].command].flat().join(' '), /chown -R 1000:1000 \/data-root/);
     assert.equal(parsed.services.manager.environment.EDITOR_PORT_MIN, '19200');
     assert.equal(parsed.services.manager.environment.EDITOR_PORT_MAX, '19263');
     assert.equal(parsed.services.manager.ports.filter(p => p.target >= 19200 && p.target <= 19263).length, 64);
