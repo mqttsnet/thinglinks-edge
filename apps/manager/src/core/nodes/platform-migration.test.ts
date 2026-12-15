@@ -726,6 +726,9 @@ class FakeDocker implements PlatformMigrationDocker {
   };
   failAt = '';
   inspectCalls = 0;
+  /** Whether the inspected container carries this deployment's current network-isolation guard. */
+  isolationCurrent = true;
+  readonly isolationChecks: string[][] = [];
   afterRestart: (() => void) | undefined;
   afterStart: (() => void) | undefined;
   afterProbeRestart: ((probeRoot: string) => void) | undefined;
@@ -757,6 +760,12 @@ class FakeDocker implements PlatformMigrationDocker {
     this.inspectCalls += 1;
     if (this.failAt === 'inspect') throw new Error('token=external-secret inspect failed');
     return { ...this.inspection, environment: [...this.inspection.environment] };
+  }
+
+  async migrationIsolationCurrent(_instanceId: string, environment: readonly string[]): Promise<boolean> {
+    this.isolationChecks.push([...environment]);
+    if (this.failAt === 'isolation') throw new Error('token=external-secret network inspect failed');
+    return this.isolationCurrent;
   }
 
   async writeSettings(_instanceId: string, settings: string): Promise<void> {
@@ -1182,6 +1191,7 @@ function migrationFixture(options: FixtureOptions = {}) {
             events.push('same-image-rebuild');
             docker.runtimeCalls.push('same-image-rebuild');
             if (options.repairFailure) throw new Error('TLE_INGEST_TOKEN=must-not-escape');
+            docker.isolationCurrent = true;
             docker.inspection = {
               ...docker.inspection,
               environment: [
@@ -1750,6 +1760,76 @@ test('failed environment repair performs no migration side effect and preserves 
     assert.equal(f.docker.inspection.running, originalRunning);
     assert.equal(f.admin.installCalls, 0);
   }
+});
+
+test('a pre-isolation container without the current network guard repairs once before migration side effects', async () => {
+  for (const originalRunning of [true, false]) {
+    const f = migrationFixture({ originalRunning, enableRepair: true });
+    const inspected = [...f.docker.inspection.environment];
+    f.docker.isolationCurrent = false;
+
+    const result = await f.service.migrate('line-a', 'admin');
+
+    const state = originalRunning ? 'running' : 'stopped';
+    assert.equal(result.phase, originalRunning ? 'committed' : 'pending_start_verification', state);
+    assert.equal(f.events.filter((event) => event === 'same-image-rebuild').length, 1, state);
+    assert.ok(f.events.indexOf('same-image-rebuild') < f.events.indexOf('proxy-close:1012'), state);
+    assert.ok(f.events.indexOf('same-image-rebuild')
+      < f.events.indexOf('barrier:preparing:after-phase-persist'), state);
+    assert.deepEqual(f.docker.isolationChecks[0], inspected, 'the check sees the inspected environment');
+  }
+});
+
+test('a pre-isolation container fails closed before any side effect when same-image repair is unavailable', async () => {
+  for (const originalRunning of [true, false]) {
+    const f = migrationFixture({ originalRunning });
+    f.docker.isolationCurrent = false;
+
+    await assert.rejects(
+      () => f.service.migrate('line-a', 'admin'),
+      (error: unknown) => error instanceof PlatformMigrationError && error.code === 'preflight',
+    );
+
+    assert.deepEqual(f.docker.runtimeCalls, []);
+    assert.equal(f.admin.installCalls, 0);
+    assert.equal(f.repo.nodeMigration('line-a'), undefined);
+    assert.equal(f.repo.nodeRuntime('line-a')?.mode, 'legacy');
+    assert.equal(f.proxySessions.count('line-a'), 1);
+  }
+});
+
+test('network isolation inspection failure is a controlled redacted preflight failure without repair', async () => {
+  const f = migrationFixture({ enableRepair: true });
+  f.docker.failAt = 'isolation';
+
+  await assert.rejects(
+    () => f.service.migrate('line-a', 'admin'),
+    (error: unknown) => error instanceof PlatformMigrationError
+      && error.code === 'preflight'
+      && !/external-secret|token=/.test(error.message),
+  );
+
+  assert.equal(f.events.includes('same-image-rebuild'), false);
+  assert.deepEqual(f.docker.runtimeCalls, []);
+  assert.equal(f.repo.nodeMigration('line-a'), undefined);
+  assert.equal(f.proxySessions.count('line-a'), 1);
+});
+
+test('isolation repair that does not converge stops before journal, drain, or install', async () => {
+  const f = migrationFixture({ enableRepair: true });
+  f.docker.migrationIsolationCurrent = async () => false;
+
+  await assert.rejects(
+    () => f.service.migrate('line-a', 'admin'),
+    (error: unknown) => error instanceof PlatformMigrationError
+      && error.code === 'preflight'
+      && error.message === 'container environment identity repair did not converge',
+  );
+
+  assert.equal(f.events.filter((event) => event === 'same-image-rebuild').length, 1);
+  assert.equal(f.repo.nodeMigration('line-a'), undefined);
+  assert.equal(f.proxySessions.count('line-a'), 1);
+  assert.equal(f.admin.installCalls, 0);
 });
 
 test('lease and proxy drain precede durable checkpoint and checkpointed barrier precedes install', async () => {

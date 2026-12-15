@@ -1,4 +1,4 @@
-/** 实例：列表、创建、启停、删除、凭据重置、健康、日志。 */
+/** 实例：列表、创建、启停、删除、凭据重置、版本升级与同镜像重建、健康、日志。 */
 import type { FastifyInstance } from 'fastify';
 import { DockerLogStream, splitTimestamp } from '../../core/instance/log-stream.ts';
 import type { HttpContext } from '../context.ts';
@@ -132,6 +132,22 @@ export function registerInstances(api: FastifyInstance, ctx: HttpContext): void 
     if (!imageTag) return reply.code(400).send({ error: '缺少 imageTag' });
     try {
       return reply.send(await service.upgradeImage(id, imageTag, user.username));
+    } catch (e) { return fail(reply, e); }
+  });
+
+  /**
+   * 同镜像重建：按实例记录与当前隔离约束重建容器和实例网络，镜像版本不变。
+   *
+   * 网络隔离之前建的实例缺少策略注入的启动门禁，启动和重启会被执行策略拒绝；
+   * 这条路由是它们的受支持恢复方式。与升级版本同属 `instance:operate`，
+   * 原运行状态保持不变，失败时按原镜像恢复，实际操作人写入审计。
+   */
+  api.post(`${config.basePath}/api/instances/:id/rebuild`, async (req, reply) => {
+    const user = guard(req, reply, { csrf: true, need: 'instance:operate', instance: (req.params as { id: string }).id });
+    if (!user) return;
+    try {
+      await service.recreateSameImage((req.params as { id: string }).id, user.username);
+      return reply.code(204).send();
     } catch (e) { return fail(reply, e); }
   });
 

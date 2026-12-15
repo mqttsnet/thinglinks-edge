@@ -825,10 +825,13 @@ export class InstanceService {
     return this.#renderFor(id, runtimeMode);
   }
 
-  /** Public same-image repair facade; every direct call owns exactly one durable gate lease. */
-  async recreateSameImage(id: string): Promise<void> {
+  /**
+   * Public same-image repair facade; every direct call owns exactly one durable gate lease.
+   * It also recreates containers created before network isolation with the current guard.
+   */
+  async recreateSameImage(id: string, actor: string): Promise<void> {
     return this.o.gate.run(id, 'same-image-rebuild',
-      async (lease) => this.recreateSameImageUnderLease(id, lease, 'operator'));
+      async (lease) => this.recreateSameImageUnderLease(id, lease, 'operator', actor));
   }
 
   /**
@@ -839,6 +842,7 @@ export class InstanceService {
     id: string,
     lease: InstanceOperationLease,
     reason: SameImageRecreateReason,
+    actor = 'system',
   ): Promise<void> {
     this.o.gate.assertLease(lease, id, ['same-image-rebuild', 'platform-migration']);
     const inst = this.o.repo.get(id);
@@ -847,6 +851,13 @@ export class InstanceService {
     const journalBefore = this.o.repo.nodeMigration(id);
     const inspection = await this.o.docker.inspectMigrationRuntime(id).catch(() => {
       throw new ServiceError(`实例 ${id} 无法读取受管容器身份，拒绝同镜像重建`);
+    });
+    // Read-only: an image that is gone or no longer approved fails every attempt before
+    // removal. Refuse it here, so nothing changes and no manual fence is written.
+    await this.o.docker.assertImagePresent(inspection.imageId).catch(() => {
+      throw new ServiceError(
+        `实例 ${id} 的原镜像在本机不可用或不在批准范围内，未做任何改动；请改用升级版本`,
+      );
     });
     const runtimeMode = inst.nodeRuntimeMode ?? 'legacy';
     const input: RecreateInstanceInput = {
@@ -885,10 +896,10 @@ export class InstanceService {
             && (journalBefore.phase === 'committed' || journalBefore.phase === 'rolled_back')
           ) {
             this.o.repo.fenceSameImageRebuildFailureExact(
-              id, journalBefore.txId, journalBefore.phase, 'system',
+              id, journalBefore.txId, journalBefore.phase, actor,
             );
           } else if (!journalBefore && runtimeBefore?.migrationState === 'idle') {
-            this.o.repo.fenceSameImageRebuildFailure(id, 'system');
+            this.o.repo.fenceSameImageRebuildFailure(id, actor);
           }
           const runtimeAfter = this.o.repo.nodeRuntime(id);
           const journalAfter = this.o.repo.nodeMigration(id);
@@ -914,13 +925,13 @@ export class InstanceService {
         );
       }
       recordAudit(this.o.db, {
-        actor: 'system', action: 'same-image-rebuild', target: id, result: 'fail',
+        actor, action: 'same-image-rebuild', target: id, result: 'fail',
         detail: JSON.stringify({ code: 'rollback', reason }),
       });
       throw new ServiceError(`实例 ${id} 同镜像重建失败，已按原镜像与运行状态恢复`);
     }
     recordAudit(this.o.db, {
-      actor: 'system', action: 'same-image-rebuild', target: id, result: 'ok',
+      actor, action: 'same-image-rebuild', target: id, result: 'ok',
       detail: JSON.stringify({ reason, running: input.running }),
     });
   }
