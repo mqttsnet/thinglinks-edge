@@ -35,6 +35,7 @@ import { gzipSync } from 'node:zlib';
 
 import Docker from 'dockerode';
 import { bundleImageRoles } from './verify-offline-bundle.mjs';
+import { reclaimRunRoot } from './_reclaim-owner.mjs';
 
 import { tarArchive } from '../dist/core/archive/tar.js';
 import {
@@ -916,6 +917,20 @@ export async function runVerification() {
     await cleanupTrackedDockerResources(raw, dockerLedger);
   } catch (error) {
     cleanupFailures.push(error);
+  }
+  // 安装出的 Manager 与实例以 uid 1000 写出私有文件（主密钥、spool、npm 种子）；
+  // 原生 Linux 上的非 root 验证者要在镜像状态复原前先收回自己临时根的属主。
+  const reclaimImage = process.env.MANAGER_IMAGE?.trim();
+  for (const [index, area] of tempAreas.entries()) {
+    try {
+      assertOwnedTempArea(area);
+      if (reclaimImage) {
+        reclaimRunRoot({ root: area.path, image: reclaimImage,
+          name: `tle-offline-reclaim-${identity.invocation}-${index}` });
+      }
+    } catch (error) {
+      cleanupFailures.push(error);
+    }
   }
   if (installMayHaveLoadedImages) {
     try {

@@ -180,6 +180,13 @@ const PROBE_CHECKPOINT_FILES = new Set([
   '.config.nodes.json.backup', '.config.modules.json', '.config.modules.json.backup',
 ]);
 
+/**
+ * 迁移探针目录只给同组 x 位。执行策略代理以无能力的 root 加实例数据属组（1000）运行，
+ * 建探针容器前要逐段 lstat/realpath 这条路径；原生 Linux 上没有 x 位就会 EACCES 拒绝。
+ * 同组仍读不到目录列表、也写不进去，探针里的文件各自保持原权限。
+ */
+const PROBE_DIR_MODE = 0o710;
+
 export class DockerClient {
   private readonly docker: Docker;
 
@@ -900,7 +907,7 @@ export class DockerClient {
       const rel = relative(parent, path);
       if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('probe directory escapes root');
       try {
-        await mkdir(path, { mode: 0o700 });
+        await mkdir(path, { mode: PROBE_DIR_MODE });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       }
@@ -913,11 +920,11 @@ export class DockerClient {
       throw new Error('Manager instance data root is untrusted');
     }
     await ensureTrustedDirectory(probesRoot, managerRoot);
-    await chmod(probesRoot, 0o700);
+    await chmod(probesRoot, PROBE_DIR_MODE);
     await ensureTrustedDirectory(instanceRoot, probesRoot);
-    await chmod(instanceRoot, 0o700);
-    await mkdir(workRoot, { mode: 0o700 });
-    await chmod(workRoot, 0o700);
+    await chmod(instanceRoot, PROBE_DIR_MODE);
+    await mkdir(workRoot, { mode: PROBE_DIR_MODE });
+    await chmod(workRoot, PROBE_DIR_MODE);
     const owner = await open(join(workRoot, MIGRATION_PROBE_OWNER_FILE), 'wx', 0o600);
     try {
       await owner.writeFile(input.txId, 'utf8');
