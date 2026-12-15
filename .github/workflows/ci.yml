@@ -103,12 +103,34 @@ jobs:
       - name: 预拉镜像
         # 提前拉好，避免验证脚本里的超时把「镜像还在下载」误判成「实例起不来」
         run: |
+          docker pull nodered/node-red:5.0.7-24-minimal
           docker pull nodered/node-red:5.0.4-24-minimal
           docker pull nodered/node-red:4.1.13-22-minimal
           docker pull eclipse-mosquitto:2.1.2-alpine
           docker pull alpine/socat@sha256:5f275aa1b6e9889c851f61097142ee050fc6ac4615b4ea64ac1f2b0e81ff8d7f
           docker pull alpine:3.22
           docker pull wollomatic/socket-proxy:1.13.1
+
+      - name: 准备 uid 1000 验证身份
+        # 产品约定 Manager 与 Node-RED 都以 uid 1000 运行，进程内 verifier 直接跑 Manager
+        # 代码，所以原生 Linux 上也必须是 1000:1000；GitHub runner 自己是 uid 1001。
+        run: |
+          set -eu
+          user=$(getent passwd 1000 | cut -d: -f1 || true)
+          if [ -z "$user" ]; then
+            getent group 1000 >/dev/null || sudo groupadd -g 1000 tleverify
+            sudo useradd -u 1000 -g 1000 -m -s /bin/bash tleverify
+            user=tleverify
+          fi
+          if [ "$(id -g "$user")" != 1000 ]; then
+            echo "uid 1000 的主组不是 1000：$(id "$user")" >&2
+            exit 1
+          fi
+          sudo usermod -aG docker "$user"
+          # 检出在 runner 家目录下：只放开路径遍历，再把检出交给验证身份
+          sudo chmod o+x "$HOME" "$(dirname "$RUNNER_WORKSPACE")" "$RUNNER_WORKSPACE"
+          sudo chown -R 1000:1000 "$GITHUB_WORKSPACE"
+          echo "VERIFY_USER=$user" >> "$GITHUB_ENV"
 
       - name: 全量回归
         working-directory: apps/manager
@@ -119,7 +141,18 @@ jobs:
           TLE_VERIFY_RUN_ID: gha-${{ github.run_id }}-${{ github.run_attempt }}
           # GitHub runner 由本 job 独占，任意新增 Docker 资源都应视为残留。
           TLE_VERIFY_EXCLUSIVE_DOCKER: '1'
-        run: pnpm verify
+        run: |
+          sudo -H -u "$VERIFY_USER" env \
+            "PATH=$PATH" \
+            "TLE_VERIFY_EDGE_ROOT=$TLE_VERIFY_EDGE_ROOT" \
+            "TLE_VERIFY_RUN_ID=$TLE_VERIFY_RUN_ID" \
+            "TLE_VERIFY_EXCLUSIVE_DOCKER=$TLE_VERIFY_EXCLUSIVE_DOCKER" \
+            pnpm verify
+
+      - name: 交还工作区
+        # checkout 的收尾步骤以 runner 身份改 .git/config
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
 
       - name: 失败时导出容器日志
         if: failure()
