@@ -63,5 +63,5 @@ docs/
 - 中英文 README 同步维护产品能力、启动步骤与截图；首次部署只突出必填项，高级设置通过专题链接查看。
 - 图片统一放在 [images/](images/README.md)，按用途选择子目录；SVG 使用原生文字与图形，配套源文件放 `sources/`。移动图片时同步修改所有语言 README 和 Docker Hub 源稿中的引用。
 - 截图来自真实运行页面，标明必要的演示范围。节点入库、批准、加载和现场验收分别说明；截图中不展示密码、令牌或生产敏感配置。
-- [Docker Hub 源稿](dockerhub-overview.md) 由 [镜像发布工作流](../.github/workflows/publish-image.yml) 的长描述步骤同步。单独推送镜像不会更新 Overview；图片须先公开发布，再同步使用其绝对地址的长描述。
+- [Docker Hub 源稿](dockerhub-overview.md) 由 [Release 工作流](../.github/workflows/release.yml) 在每次发版的最后一步同步。镜像只由该工作流发布，不在本机手动推送；图片须先公开发布，再同步使用其绝对地址的长描述。
 - 提交前检查本地链接、图片和折叠区，核对版本、配置默认值和能力边界。历史测试次数、临时容器编号和本机操作日志不写入通用说明。

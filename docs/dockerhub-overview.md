@@ -126,6 +126,12 @@ docker context inspect --format '{{.Endpoints.docker.Host}}'
 
 Pre-release tags (`1.1.0-rc1`) never move `1.0`, `1.1` or `latest`.
 
+Every tag is published from `main` by the [Release workflow](https://github.com/mqttsnet/thinglinks-edge/blob/main/.github/workflows/release.yml),
+after CI passes and the image has been started on both architectures. A published version tag is never
+overwritten, and `1.0` and `latest` only move forward. The matching
+[GitHub release](https://github.com/mqttsnet/thinglinks-edge/releases) carries the release notes, the image
+digest and the offline installation bundles with their `SHA256SUMS`.
+
 ---
 
 ## Configuration
