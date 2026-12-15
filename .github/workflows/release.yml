@@ -2,7 +2,8 @@
 # 和 Docker 镜像，全部以 CI 通过为前提。这是**唯一**的发布路径。
 #
 #   prepare    版本从哪来、能不能发（scripts/release/plan.mjs）：四处版本号与两份 changelog 一致；
-#              提交在 main 上；tag X.Y.Z 已存在 → 本次合并没有升版本，**成功结束、什么都不发**；
+#              迁移都已登记为已发布（scripts/release/migrations.mjs --all）；提交在 main 上；
+#              tag X.Y.Z 已存在 → 本次合并没有升版本，**成功结束、什么都不发**；
 #              Docker Hub 上已有 X.Y.Z → 永不覆盖；X.Y 与 latest 只沿 main 往前走
 #   ci         在发版提交上重跑完整 CI（lint/typecheck/单测/构建 + 真容器回归）
 #   candidate  amd64 + arm64 镜像只构建一次，**只按 digest 推送**、不带任何 tag（用户看不到）
