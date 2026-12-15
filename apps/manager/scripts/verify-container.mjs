@@ -445,10 +445,13 @@ async function main() {
   console.log(`\n──── Manager 容器化 · 真实 Docker 验证（前缀 ${BASE || '/'}）────\n`);
   protectedBefore = await protectedSnapshot();
   IMAGE = await resolveManagerImage();
-  [PORT, INSTANCE_PORT_A, INSTANCE_PORT_B, EDITOR_PORT] = await Promise.all([
+  // 实例端口范围取两个实例端口之间的整段；排序后让它们取最小的两个，
+  // 管理端口与编辑器端口就落不进这段范围（否则 Manager 按配置冲突拒绝启动）
+  [INSTANCE_PORT_A, INSTANCE_PORT_B, PORT, EDITOR_PORT] = (await Promise.all([
     allocatePort(), allocatePort(), allocatePort(), allocatePort(),
-  ]);
+  ])).sort((a, b) => a - b);
   assert.equal(new Set([PORT, INSTANCE_PORT_A, INSTANCE_PORT_B, EDITOR_PORT]).size, 4);
+  assert.ok(INSTANCE_PORT_B < PORT && PORT < EDITOR_PORT);
   ORIGIN = `http://127.0.0.1:${PORT}`;
   B = `${ORIGIN}${BASE}`;
   await createRunRoot();

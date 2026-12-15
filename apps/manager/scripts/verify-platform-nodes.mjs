@@ -2763,7 +2763,9 @@ class PlatformVerifier {
 
   async startPausedBroker() {
     const config = join(this.root, 'mosquitto.conf');
-    writeExclusiveFile(config, 'listener 1883\nallow_anonymous true\npersistence false\n', 0o600);
+    // 0644：broker 以 1883 运行，原生 Linux 上读不到验证者 0600 的文件；配置里没有任何凭据
+    writeExclusiveFile(config, 'listener 1883\nallow_anonymous true\npersistence false\n', 0o644);
+    chmodSync(config, 0o644); // 不受 umask 影响
     const name = `${this.runId}-mqtt`;
     const created = await this.createContainer({
       Image: this.mosquittoImageId,
