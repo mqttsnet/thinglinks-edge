@@ -47,18 +47,16 @@ SELECT 1, CASE WHEN valid THEN tenant ELSE NULL END,
 FROM checked;
 
 -- A removed Cloud config is not proof of a fresh installation. Preserve unknown
--- ownership if an older deployment still has devices or Cloud-specific history.
+-- ownership if an older deployment still has Cloud-specific history. Every successful
+-- Cloud save or clear was audited, and audit retention did not exist before v25.
+-- Instances, field data and command declarations are written through local Manager
+-- routes with or without Cloud, so they say nothing about a tenant.
 INSERT INTO platform_tenant (id, tenant_id, binding_source, bound_by)
 SELECT 1, NULL, 'unresolved', 'migration-v26'
 WHERE NOT EXISTS (SELECT 1 FROM platform_tenant)
   AND (
-    EXISTS (SELECT 1 FROM instance)
-    OR EXISTS (SELECT 1 FROM field_device)
-    OR EXISTS (SELECT 1 FROM field_tag)
-    OR EXISTS (SELECT 1 FROM field_value_history)
-    OR EXISTS (SELECT 1 FROM cloud_command_gateway)
+    EXISTS (SELECT 1 FROM cloud_command_gateway)
     OR EXISTS (SELECT 1 FROM cloud_command)
-    OR EXISTS (SELECT 1 FROM cloud_command_binding)
     OR EXISTS (SELECT 1 FROM cloud_presence)
     OR EXISTS (SELECT 1 FROM cloud_outage)
     OR EXISTS (SELECT 1 FROM system_alert_event WHERE delivery IN ('pending', 'published'))
@@ -69,10 +67,22 @@ WHERE NOT EXISTS (SELECT 1 FROM platform_tenant)
 
 -- Spool data lives outside SQLite. Its one-time startup check must finish before
 -- API traffic can bind a tenant; later pre-binding collection belongs to this deployment.
+-- Before v26, ingest spooled every batch while Cloud was unconfigured. An upgraded
+-- deployment with local state and no Cloud history therefore already owns its backlog;
+-- only a database without such state leaves an unexplained spool to the startup check.
 CREATE TABLE platform_tenant_bootstrap (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   checked INTEGER NOT NULL DEFAULT 0 CHECK (checked IN (0, 1)),
   checked_at TEXT
 );
-INSERT INTO platform_tenant_bootstrap (id) VALUES (1);
+WITH local_only AS (
+  SELECT NOT EXISTS (SELECT 1 FROM platform_tenant) AND (
+    EXISTS (SELECT 1 FROM instance)
+    OR EXISTS (SELECT 1 FROM field_device)
+    OR EXISTS (SELECT 1 FROM field_tag)
+    OR EXISTS (SELECT 1 FROM field_value_history)
+  ) AS owned
+)
+INSERT INTO platform_tenant_bootstrap (id, checked, checked_at)
+SELECT 1, owned, CASE WHEN owned THEN datetime('now') END FROM local_only;
 `;

@@ -26,6 +26,33 @@ test('v26 preserves a disabled legacy tenant exactly and never rebinds after cle
   } finally { db.close(); }
 });
 
+test('1.0.1 (v5) upgrade: local instances alone stay bindable; an audited Cloud save stays quarantined', () => {
+  for (const cloudAudit of [false, true]) {
+    const db = new Database(':memory:');
+    try {
+      migrate(db, 5);
+      db.exec(`INSERT INTO instance (id,name,image_tag,mem_limit,cpu_limit,admin_root,cred_secret)
+          VALUES ('line-a','Line A','test-image',128,0.5,'/red','test-only');
+        INSERT INTO field_device (instance_id,node_id,name) VALUES ('line-a','plc-1','PLC 1');
+        INSERT INTO field_tag (instance_id,node_id,tag_id) VALUES ('line-a','plc-1','temperature');`);
+      // The cloud_config row is gone either way; a pre-v26 save or clear left only this audit record.
+      if (cloudAudit) db.exec("INSERT INTO audit (actor,action,target,result) VALUES ('admin','cloud-config','cleared','ok')");
+      migrate(db);
+      const tenant = new PlatformTenantStore(db);
+      tenant.checkSpoolOwnership(12);
+      if (cloudAudit) {
+        assert.equal(tenant.settings().source, 'unresolved');
+        assert.throws(() => tenant.bind('2', 'admin'), /无法确认/);
+      } else {
+        assert.equal(tenant.settings().source, 'unconfigured');
+        tenant.bind('2', 'admin');
+        assert.deepEqual(tenant.settings(), { tenantId: '2', bound: true, source: 'manual' });
+        assert.throws(() => tenant.bind('3', 'admin'), /固定绑定/);
+      }
+    } finally { db.close(); }
+  }
+});
+
 test('v26 new deployment is unbound; unresolvable legacy identity cannot inherit a new tenant', () => {
   for (const clientId of [undefined, 'no-suffix', 'client@not-a-number', 'client@9223372036854775808']) {
     const db = legacy(clientId);
