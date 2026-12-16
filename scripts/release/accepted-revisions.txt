@@ -1,0 +1,7 @@
+# Commits the Release workflow may move X.Y and latest forward from although they are not on
+# main (scripts/release/plan.mjs). Every other image behind X.Y or latest must have been built from
+# an ancestor of the release commit, so a release never moves users off a build whose history is
+# unknown. Add a line only after checking what that image is, and say so.
+#
+# commit                                    reason
+f61b2c04f4fb324a6c33a10d65c614c96ef24b20  1.0.1 image behind latest and 1.0 since 2026-09, pushed by hand from a local commit that was never pushed to GitHub; 1.0.2 and later supersede it

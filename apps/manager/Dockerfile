@@ -175,7 +175,7 @@ CMD ["node", "dist/index.js"]
 
 # 逐版本变化的元数据**必须放在最后**：ARG 会让它之后的每一层缓存失效，
 # 而 IMAGE_REVISION / IMAGE_CREATED 每次构建都不同 —— 放在前面等于每次全量重建。
-# 这三个值由 scripts/publish-image.sh 与 CI 注入，本地随手构建时用默认值即可。
+# 这三个值由 Release workflow（.github/workflows/release.yml）注入，本地随手构建时用默认值即可。
 ARG IMAGE_VERSION=dev
 ARG IMAGE_REVISION=unknown
 ARG IMAGE_CREATED=unknown

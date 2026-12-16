@@ -20,10 +20,17 @@ on:
     branches: [main, dev]
   # 手动触发，用于验证 workflow 本身
   workflow_dispatch:
+  # Release（release.yml）在发版提交上调用本 workflow：CI 不过，什么都不发布
+  workflow_call:
 
-# 同一分支的新推送取消上一次跑，省额度也省等待
+permissions:
+  contents: read
+
+# 同一分支的新推送取消上一次跑，省额度也省等待。
+# 被 Release 调用时 github.workflow 是调用方的名字：按那次 Release 运行单独成组，
+# 既不会取消、也不会被 main 上普通推送的 CI 或另一次演练取消。
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.workflow == 'CI' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -42,6 +49,10 @@ jobs:
           node-version: '22'
           cache: pnpm
 
+      - name: 版本号一致
+        # 四处版本号、Compose 默认镜像与两份 changelog 必须一致，否则 PR 就挡下，不等到发版
+        run: node scripts/release/version.mjs --check
+
       - name: 安装依赖
         # --frozen-lockfile：lockfile 与 package.json 不一致时**直接失败**，
         # 而不是悄悄改 lockfile —— 那会让 CI 装的和本地装的不是同一套
@@ -50,6 +61,10 @@ jobs:
       - name: 全量回归入口自测
         # fake Docker/pnpm/node，只验证入口编排；不会启动或修改任何真实容器。
         run: node --test apps/manager/scripts/verify-all.test.mjs apps/manager/scripts/build-offline-bundle.test.mjs apps/manager/scripts/verify-offline-bundle.test.mjs apps/manager/scripts/offline-install.test.mjs apps/manager/scripts/verify-instance-isolation.test.mjs
+
+      - name: 发版脚本与 workflow 契约自测
+        # 版本同步、发版判定、发行说明、冒烟与 Release 回读脚本；fake git/docker/gh，不发布任何东西
+        run: node --test scripts/release/*.test.mjs
 
       - name: lint
         run: pnpm lint
@@ -66,8 +81,10 @@ jobs:
 
       - name: 真实实例验证夹具自测
         # 只验证完整 DI、fail-fast 与安全清理契约；真 Docker 在 verify job 跑。
+        # verify-temp-parent 导入 verify-nodes.mjs，后者读 ../dist：必须排在上面的构建之后。
         run: >-
           node --test
+          apps/manager/scripts/verify-temp-parent.test.mjs
           apps/manager/scripts/real-instance-fixture.test.mjs
           apps/manager/scripts/verify-api.test.mjs
           apps/manager/scripts/verify-compose.test.mjs
@@ -76,6 +93,9 @@ jobs:
           apps/manager/scripts/verify-core-resource-ownership.test.mjs
           apps/manager/scripts/verify-cloud-resource-ownership.test.mjs
           apps/manager/scripts/verify-offline.test.mjs
+          apps/manager/scripts/resource-ledger.test.mjs
+          apps/manager/scripts/transport-diagnostics.test.mjs
+          apps/manager/scripts/verifier-subnet.test.mjs
           apps/manager/scripts/verifier-temp-lifecycle.test.mjs
 
       - name: 协议与串口工具自测
@@ -84,6 +104,7 @@ jobs:
           node --experimental-strip-types --test
           scripts/prepare-protocol-seed.test.mjs
           scripts/verify-protocol-components.test.mjs
+          scripts/opcua-native/*.test.mjs
           scripts/protocol-fixtures/*.test.mjs
           scripts/protocol-wire-lab/serial/*.test.cjs
 
