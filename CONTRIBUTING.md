@@ -58,11 +58,15 @@ records them as renames.
 
 One task touches at most 5 files. If the title needs the word "and", split it.
 
-### Pull requests
+### Branches and pull requests
 
-1. Make sure `pnpm verify` is green
-2. Add assertions covering the new behaviour — regression only grows
-3. If you hit a non-obvious third-party behaviour, document it alongside the fix
+1. Branch from `dev`; pull requests go into `dev`. `main` changes only through
+   a pull request from `dev` when a release is cut, and releases are tagged on `main`.
+2. Make sure `pnpm verify` is green before opening the pull request. CI runs
+   `lint + typecheck + 单元测试` and `真容器回归` on it; it is merged only after every
+   required check has passed.
+3. Add assertions covering the new behaviour — regression only grows
+4. If you hit a non-obvious third-party behaviour, document it alongside the fix
 
 ### Releasing
 
@@ -125,11 +129,12 @@ cd apps/manager && pnpm verify   # 全量回归，需要 Docker 守护进程
 
 单任务不超过 5 个文件。标题里出现「和」字就拆开。
 
-### 提交 PR
+### 分支与 PR
 
-1. 确认 `pnpm verify` 全绿
-2. 为新行为补断言 —— 回归只增不减
-3. 踩到第三方的非显然行为，随修复一并记录下来
+1. 从 `dev` 拉分支，PR 合进 `dev`。`main` 只在发版时通过 `dev` 向 `main` 的 PR 更新，版本 tag 打在 `main` 上。
+2. 提 PR 前确认 `pnpm verify` 全绿。CI 会在 PR 上跑「lint + typecheck + 单元测试」和「真容器回归」，必过检查全部通过后才能合并。
+3. 为新行为补断言 —— 回归只增不减
+4. 踩到第三方的非显然行为，随修复一并记录下来
 
 ### 发版
 

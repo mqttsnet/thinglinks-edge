@@ -860,8 +860,8 @@ test('GitHub Actions 直接复用入口并运行入口回归，不在 workflow �
   assert.match(workflow, /sudo -H -u "\$VERIFY_USER" env \\\n(?:[^\n]*\\\n)*\s+pnpm verify\n/);
   assert.match(workflow, /useradd -u 1000 -g 1000 /);
   assert.match(workflow, /if: always\(\)\n\s+run: sudo chown -R "\$\(id -u\):\$\(id -g\)" "\$GITHUB_WORKSPACE"/);
-  assert.match(workflow, /on:\s*\n\s+push:\s*\n\s+pull_request:/);
-  assert.doesNotMatch(workflow, /push:\s*\n\s+branches:/);
+  // 功能分支只在 PR 上跑；dev 与 main 的推送也跑（分支流程见 CONTRIBUTING.md）
+  assert.match(workflow, /on:\s*\n\s+pull_request:\s*\n\s+push:\s*\n\s+branches: \[main, dev\]\n/);
   assert.equal((workflow.match(/docker (?:build|compose .*build)/g) ?? []).length, 0);
   assert.match(workflow, /node --test apps\/manager\/scripts\/verify-all\.test\.mjs/);
   assert.match(workflow, /apps\/manager\/scripts\/build-offline-bundle\.test\.mjs/);
