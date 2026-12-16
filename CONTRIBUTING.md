@@ -58,16 +58,79 @@ records them as renames.
 
 One task touches at most 5 files. If the title needs the word "and", split it.
 
-### Pull requests
+### Branches and pull requests
 
-1. Make sure `pnpm verify` is green
-2. Add assertions covering the new behaviour — regression only grows
-3. If you hit a non-obvious third-party behaviour, document it alongside the fix
+1. Branch from `dev`; pull requests go into `dev`. `main` changes only through
+   a pull request from `dev` when a release is cut; merging it releases automatically
+   (see [Releasing](#releasing)).
+2. Make sure `pnpm verify` is green before opening the pull request. CI runs
+   `lint + typecheck + 单元测试` and `真容器回归` on it; it is merged only after every
+   required check has passed.
+3. Add assertions covering the new behaviour — regression only grows
+4. If you hit a non-obvious third-party behaviour, document it alongside the fix
 
 ### Releasing
 
-When bumping `VERSION` in `apps/manager/src/core/version.ts`, write **both**
-changelog files under `changelogs/`:
+A release is cut by merging `dev` into `main`; the Release workflow
+(`.github/workflows/release.yml`) does the rest. It is the only way images, tags and
+GitHub releases are published: do not push image tags or git tags by hand.
+
+1. **In a pull request to `dev`**, raise the version, record the migrations it ships and write
+   both changelogs:
+
+   ```bash
+   node scripts/release/version.mjs --set 1.0.3        # the 3 package.json, core/version.ts, Compose defaults
+   node scripts/release/migrations.mjs --record 1.0.3  # freeze the migrations 1.0.3 ships (below)
+   # write changelogs/v1.0.3.md and changelogs/v1.0.3.zh-CN.md (below)
+   node scripts/release/version.mjs --check
+   ```
+
+   CI runs `--check` on every pull request: a version out of step or a missing changelog
+   fails the pull request, not the release.
+2. **Open a pull request from `dev` to `main`** and merge it once the required checks pass.
+3. **The merge releases.** On every push to `main` the workflow:
+   1. *prepare*: the version files agree, the commit is on `main`, the version is new, every
+      migration is recorded as released, and `X.Y` / `latest` only move forward along `main`. If the git tag `X.Y.Z` already exists
+      the merge carried no version bump: the run ends green and publishes nothing. A version
+      already on Docker Hub is never overwritten;
+   2. runs the complete CI on the release commit, `真容器回归` included;
+   3. builds the amd64 + arm64 image once and pushes it by digest only, without a tag;
+   4. on each architecture, smoke-tests that digest (starts on an empty data root, healthy,
+      stops cleanly, starts again on the same data) and builds and checks the offline bundle;
+   5. creates a draft release `X.Y.Z` with the notes of both changelogs, the two offline
+      bundles and `SHA256SUMS`, and reads it back; puts `X.Y.Z`, `X.Y` and `latest` on the
+      verified digest (a prerelease `X.Y.Z-rc.N` gets only its own tag) and reads them back;
+      publishes the release, which creates the git tag `X.Y.Z` (no `v`) on the merged commit,
+      and reads it back as users get it; syncs the Docker Hub description.
+4. Check the release page and the run's summary.
+
+A failure before step 5 publishes nothing: fix it in a new pull request, the version is
+still unused. If step 5 fails partway, use **Re-run failed jobs**, not "Re-run all jobs":
+the release job can be repeated (a draft is rebuilt, image tags point at the same digest, a
+public release is only read back).
+
+**Rehearsal.** Run the Release workflow by hand without ticking *publish*, on any branch,
+to build and verify everything and publish nothing: each runner builds its own image, and
+the bundles go to a draft `rehearsal-<run>` that is read back and deleted. Rehearse after
+changing the workflow, the Dockerfile or the offline bundle.
+
+The workflow needs the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a
+Docker Hub access token with read and write access to `mqttsnet/thinglinks-edge`). Without
+them merges without a version bump still pass; a release stops in *prepare*.
+`scripts/release/accepted-revisions.txt` lists the commits not on `main` that `X.Y` and
+`latest` may still move forward from; add one only after checking that image.
+
+**Released migrations never change.** `apps/manager/src/core/released-migrations.txt` records the
+SHA-256 of every database migration a published image ships: the entries of `MIGRATIONS` in
+`apps/manager/src/core/db.ts`, including the schema constants it imports from domain modules. A
+database stores only how many migrations it has run, so editing a released one silently splits
+users' databases from the code: change the schema with a new migration instead. `pnpm test` fails
+when a recorded migration changes or disappears; the ones after the last recorded line may still
+change until the release that records them. *prepare* refuses to publish while any is unrecorded.
+`node scripts/release/migrations.mjs --compare <file>` checks another build's `db.ts`, or the
+`dist/core/db.js` of an image, against the record.
+
+Write **both** changelog files under `changelogs/`:
 
 | File | Audience | Language |
 | ---- | -------- | -------- |
@@ -125,15 +188,61 @@ cd apps/manager && pnpm verify   # 全量回归，需要 Docker 守护进程
 
 单任务不超过 5 个文件。标题里出现「和」字就拆开。
 
-### 提交 PR
+### 分支与 PR
 
-1. 确认 `pnpm verify` 全绿
-2. 为新行为补断言 —— 回归只增不减
-3. 踩到第三方的非显然行为，随修复一并记录下来
+1. 从 `dev` 拉分支，PR 合进 `dev`。`main` 只在发版时通过 `dev` 向 `main` 的 PR 更新，合并即自动发版（见[发版](#发版)）。
+2. 提 PR 前确认 `pnpm verify` 全绿。CI 会在 PR 上跑「lint + typecheck + 单元测试」和「真容器回归」，必过检查全部通过后才能合并。
+3. 为新行为补断言 —— 回归只增不减
+4. 踩到第三方的非显然行为，随修复一并记录下来
 
 ### 发版
 
-升 `apps/manager/src/core/version.ts` 的 `VERSION` 时，`changelogs/` 下**两份都要写**：
+发版就是把 `dev` 合进 `main`，其余由 Release 工作流（`.github/workflows/release.yml`）完成。
+镜像、版本 tag 与 GitHub Release **只由它发布**，不要在本机手动推镜像 tag 或 git tag。
+
+1. **在合进 `dev` 的 PR 里**升版本号、登记这一版带出的迁移，并写好两份 changelog：
+
+   ```bash
+   node scripts/release/version.mjs --set 1.0.3        # 三个 package.json、core/version.ts、Compose 默认镜像
+   node scripts/release/migrations.mjs --record 1.0.3  # 冻结 1.0.3 带出的迁移（见下文）
+   # 写 changelogs/v1.0.3.md 与 changelogs/v1.0.3.zh-CN.md（见下文）
+   node scripts/release/version.mjs --check
+   ```
+
+   CI 在每个 PR 上跑 `--check`：版本号不一致或缺 changelog，PR 就过不了，不会拖到发版时才发现。
+2. **提 `dev` → `main` 的 PR**，必过检查通过后合并。
+3. **合并即发版。** 每次推送到 `main`，工作流依次：
+   1. *prepare*：各处版本号一致、提交在 `main` 上、版本号是新的、迁移都已登记为已发布、`X.Y` 与 `latest` 只沿 `main` 往前走。
+      git tag `X.Y.Z` 已存在说明这次合并没升版本：运行成功结束，什么都不发布。Docker Hub 上已有的版本永不覆盖；
+   2. 在发版提交上重跑完整 CI，含「真容器回归」；
+   3. amd64 + arm64 镜像只构建一次，只按 digest 推送、不带 tag；
+   4. 两种架构各自冒烟该 digest（空数据目录启动、健康、正常停止、同一数据再启动），并打离线安装包、核对内容；
+   5. 建草稿 Release `X.Y.Z`：发行说明取自两份 changelog，附两个离线安装包与 `SHA256SUMS`，逐字节回读；
+      给已验证的 digest 打上 `X.Y.Z`、`X.Y`、`latest`（预发布版本 `X.Y.Z-rc.N` 只打自己的 tag）并回读；
+      公开 Release，此时才在合并提交上创建 git tag `X.Y.Z`（不带 `v`），再以用户视角回读；最后同步 Docker Hub 长描述。
+4. 打开 Release 页面和运行摘要核对。
+
+第 5 步之前任何一处失败都不会发布任何东西：用新的 PR 修好即可，版本号还没用掉。
+第 5 步中途失败时用 **Re-run failed jobs**，不要 "Re-run all jobs"：发布 job 可以重复执行
+（草稿重建、镜像 tag 指向同一 digest、已公开的 Release 只回读不改动）。
+
+**演练。** 手动运行 Release、不勾选 *publish*，任意分支都可以跑：构建并验证全部产物，什么都不发布。
+每个 runner 本地构建自己的镜像，安装包上传到名为 `rehearsal-<运行号>` 的草稿，回读后删除。
+改了工作流、Dockerfile 或离线安装包之后先演练一次。
+
+工作流需要仓库 secret `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN`（对 `mqttsnet/thinglinks-edge`
+有读写权限的 Docker Hub 访问令牌）。没配置时，不升版本的合并照常成功；真正发版会在 *prepare* 停下。
+`scripts/release/accepted-revisions.txt` 记录不在 `main` 上、但 `X.Y` 与 `latest` 仍可从它往前走的提交；
+核实过对应镜像后才能加。
+
+**已发布的迁移永不修改。** `apps/manager/src/core/released-migrations.txt` 记录已发布镜像带出的每条数据库迁移的 SHA-256，
+即 `apps/manager/src/core/db.ts` 里 `MIGRATIONS` 的各项，**包括它从各领域模块引入的 schema 常量**。
+库里只存跑过几条迁移，原地改掉一条已发布的迁移，现场库就会悄无声息地与代码分叉：改结构一律追加新迁移。
+登记过的迁移被改动或删掉时 `pnpm test` 即红；最后一条登记之后的迁移在登记它的那一版之前仍可修改。
+有未登记的迁移时 *prepare* 拒绝发布。`node scripts/release/migrations.mjs --compare <文件>`
+可把别的构建的 `db.ts`、或镜像里的 `dist/core/db.js` 与登记逐条比对。
+
+`changelogs/` 下**两份都要写**：
 
 | 文件 | 给谁看 | 语言 |
 | ---- | ------ | ---- |

@@ -1,0 +1,364 @@
+# 发版：dev → main 的 PR 合并后，main 自动得到版本 tag、带离线安装包的 GitHub Release
+# 和 Docker 镜像，全部以 CI 通过为前提。这是**唯一**的发布路径。
+#
+#   prepare    版本从哪来、能不能发（scripts/release/plan.mjs）：四处版本号与两份 changelog 一致；
+#              迁移都已登记为已发布（scripts/release/migrations.mjs --all）；提交在 main 上；
+#              tag X.Y.Z 已存在 → 本次合并没有升版本，**成功结束、什么都不发**；
+#              Docker Hub 上已有 X.Y.Z → 永不覆盖；X.Y 与 latest 只沿 main 往前走
+#   ci         在发版提交上重跑完整 CI（lint/typecheck/单测/构建 + 真容器回归）
+#   candidate  amd64 + arm64 镜像只构建一次，**只按 digest 推送**、不带任何 tag（用户看不到）
+#   verify     两种架构各自拉取该 digest：冒烟（scripts/release/smoke-image.mjs），
+#              打离线安装包并逐项核对内容（scripts/build-offline-bundle.sh + verify-offline-bundle.mjs）
+#   release    以上全部通过后，唯一有 contents: write 的 job：
+#              草稿 Release（发行说明取自两份 changelog）+ 安装包 + SHA256SUMS，逐字节回读；
+#              镜像 tag 指向已验证的 digest 并回读；Release 转为公开，此时才在发版提交上创建
+#              git tag X.Y.Z，再以用户视角回读；最后同步 Docker Hub 长描述
+#
+# GITHUB_TOKEN 创建的 tag 不会触发其他 workflow，所以镜像必须由本 workflow 自己发布；
+# 旧的「推 tag 即发布」(publish-image.yml) 已退役，不存在第二条发布路径、也不会重复发布。
+#
+# 手动运行且不勾选 publish = 演练：任意分支都可以跑，什么都不发布。会阻止发版的问题只报警告；
+# 镜像在两种架构的 runner 上各自本地构建、不推送；安装包上传到名为 rehearsal-<运行号> 的草稿
+# Release，回读后删除，安装包与发行说明留作本次运行的制品。改发版流程后先在分支上演练一次。
+#
+# 需要两个仓库 secret：DOCKERHUB_USERNAME、DOCKERHUB_TOKEN（Docker Hub 访问令牌，对
+# mqttsnet/thinglinks-edge 有读写权限；同步长描述还需要该令牌能改仓库描述）。没配置时，
+# 不升版本的合并照常成功结束；真正要发版时 prepare 报错停下，什么都不会发布。
+# 发版步骤见 CONTRIBUTING.md「发版」。
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 发布这个版本（仅 main）。不勾选即演练：构建并验证全部产物，什么都不发布。
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # 同一时间只有一次发布：每次都可能移动 X.Y 与 latest。演练按分支排队，互不取消。
+  group: ${{ (github.event_name == 'push' || inputs.publish) && 'release' || format('release-rehearsal-{0}', github.ref) }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: docker.io/mqttsnet/thinglinks-edge
+  # 离线安装包随带的镜像，与 docker-compose.yml 的默认值一致（scripts/release/workflows.test.mjs 锁定）
+  OFFLINE_INIT_IMAGE: alpine:3.22
+  OFFLINE_NODE_RED_TAGS: 5.0.7-24-minimal,5.0.4-24-minimal,4.1.13-22-minimal
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.plan.outputs.version }}
+      tags: ${{ steps.plan.outputs.tags }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+    env:
+      DOCKERHUB_CONFIGURED: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # main 与全部 tag，用于祖先判断
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: docker/setup-buildx-action@v3
+      # 只读查询已发布的 tag；登录只为不吃匿名拉取限额
+      - uses: docker/login-action@v3
+        if: env.DOCKERHUB_CONFIGURED == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - id: plan
+        name: 版本、来源与浮动 tag
+        env:
+          PUBLISH_INPUT: ${{ inputs.publish }}
+        run: node scripts/release/plan.mjs
+
+  ci:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  candidate:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: echo "created=$(git log -1 --format=%cI "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+      # 运行阶段的 apk add 在异架构上靠 binfmt 模拟；构建阶段钉在 BUILDPLATFORM，不受影响
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - id: build
+        name: 构建并按 digest 推送候选镜像（不带 tag）
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/manager/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            IMAGE_VERSION=${{ needs.prepare.outputs.version }}
+            IMAGE_REVISION=${{ github.sha }}
+            IMAGE_CREATED=${{ steps.meta.outputs.created }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - run: echo "候选镜像 \`${IMAGE}@${{ steps.build.outputs.digest }}\`（未打 tag）" >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    name: verify (${{ matrix.arch }})
+    needs: [prepare, candidate]
+    # 演练没有推送的候选：每个 runner 本地构建自己的架构
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' && (needs.candidate.result == 'success' || (needs.candidate.result == 'skipped' && needs.prepare.outputs.publish != 'true')) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      # 两种架构都跑完：一边失败时，另一边的结果更能说明问题
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      PUBLISH: ${{ needs.prepare.outputs.publish }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DIGEST: ${{ needs.candidate.outputs.digest }}
+      DOCKERHUB_CONFIGURED: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: env.DOCKERHUB_CONFIGURED == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: 拉取候选镜像
+        if: env.PUBLISH == 'true'
+        run: |
+          docker pull "$IMAGE@$DIGEST"
+          # 离线包按名字引用镜像。这个 tag 只存在于本 runner，从不推送。
+          docker tag "$IMAGE@$DIGEST" "mqttsnet/thinglinks-edge:$VERSION"
+      - id: meta
+        if: env.PUBLISH != 'true'
+        run: echo "created=$(git log -1 --format=%cI "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+      - name: 本架构构建镜像（演练，不推送）
+        if: env.PUBLISH != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/manager/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          push: false
+          tags: mqttsnet/thinglinks-edge:${{ needs.prepare.outputs.version }}
+          build-args: |
+            IMAGE_VERSION=${{ needs.prepare.outputs.version }}
+            IMAGE_REVISION=${{ github.sha }}
+            IMAGE_CREATED=${{ steps.meta.outputs.created }}
+          provenance: false
+          cache-from: type=gha
+
+      - name: 冒烟
+        env:
+          # 数据目录放在 runner 的临时目录，不落在容器 /tmp 的 tmpfs 之下
+          TLE_SMOKE_PARENT: ${{ runner.temp }}
+        run: node scripts/release/smoke-image.mjs --image "mqttsnet/thinglinks-edge:$VERSION" --version "$VERSION" --revision "$GITHUB_SHA"
+
+      - name: 离线安装包
+        run: |
+          docker pull "$OFFLINE_INIT_IMAGE"
+          for tag in ${OFFLINE_NODE_RED_TAGS//,/ }; do docker pull "nodered/node-red:$tag"; done
+          MANAGER_IMAGE="mqttsnet/thinglinks-edge:$VERSION" \
+          INIT_IMAGE="$OFFLINE_INIT_IMAGE" \
+          ALLOWED_IMAGE_TAGS="$OFFLINE_NODE_RED_TAGS" \
+            bash scripts/build-offline-bundle.sh --out dist-offline
+          test -f "dist-offline/thinglinks-edge-offline-$VERSION-linux-${{ matrix.arch }}.tar.gz"
+
+      - name: 离线安装包内容核对
+        env:
+          TLE_VERIFY_RUN_ID: release-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}
+        run: |
+          bundle="dist-offline/thinglinks-edge-offline-$VERSION-linux-${{ matrix.arch }}.tar.gz"
+          # Manager 的 Config ID 从单独导出的镜像取证，不从待检的包里反推
+          docker save -o "$RUNNER_TEMP/manager.tar" "mqttsnet/thinglinks-edge:$VERSION"
+          config="$(node apps/manager/scripts/verify-offline-bundle.mjs --single-config-id "$RUNNER_TEMP/manager.tar" "${{ matrix.arch }}")"
+          rm -f "$RUNNER_TEMP/manager.tar"
+          node apps/manager/scripts/verify-offline-bundle.mjs "$bundle" "mqttsnet/thinglinks-edge:$VERSION" "$config"
+          (cd dist-offline && sha256sum "$(basename "$bundle")" > "SHA256SUMS.${{ matrix.arch }}")
+          cat "dist-offline/SHA256SUMS.${{ matrix.arch }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0 # 已是 gzip
+          path: |
+            dist-offline/thinglinks-edge-offline-*.tar.gz
+            dist-offline/SHA256SUMS.${{ matrix.arch }}
+
+  release:
+    needs: [prepare, ci, candidate, verify]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' && needs.ci.result == 'success' && needs.verify.result == 'success' && (needs.candidate.result == 'success' || (needs.candidate.result == 'skipped' && needs.prepare.outputs.publish != 'true')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PUBLISH: ${{ needs.prepare.outputs.publish }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAGS: ${{ needs.prepare.outputs.tags }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      DIGEST: ${{ needs.candidate.outputs.digest }}
+      # 本仓库的 tag 不带 v。演练只上传到自己的草稿，从不碰这个版本的 Release。
+      TAG: ${{ needs.prepare.outputs.publish == 'true' && needs.prepare.outputs.version || format('rehearsal-{0}-{1}', github.run_id, github.run_attempt) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: offline-*
+          path: dist/offline
+          merge-multiple: true
+      - name: 安装包就是验证过的那两份
+        run: |
+          (cd dist/offline && sha256sum --check --strict SHA256SUMS.amd64 SHA256SUMS.arm64)
+          mkdir -p dist/release
+          for arch in amd64 arm64; do
+            mv "dist/offline/thinglinks-edge-offline-$VERSION-linux-$arch.tar.gz" dist/release/
+          done
+          cat dist/offline/SHA256SUMS.amd64 dist/offline/SHA256SUMS.arm64 > dist/release/SHA256SUMS
+          cat dist/release/SHA256SUMS
+          [ "$(ls dist/release | wc -l)" = 3 ] || { ls -la dist/release; exit 1; }
+
+      - name: 发行说明
+        run: |
+          node scripts/release/notes.mjs --version "$VERSION" --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" \
+            --tags "$TAGS" --digest "${DIGEST:-}" --assets dist/release > dist/notes.md
+          cat dist/notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: dist/notes.md
+
+      - name: 草稿 Release 与全部安装包
+        run: |
+          state="$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null || true)"
+          if [ "$state" = false ]; then
+            # 公开之后的重跑：下面只回读，不改动
+            echo "$TAG 已公开"
+            exit 0
+          fi
+          if [ "$state" = true ]; then
+            # 本次运行早先尝试留下的草稿。草稿不对外，重建即可。
+            gh release delete "$TAG" --yes
+          fi
+          title="ThingLinks Edge $VERSION"
+          if [ "$PUBLISH" != true ]; then title="Rehearsal of ThingLinks Edge $VERSION (run $GITHUB_RUN_ID), deleted when the run ends"; fi
+          flags=()
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$title" --notes-file dist/notes.md "${flags[@]}"
+          for file in dist/release/*; do
+            for attempt in 1 2 3 4 5; do
+              if gh release upload "$TAG" "$file" --clobber; then break; fi
+              if [ "$attempt" = 5 ]; then exit 1; fi
+              echo "::warning::上传 $(basename "$file") 失败（第 $attempt 次），重试"
+              sleep $((attempt * 10))
+            done
+          done
+      - name: 回读草稿
+        run: node scripts/release/verify-github-release.mjs "$TAG" dist/release
+
+      - uses: docker/setup-buildx-action@v3
+        if: env.PUBLISH == 'true'
+      - uses: docker/login-action@v3
+        if: env.PUBLISH == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: 镜像 tag 指向已验证的 digest
+        if: env.PUBLISH == 'true'
+        run: |
+          args=()
+          for tag in $TAGS; do args+=(--tag "$IMAGE:$tag"); done
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$DIGEST"
+      - name: 回读镜像 tag
+        if: env.PUBLISH == 'true'
+        run: |
+          for tag in $TAGS; do
+            got="$(docker buildx imagetools inspect "$IMAGE:$tag" --format '{{json .Manifest}}' | jq -r .digest)"
+            if [ "$got" != "$DIGEST" ]; then
+              echo "::error::$IMAGE:$tag 指向 $got，应为 $DIGEST"
+              exit 1
+            fi
+          done
+
+      - name: 公开 Release（此时才创建 git tag）
+        if: env.PUBLISH == 'true'
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false ]; then exit 0; fi
+          if [ "$PRERELEASE" = true ]; then
+            gh release edit "$TAG" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$TAG" --draft=false --latest
+          fi
+      - name: 以用户视角回读
+        if: env.PUBLISH == 'true'
+        env:
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: node scripts/release/verify-github-release.mjs "$TAG" dist/release --public
+
+      # 把仓库里的 Overview 同步成 Docker Hub 的长描述，免得镜像页和源码说明各说各话。
+      # 放在最后：它失败时版本本身已经完整发布，重跑失败的 job 只会回读、再同步一次。
+      - uses: peter-evans/dockerhub-description@v4
+        if: env.PUBLISH == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: mqttsnet/thinglinks-edge
+          short-description: 'ThingLinks Edge — provision, proxy and monitor Node-RED instances on one edge gateway'
+          readme-filepath: ./docs/dockerhub-overview.md
+
+      - name: 删除演练草稿
+        if: always() && env.PUBLISH != 'true'
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null)" = true ]; then
+            gh release delete "$TAG" --yes
+          fi
+      - name: 摘要
+        run: |
+          if [ "$PUBLISH" = true ]; then
+            {
+              echo "已发布 $(gh release view "$TAG" --json url --jq .url)"
+              echo
+              echo "Docker：\`${IMAGE}:{${TAGS// /,}}\` = \`$DIGEST\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "演练完成：草稿 $TAG 的每个文件都逐字节回读一致，已删除。安装包与发行说明是本次运行的制品。" >> "$GITHUB_STEP_SUMMARY"
+          fi

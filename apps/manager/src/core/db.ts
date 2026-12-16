@@ -25,8 +25,11 @@ import { VERSION } from './version.ts';
 
 export type Db = Database.Database;
 
-/** 迁移只增不改：已发布的语句不得修改，变更一律追加新版本 */
-const MIGRATIONS: string[] = [
+/**
+ * 迁移只增不改：已发布的语句不得修改，变更一律追加新版本。
+ * 已发布的版本连同 sha256 记在 released-migrations.txt，改了（含引入的 schema 常量）测试即红。
+ */
+export const MIGRATIONS: readonly string[] = [
   // v1 —— Node-RED 多实例所需的最小集合
   `
   CREATE TABLE app_user (
