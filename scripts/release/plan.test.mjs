@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { DB_MODULE, MANIFEST, digest } from './migrations.mjs';
 import { compareVersions, decide, parseAcceptedRevisions } from './plan.mjs';
+import { VERSION_FILES } from './version.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const SCRIPT = join(REPO, 'scripts/release/plan.mjs');
@@ -20,6 +22,7 @@ function facts(overrides = {}) {
     mode: 'publish',
     version: '1.0.3',
     versionProblems: [],
+    migrationProblems: [],
     ref: 'refs/heads/main',
     sha: SHA,
     onMain: true,
@@ -112,6 +115,22 @@ test('version files out of step stop a release and a rehearsal alike', () => {
   }
 });
 
+test('every migration must be recorded as released before it is published', () => {
+  const unrecorded = 'v6–v30 are not recorded in apps/manager/src/core/released-migrations.txt';
+  const plan = decide(facts({ migrationProblems: [unrecorded] }));
+  assert.equal(plan.release, false);
+  assert.ok(plan.errors.includes(unrecorded));
+  const rehearsal = decide(facts({ mode: 'rehearsal', migrationProblems: [unrecorded] }));
+  assert.deepEqual(rehearsal.errors, []);
+  assert.ok(rehearsal.warnings.includes(`A release would stop here: ${unrecorded}`));
+});
+
+test('unrecorded migrations do not fail a merge that carries no version bump', () => {
+  const plan = decide(facts({ tagCommit: OLD, migrationProblems: ['v6 is not recorded'] }));
+  assert.deepEqual(plan.errors, []);
+  assert.equal(plan.release, false);
+});
+
 test('a rehearsal reports what would stop a release as warnings, and publishes nothing', () => {
   const images = { ...facts().images, latest: { digest: `sha256:${'3'.repeat(64)}`, version: '1.0.2', revision: FOREIGN } };
   const plan = decide(facts({
@@ -149,9 +168,23 @@ test('the shipped accepted-revisions.txt parses', () => {
 
 // ── The command line, against fake git and docker ──────────────────────────
 
-function bed(t, { tags = {}, images = {}, onMain = true, registryError = '' } = {}) {
+/** The repository files plan.mjs reads, with a two-migration db.ts of which `recorded` are released. */
+function repository(root, recorded) {
+  const version = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')).version;
+  for (const file of [...VERSION_FILES, `changelogs/v${version}.md`, `changelogs/v${version}.zh-CN.md`,
+    'scripts/release/accepted-revisions.txt']) {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    cpSync(join(REPO, file), join(root, file));
+  }
+  const migrations = ['CREATE TABLE a (x TEXT);', 'CREATE TABLE b (y TEXT);'];
+  writeFileSync(join(root, DB_MODULE), `export const MIGRATIONS: readonly string[] = ${JSON.stringify(migrations)};\n`);
+  writeFileSync(join(root, MANIFEST), migrations.slice(0, recorded).map((sql, i) => `v${i + 1}  ${digest(sql)}  0.0.1  test\n`).join(''));
+}
+
+function bed(t, { tags = {}, images = {}, onMain = true, registryError = '', recorded = 2 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'tle-plan-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  repository(join(root, 'repo'), recorded);
   const bin = join(root, 'bin');
   mkdirSync(bin);
   writeFileSync(join(root, 'tags.json'), JSON.stringify(tags));
@@ -201,7 +234,7 @@ function plan(t, env, options) {
       PATH: `${bin}:${process.env.PATH}`,
       GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main', GITHUB_SHA: SHA,
       GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, DOCKERHUB_CONFIGURED: 'true',
-      TLE_PLAN_ATTEMPTS: '2', TLE_PLAN_RETRY_MS: '1',
+      TLE_PLAN_ATTEMPTS: '2', TLE_PLAN_RETRY_MS: '1', TLE_VERSION_ROOT: join(root, 'repo'),
       ...env,
     },
   });
@@ -224,9 +257,17 @@ test('command line: a release plan goes to GITHUB_OUTPUT and the step summary', 
   assert.match(result.summary, new RegExp(`Releasing ThingLinks Edge ${version.replaceAll('.', '\\.')}`));
 });
 
+test('command line: unrecorded migrations stop a release in prepare', (t) => {
+  const result = plan(t, {}, { recorded: 1 });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /::error::v2 is not recorded in apps\/manager\/src\/core\/released-migrations\.txt\. Run `node scripts\/release\/migrations\.mjs --record /);
+  assert.equal(result.outputs.release, undefined);
+});
+
 test('command line: an existing tag ends the run successfully with release=false', (t) => {
   const version = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')).version;
-  const result = plan(t, { DOCKERHUB_CONFIGURED: 'false' }, { tags: { [version]: OLD } });
+  // Unrecorded migrations do not matter when nothing is being released.
+  const result = plan(t, { DOCKERHUB_CONFIGURED: 'false' }, { tags: { [version]: OLD }, recorded: 1 });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.outputs.release, 'false');
   assert.match(result.summary, /already released/);

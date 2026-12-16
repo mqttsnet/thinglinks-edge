@@ -1,0 +1,22 @@
+# Migrations a published image ships: version, SHA-256 of the exact SQL string in MIGRATIONS (db.ts),
+# the release that first shipped it, and a note. Oldest first, from v1, no gaps.
+#
+# Databases out there have run these, and record only how many they ran. Never edit, reorder, remove or
+# renumber one, and that includes the schema constants db.ts imports from domain modules: change the schema
+# with a new migration instead. Comments around the entries in db.ts are not hashed; the SQL text is, every
+# character of it. Migrations after the last line are unreleased and may still change.
+#
+#   node scripts/release/migrations.mjs --check     the Manager tests check this too (released-migrations.test.ts)
+#   node scripts/release/migrations.mjs --all       Release prepare refuses to publish while any is unrecorded
+#   node scripts/release/migrations.mjs --record X.Y.Z   in the release pull request, after version.mjs --set
+#
+# 1.0.0 (tag 1.0.0, ad166b84) was the earlier MongoDB-based manager and shipped no SQLite schema.
+# v1-v5 shipped in mqttsnet/thinglinks-edge:1.0.1, built from f61b2c04, which is not on GitHub
+# (scripts/release/accepted-revisions.txt; changelogs/v1.0.2.md upgrades it from v5). Their text here is
+# GitHub history's: v5 was added in f25c8a1 and v6 in 1ee7c64, and v1-v5 have not changed since. Not yet
+# compared with the image itself: `node scripts/release/migrations.mjs --compare -` reads its dist/core/db.js.
+v1  6d600d3a0ebd82b693fa59026b631db8ef022f4b3a5a31fa0acebf88796d6b48  1.0.1  creates app_user, instance, instance_cred, port_map, audit
+v2  fd9e2c84cca415b0057cba43ebc9b1d7e41c12a8151bc85554d08324e19767b8  1.0.1  creates field_device, field_tag; alters instance
+v3  ab9324b1beb44f4219011725c6c095d9216a41523f2da312f714d559fcad0ad6  1.0.1  creates instance_grant; alters app_user
+v4  909217e14180440b5d274fa51519eb8aa1372b47a5cec5e88448f8e49e1f4c6d  1.0.1  creates cloud_config
+v5  ed75b3a3002bf0dfeb78c97a93bb6dfc4c761b7094f4e9b1aa53d8b619173630  1.0.1  alters cloud_config (TLS material)

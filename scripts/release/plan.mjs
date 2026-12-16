@@ -16,6 +16,8 @@
  *   · X.Y and latest only move forward along main: the commit each was built from (the image's
  *     org.opencontainers.image.revision label) must be an ancestor of the release commit, or be
  *     recorded in scripts/release/accepted-revisions.txt, and its version must be older.
+ *   · Every migration the image would ship is recorded in apps/manager/src/core/released-migrations.txt
+ *     (scripts/release/migrations.mjs --all): once users' databases have run one, it never changes.
  *   · A manual run without "publish" is a rehearsal on any branch: what would stop a release is
  *     reported as a warning, and nothing is published.
  *
@@ -132,6 +134,7 @@ export function decide(facts) {
   if (!facts.dockerhubConfigured) {
     problem('The repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are not set: the images cannot be published.');
   }
+  for (const message of facts.migrationProblems) problem(message);
 
   for (const tag of tags.slice(1)) {
     const current = facts.images?.[tag];
@@ -201,6 +204,17 @@ export function inspectImage(ref, { attempts = 4, retryMs = 5000 } = {}) {
   };
 }
 
+/** scripts/release/migrations.mjs --all on `root`: what keeps its migrations from being published. */
+export function migrationProblems(root, env) {
+  const script = join(dirname(fileURLToPath(import.meta.url)), 'migrations.mjs');
+  const result = spawnSync(process.execPath, [script, '--all'], { encoding: 'utf8', env: { ...env, TLE_VERSION_ROOT: root } });
+  if (result.error) throw result.error;
+  if (result.status === 0) return [];
+  const prefix = 'migrations: ';
+  const found = result.stderr.split('\n').filter((line) => line.startsWith(prefix)).map((line) => line.slice(prefix.length));
+  return found.length > 0 ? found : [`scripts/release/migrations.mjs --all failed: ${`${result.stderr}${result.stdout}`.trim()}`];
+}
+
 function isAncestor(commit, of) {
   const result = sh('git', ['merge-base', '--is-ancestor', commit, of]);
   if (result.status === 0) return true;
@@ -227,7 +241,8 @@ export function gather(env, root) {
     }
   }
   return {
-    mode, version, versionProblems: problems, ref: env.GITHUB_REF ?? '', sha, image,
+    mode, version, versionProblems: problems, migrationProblems: migrationProblems(root, env),
+    ref: env.GITHUB_REF ?? '', sha, image,
     onMain: isAncestor(sha, 'origin/main'),
     tagCommit: tag.status === 0 ? tag.stdout.trim() : null,
     images, ancestors,
