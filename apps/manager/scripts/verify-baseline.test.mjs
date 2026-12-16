@@ -106,3 +106,22 @@ test('scope routes cannot borrow a following guard, and branding anonymity is GE
     assert.equal(anonymousRouteReason({ path: '/api/product', method }), undefined, method);
   }
 });
+
+test('compose port scan sees every published entry and every ports block', async () => {
+  const { publishedComposePorts } = await import('./verify-baseline.mjs');
+  const compose = [
+    'services:',
+    '  manager:',
+    '    ports:',
+    '      # comment',
+    '      - "${BIND_ADDR:-0.0.0.0}:${HOST_PORT:-19100}:19100"',
+    '    environment:',
+    '      A: b',
+    '  docker-proxy:',
+    '    ports:',
+    '      - 2375:2375',
+  ].join('\n');
+  const scanned = publishedComposePorts(compose);
+  assert.equal(scanned.services.length, 2);
+  assert.deepEqual(scanned.entries, ['${BIND_ADDR:-0.0.0.0}:${HOST_PORT:-19100}:19100', '2375:2375']);
+});

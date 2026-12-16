@@ -163,6 +163,28 @@ test('legacy running instances remain inspectable but unsafe restarts require re
   await assert.rejects(request('POST', '/containers/tle-nr-line-a/start'), PolicyDenied);
 });
 
+test('pre-isolation instances stay stoppable and removable but cannot start until rebuilt', async t => {
+  // Created before network isolation: no policy-injected startup guard and/or a network without the realm label.
+  const shapes = [
+    { name: 'guard and realm missing', guard: false, realm: false },
+    { name: 'guard missing', guard: false, realm: true },
+    { name: 'realm missing', guard: true, realm: false },
+  ];
+  for (const shape of shapes) {
+    const { request, container, network, options } = await fixture(t);
+    if (!shape.guard) container.Config['Env'] = [...options['Env'] as string[]];
+    if (!shape.realm) delete (network.Labels as Record<string, string>)[NETWORK_POLICY_REALM_LABEL];
+    assert.equal((await request('GET', '/containers/tle-nr-line-a/json')).path, `/containers/${C}/json`, shape.name);
+    assert.equal((await request('POST', '/containers/tle-nr-line-a/stop?t=10')).path, `/containers/${C}/stop?t=10`, shape.name);
+    for (const action of ['start', 'restart']) {
+      await assert.rejects(request('POST', `/containers/tle-nr-line-a/${action}`), PolicyDenied, `${shape.name} ${action}`);
+    }
+    // A same-image rebuild must be able to retire both legacy resources.
+    assert.equal((await request('DELETE', '/containers/tle-nr-line-a?force=true')).path, `/containers/${C}?force=true`, shape.name);
+    assert.equal((await request('DELETE', `/networks/${N}`)).path, `/networks/${N}`, shape.name);
+  }
+});
+
 test('archive writes permit only normalized settings.js in the owned data directory', async t => {
   const { request } = await fixture(t);
   const plan = await request('PUT', '/containers/tle-nr-line-a/archive?path=%2Fdata', tarFile('settings.js', 'module.exports={};'));

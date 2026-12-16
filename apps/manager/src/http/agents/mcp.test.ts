@@ -111,7 +111,10 @@ test('token management is admin-only, CSRF-protected and never lists the secret'
   assert.equal(listed.json().endpoint, 'http://localhost:19100/api/mcp');
   assert.deepEqual(listed.json().scopes, ['field:read', 'health:read', 'alerts:read']);
   const text = listed.body;
-  assert.ok(!text.includes(token.split('_')[2]), 'list must not contain the secret');
+  // base64url secrets may contain '_', so strip the fixed prefix instead of splitting on it
+  const secret = token.replace(/^tle_[0-9a-f]{16}_/, '');
+  assert.equal(secret.length, 43);
+  assert.ok(!text.includes(secret), 'list must not contain the secret');
   assert.ok(!/secret_hash|secretHash/.test(text));
 
   assert.equal((await f.app.inject({ method: 'DELETE', url: '/api/agents/tokens/nothex', headers: f.headers })).statusCode, 404);

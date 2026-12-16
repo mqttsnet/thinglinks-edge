@@ -24,6 +24,7 @@ const missing = () => Object.assign(new Error('No such object: test'), {
 function fakeDockerRunner(initial = []) {
   const byRef = new Map();
   const removals = [];
+  const removeArgs = [];
   const put = (info) => {
     const name = info.Name.replace(/^\//, '');
     byRef.set(info.Id, info);
@@ -47,12 +48,13 @@ function fakeDockerRunner(initial = []) {
       const info = byRef.get(ref);
       if (!info) throw missing();
       removals.push(ref);
+      removeArgs.push(args);
       drop(info);
       return ref;
     }
     throw new Error(`unexpected Docker command: ${args.join(' ')}`);
   };
-  return { runner, byRef, put, drop, removals };
+  return { runner, byRef, put, drop, removals, removeArgs };
 }
 
 const containerInfo = (id, name, labels) => ({
@@ -120,6 +122,8 @@ for (const [script, verifier] of verifierModules) {
     assert.equal(ledger[0].id, id);
     assert.deepEqual(verifier.cleanupTrackedDockerResources(bed.runner, ledger), []);
     assert.deepEqual(bed.removals, [id]);
+    // eclipse-mosquitto 镜像声明了 /mosquitto/data 与 /mosquitto/log 两个匿名卷，删容器要一并带走
+    assert.deepEqual(bed.removeArgs, [['rm', '-f', '-v', '--', id]]);
     assert.deepEqual(ledger, []);
   });
 

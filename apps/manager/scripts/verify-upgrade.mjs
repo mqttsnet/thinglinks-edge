@@ -52,6 +52,12 @@ const imageOf = async () => {
   const i = await inspect();
   return i ? i.Config.Image : '(容器不存在)';
 };
+/** 容器按不可变镜像 ID 创建（执行策略只放行 ID），所以按 tag 解析出 ID 再比 */
+const isImage = async (tag) => {
+  const expected = await fixture.raw.getImage(`nodered/node-red:${tag}`).inspect().then((i) => i.Id, () => '');
+  const actual = await imageOf();
+  return Boolean(expected) && (actual === expected || actual.endsWith(`:${tag}`));
+};
 const running = async () => {
   const i = await inspect();
   return i ? i.State.Running === true : false;
@@ -157,14 +163,14 @@ async function main() {
   check('镜像不在本机时拒绝升级', absent.status === 400 && /没有镜像/.test(absent.body.error ?? ''),
     `HTTP ${absent.status} ${(absent.body.error ?? '').slice(0, 80)}`);
   check('**被拒之后实例仍在运行**（先检查、后动手）', await running(), await imageOf());
-  check('被拒之后版本没变', (await imageOf()).endsWith(OLD_TAG), await imageOf());
+  check('被拒之后版本没变', await isImage(OLD_TAG), await imageOf());
   check('被拒之后流程还在', await flowsPresent());
 
   // ── 3. 正常升级：跨大版本 4.x → 5.x ───────────
   const ok = await upgrade(NEW_TAG);
   check(`升级 ${OLD_TAG} → ${NEW_TAG}`, ok.status === 200 && ok.body.to === NEW_TAG,
     `HTTP ${ok.status} ${JSON.stringify(ok.body).slice(0, 160)}`);
-  check('容器确实换成了新版本', (await imageOf()).endsWith(NEW_TAG), await imageOf());
+  check('容器确实换成了新版本', await isImage(NEW_TAG), await imageOf());
   check('升级后实例在运行', await running());
 
   await sleep(1000);
@@ -195,7 +201,7 @@ async function main() {
     broken.status === 400 && /已回滚/.test(broken.body.error ?? ''),
     `HTTP ${broken.status} ${(broken.body.error ?? '').slice(0, 120)}`);
   check('**回滚后实例仍在运行**', await running(), await imageOf());
-  check('回滚后版本退回升级前的那个', (await imageOf()).endsWith(NEW_TAG), await imageOf());
+  check('回滚后版本退回升级前的那个', await isImage(NEW_TAG), await imageOf());
   await sleep(1000);
   check('**回滚后流程仍然完好**', await ready() && await flowsPresent());
   check('失败回滚仍保留账号/adminRoot/接入令牌/端口',

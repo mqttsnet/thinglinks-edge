@@ -43,6 +43,10 @@ cd apps/manager && pnpm verify   # full regression, requires a Docker daemon
 `pnpm verify` runs unit tests, typecheck, build, and 11 real-container
 verification passes. All of them must be green before you open a PR.
 
+On native Linux, run it as uid:gid `1000:1000`, the identity the Manager and
+Node-RED run as; the in-process verifiers run Manager code directly and
+refuse other users. Docker Desktop maps file ownership and has no such limit.
+
 ### Commit style
 
 `type(scope): 中文描述` — `feat` / `fix` / `refactor` / `docs` / `build` / `chore` / `perf`.
@@ -108,6 +112,8 @@ cd apps/manager && pnpm verify   # 全量回归，需要 Docker 守护进程
 ```
 
 `pnpm verify` 会跑单元测试、类型检查、构建，以及 11 次真容器验证。提 PR 前必须全绿。
+
+原生 Linux 上请以 uid:gid `1000:1000` 运行，与 Manager 和 Node-RED 的运行身份一致：进程内 verifier 直接跑 Manager 代码，别的用户会被拒绝。Docker Desktop 会映射文件属主，不受此限。
 
 ### 提交风格
 
