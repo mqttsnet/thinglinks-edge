@@ -38,6 +38,8 @@ export type CommandStatus = 'queued' | 'leased' | 'succeeded' | 'failed' | 'reje
 export interface CommandRecord {
     id: string;
     mid: ProtocolMid;
+    /** 云端命令标识；老版本云端不发时为空串 */
+    commandIdentification: string;
     gatewayId: string;
     instanceId: string;
     consumerId: string;

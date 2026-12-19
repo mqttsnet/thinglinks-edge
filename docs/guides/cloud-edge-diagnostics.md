@@ -8,8 +8,8 @@
 
 ## 命令结果关联
 
-Edge 命令回执继续使用原 MQTT `mid`，并在 `dataBody` 增加同值的 `commandIdentification`。Edge 本地命令记录仍以 `mid` 为唯一关联键，未知结果不会自动重执行，回执发布失败会持久重试。
+Cloud 下发命令时在 `dataBody` 带上它为这条命令生成的 `commandIdentification`（与信封 `head.mid` 是两个不同的 ID）。Edge 接受并保存这个字段（数据库 v31 的 `cloud_command.command_identification`），回执的信封继续使用原 MQTT `mid`，`dataBody.commandIdentification` 原样带回 Cloud 下发的值；老版本 Cloud 不发这个字段时，回执退回填同值的 `mid`。除 `commandIdentification` 外，`dataBody` 里未声明的字段仍会被拒绝。Edge 本地命令记录仍以 `mid` 为唯一关联键，未知结果不会自动重执行，回执发布失败会持久重试。
 
 Cloud 消费 `commandResponse` 时必须读取 `dataBody.commandIdentification`，用它更新原命令记录的成功/失败终态；不得为回执新建一条无关联的命令记录，也不能把非零 `errCode` 统一保存为成功。重复回执按原命令幂等处理，未知结果保持未知。
 
-当前 Edge 仓库已完成回执关联字段和本地侧测试；Cloud Java 仓库需要同步实现 `DeviceCommandSaveVO.commandIdentification` 的透传、原命令更新和 `errCode` 状态映射后，才算完成跨云闭环。本地 Cloud 未启动时不把 MQTT 发布确认当作 Cloud 数据库落库确认。
+当前 Edge 仓库已完成下发与回执两侧的关联字段和本地侧测试；Cloud Java 仓库需要同步实现 `DeviceCommandSaveVO.commandIdentification` 的透传、原命令更新和 `errCode` 状态映射后，才算完成跨云闭环。本地 Cloud 未启动时不把 MQTT 发布确认当作 Cloud 数据库落库确认。
