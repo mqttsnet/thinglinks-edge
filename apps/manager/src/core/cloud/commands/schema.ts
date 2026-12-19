@@ -22,3 +22,11 @@ CREATE TABLE IF NOT EXISTS cloud_command (
 CREATE INDEX IF NOT EXISTS idx_command_pending ON cloud_command(instance_id,consumer_id,device_id,service_code,status,created_at);
 CREATE INDEX IF NOT EXISTS idx_command_reply ON cloud_command(gateway_id,reply_pending,completed_at);
 `;
+/**
+ * 云端为每条命令生成的 commandIdentification（与信封 head.mid 是两个不同的雪花 ID）。
+ * 回执原样带回它，云端才能把回执和下发记录配对；老版本云端不发时为空串，回执退回用 mid。
+ * Append unchanged as a database migration.
+ */
+export const COMMAND_IDENTIFICATION_SCHEMA = `
+ALTER TABLE cloud_command ADD COLUMN command_identification TEXT NOT NULL DEFAULT '';
+`;
