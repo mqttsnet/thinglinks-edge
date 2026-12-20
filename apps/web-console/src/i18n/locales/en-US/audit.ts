@@ -68,6 +68,7 @@ const audit: SameShape<typeof zh> = {
     editorAddFlow: 'Add flow in editor',
     editorUpdateFlow: 'Update flow in editor',
     commandReceived: 'Receive cloud command',
+    commandRejected: 'Reject cloud command',
     commandResult: 'Record cloud command result',
     deployFlows: 'Deploy flows',
     alertPolicySave: 'Change alert policy',

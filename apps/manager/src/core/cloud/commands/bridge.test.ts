@@ -424,3 +424,78 @@ test('commandIdentification must be a plain identifier; other undeclared fields 
     }
     finally { await f.bridge.close(); f.db.close(); }
 });
+/**
+ * 命令经 onCommand 进来时没有调用方接收异常：校验不过的命令要留审计，mid 与网关标识可用时回失败回执，不能无声丢弃。
+ */
+function subscribe(f: ReturnType<typeof fixture>): (command: DownlinkCommand) => void {
+    let deliver: (command: DownlinkCommand) => void = () => { };
+    Object.assign(f.cloud, { onCommand: (handler: (command: DownlinkCommand) => void) => { deliver = handler; return () => { }; } });
+    f.bridge.start();
+    return command => deliver(command);
+}
+const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); };
+const rejectedAudits = (f: ReturnType<typeof fixture>) => f.db.prepare("SELECT target,result,detail,source,module FROM audit WHERE action='command-rejected'").all() as { target: string; result: string; detail: string; source: string; module: string }[];
+test('a cloud command refused by validation leaves an audit entry and a failure receipt instead of vanishing', async () => {
+    const f = fixture();
+    try {
+        const deliver = subscribe(f);
+        const command = cloudCommand(f, '480000000000000303', '1998000000000000999');
+        deliver({ ...command, body: { ...(command.body as object), futureField: 1 } });
+        await settle();
+        assert.equal(f.bridge.list().length, 0, '校验不过的命令不入队');
+        const reply = f.replies.at(-1)!;
+        assert.equal(reply.mid, '480000000000000303');
+        assert.equal(reply.gateway, 'gateway');
+        assert.equal(reply.body.errCode, 1);
+        assert.equal(reply.body.commandIdentification, '1998000000000000999');
+        assert.equal(reply.body.deviceIdentification, 'device');
+        assert.equal(reply.body.serviceCode, 'control');
+        assert.match(reply.body.errMsg, /未声明字段：futureField/);
+        const audits = rejectedAudits(f);
+        assert.equal(audits.length, 1);
+        assert.equal(audits[0]!.target, 'device');
+        assert.equal(audits[0]!.result, 'rejected');
+        assert.equal(audits[0]!.source, 'cloud');
+        assert.equal(audits[0]!.module, 'commands');
+        assert.match(audits[0]!.detail, /futureField/);
+    }
+    finally { await f.bridge.close(); f.db.close(); }
+});
+test('a refused command whose commandIdentification is malformed is answered by the envelope mid', async () => {
+    const f = fixture();
+    try {
+        const deliver = subscribe(f);
+        deliver(cloudCommand(f, '480000000000000404', 'has space'));
+        await settle();
+        const reply = f.replies.at(-1)!;
+        assert.equal(String(reply.body.commandIdentification), '480000000000000404');
+        assert.match(reply.body.errMsg, /commandIdentification格式无效/);
+        assert.equal(rejectedAudits(f).length, 1);
+    }
+    finally { await f.bridge.close(); f.db.close(); }
+});
+test('a downlink with an unusable mid is audited but cannot be answered', async () => {
+    const f = fixture();
+    try {
+        const deliver = subscribe(f);
+        deliver({ ...f.command(1), mid: 'not-a-mid' });
+        await settle();
+        assert.equal(f.replies.length, 0);
+        const audits = rejectedAudits(f);
+        assert.equal(audits.length, 1);
+        assert.match(audits[0]!.detail, /mid必须是精确的正Long整数/);
+    }
+    finally { await f.bridge.close(); f.db.close(); }
+});
+test('a valid command delivered through onCommand is queued without a rejection audit', async () => {
+    const f = fixture();
+    try {
+        f.bridge.registerBindings('a', f.binding);
+        const deliver = subscribe(f);
+        deliver(cloudCommand(f, '480000000000000505', '1998000000000000505'));
+        await settle();
+        assert.ok(f.bridge.next('a', { consumerId: 'consumer', nodeId: 'device', serviceCode: 'control' }));
+        assert.equal(rejectedAudits(f).length, 0);
+    }
+    finally { await f.bridge.close(); f.db.close(); }
+});
