@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { DB_MODULE, MANIFEST, describeSql, digest, literalMigrations, parseReleased, problems } from './migrations.mjs';
+import { DB_MODULE, MANIFEST, describeSql, digest, literalMigrations, moduleReader, parseReleased, problems } from './migrations.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const SCRIPT = join(REPO, 'scripts/release/migrations.mjs');
@@ -159,23 +159,73 @@ test('this repository: every released migration is present and unchanged', () =>
   assert.equal(result.status, 0, result.stderr);
 });
 
-test('--compare hashes the MIGRATIONS literal of db.ts and of its compiled db.js alike', () => {
-  // A published image carries dist/core/db.js: the inline entries must hash the same as in the source.
+test('--compare hashes the MIGRATIONS of db.ts and of its compiled db.js alike, schema constants included', () => {
+  // A published image carries dist/core/db.js next to the compiled schema modules it imports: every recorded
+  // entry that parsing can follow, inline, imported or a template of constants, must hash the same as in
+  // the source. v26 is built by running code (a list mapped and joined), so parsing can never confirm it;
+  // --check, which imports db.ts, covers it.
   const ts = createRequire(join(REPO, 'apps/manager/package.json'))('typescript');
-  const source = readFileSync(join(REPO, DB_MODULE), 'utf8');
+  const dbFile = join(REPO, DB_MODULE);
+  const source = readFileSync(dbFile, 'utf8');
   const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext } }).outputText;
   const released = parseReleased(readFileSync(join(REPO, MANIFEST), 'utf8'));
+  const resolveModule = moduleReader(dbFile);
   for (const text of [source, compiled]) {
-    const entries = literalMigrations(text, ts);
-    for (const { version, sha256 } of released) assert.equal(entries[version - 1].sql && digest(entries[version - 1].sql), sha256, `v${version}`);
-    assert.ok(entries.some((entry) => entry.sql === undefined && /_SCHEMA/.test(entry.expression)), 'imported constants are named, not hashed');
+    const entries = literalMigrations(text, ts, { resolveModule });
+    const unfollowed = [];
+    for (const { version, sha256 } of released) {
+      const entry = entries[version - 1];
+      if (entry.sql === undefined) unfollowed.push(version);
+      else assert.equal(digest(entry.sql), sha256, `v${version}`);
+    }
+    assert.deepEqual(unfollowed, [26], 'only migrations built by running code stay unconfirmed');
+    assert.ok(entries.some((entry) => /_SCHEMA/.test(entry.expression ?? '') && entry.from?.startsWith('./')), 'imported constants are followed');
+    const named = literalMigrations(text, ts);
+    assert.ok(named.some((entry) => entry.sql === undefined && /_SCHEMA/.test(entry.expression)), 'without a reader, imported constants are named, not hashed');
   }
-  const ok = spawnSync(process.execPath, [SCRIPT, '--compare', '-'], { input: compiled, encoding: 'utf8', env: { ...process.env, TLE_VERSION_ROOT: '' } });
-  assert.equal(ok.status, 0, ok.stderr);
-  assert.match(ok.stdout, /^v1 {2}[0-9a-f]{64} {2}matches the record \(shipped in 1\.0\.1\)$/m);
+  const read = spawnSync(process.execPath, [SCRIPT, '--compare', dbFile], { encoding: 'utf8', env: { ...process.env, TLE_VERSION_ROOT: '' } });
+  assert.match(read.stdout, /^v1 {2}[0-9a-f]{64} {2}matches the record \(shipped in 1\.0\.1\)$/m);
+  assert.match(read.stdout, /^v16 {2}[0-9a-f]{64} {2}matches the record \(shipped in 1\.0\.1\) \(COMMAND_SCHEMA from \.\/cloud\/commands\/schema\.ts\)$/m);
+  assert.match(read.stdout, /^v24 {2}[0-9a-f]{64} {2}matches the record \(shipped in 1\.0\.2\) \(followed /m);
+  assert.match(read.stdout, /^v26 {2}\?{64} {2}not a literal \(PLATFORM_TENANT_SCHEMA\): cannot confirm the record \(1\.0\.2\)$/m);
+  assert.equal(read.status, 1, 'an entry that cannot be confirmed is not reported as confirmed');
+  assert.doesNotMatch(read.stdout, /DIFFERS|MISSING/);
+
+  // From stdin nothing can be followed: a recorded imported constant cannot be confirmed.
+  const piped = spawnSync(process.execPath, [SCRIPT, '--compare', '-'], { input: compiled, encoding: 'utf8', env: { ...process.env, TLE_VERSION_ROOT: '' } });
+  assert.equal(piped.status, 1);
+  assert.match(piped.stdout, /^v16 {2}\?{64} {2}not a literal \(COMMAND_SCHEMA\): cannot confirm the record \(1\.0\.1\)$/m);
 
   const changed = compiled.replace('CREATE TABLE app_user (', 'CREATE TABLE app_user  (');
   const bad = spawnSync(process.execPath, [SCRIPT, '--compare', '-'], { input: changed, encoding: 'utf8', env: { ...process.env, TLE_VERSION_ROOT: '' } });
   assert.equal(bad.status, 1);
   assert.match(bad.stdout, /^v1 {2}[0-9a-f]{64} {2}DIFFERS from the record/m);
+});
+
+test('literalMigrations follows constants and templates of them through relative imports, never a package or running code', () => {
+  const ts = createRequire(join(REPO, 'apps/manager/package.json'))('typescript');
+  const db = [
+    "import { A_SCHEMA as RENAMED } from './a.js';",
+    "import { PKG_SCHEMA } from 'some-package';",
+    "import { GONE_SCHEMA } from './gone.js';",
+    "import { C_SCHEMA } from './dir/c.js';",
+    'const LOCAL_SCHEMA = `CREATE TABLE local (x)`;',
+    'const parts = [1, 2].map(String).join();',
+    'export const MIGRATIONS = [`CREATE TABLE inline (x)`, RENAMED, LOCAL_SCHEMA, `${RENAMED}\\n${LOCAL_SCHEMA}`, C_SCHEMA,',
+    '  PKG_SCHEMA, GONE_SCHEMA, `A` + `B`, `${parts}`];',
+  ].join('\n');
+  const modules = {
+    './a.js': 'export const A_SCHEMA = `CREATE TABLE a (x)`;\nexport const OTHER = 1;',
+    './dir/c.js': "import { NAME } from '../names.js';\nexport const C_SCHEMA = `CREATE TABLE ${NAME} (x)`;",
+    './names.js': "export const NAME = 'c';",
+  };
+  const requested = [];
+  const entries = literalMigrations(db, ts, { resolveModule: (specifier) => { requested.push(specifier); return modules[specifier]; } });
+  assert.deepEqual(entries.map((entry) => entry.sql), [
+    'CREATE TABLE inline (x)', 'CREATE TABLE a (x)', 'CREATE TABLE local (x)', 'CREATE TABLE a (x)\nCREATE TABLE local (x)',
+    'CREATE TABLE c (x)', undefined, undefined, undefined, undefined,
+  ]);
+  assert.deepEqual(entries.map((entry) => entry.from), [undefined, './a.js', 'db', 'db', './dir/c.js', undefined, undefined, undefined, undefined]);
+  assert.deepEqual([...new Set(requested)].sort(), ['./a.js', './dir/c.js', './gone.js', './names.js'], 'package imports are never read');
+  assert.deepEqual(entries.slice(5).map((entry) => entry.expression), ['PKG_SCHEMA', 'GONE_SCHEMA', '`A` + `B`', '`${parts}`']);
 });
