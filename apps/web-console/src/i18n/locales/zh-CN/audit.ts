@@ -66,6 +66,7 @@ const audit = {
     editorAddFlow: '编辑器新增流程',
     editorUpdateFlow: '编辑器修改流程',
     commandReceived: '接收 Cloud 命令',
+    commandRejected: '拒绝 Cloud 命令',
     commandResult: '记录 Cloud 命令结果',
     deployFlows: '部署流程',
     alertPolicySave: '修改告警策略',
