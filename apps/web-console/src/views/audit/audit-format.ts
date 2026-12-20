@@ -28,7 +28,7 @@ const actions: Record<string, Key> = {
   'create-instance': 'audit.actions.createInstance', 'remove-instance': 'audit.actions.removeInstance', 'cloud-config': 'audit.actions.cloudConfig', 'template-apply': 'audit.actions.templateApply',
   'editor.post.flows': 'audit.actions.editorDeployFlows', 'editor.post.inject': 'audit.actions.editorInject', 'editor.post.nodes': 'audit.actions.editorInstallNodes',
   'editor.delete.nodes': 'audit.actions.editorRemoveNodes', 'editor.post.flow': 'audit.actions.editorAddFlow', 'editor.put.flow': 'audit.actions.editorUpdateFlow',
-  'command-received': 'audit.actions.commandReceived', 'command-result': 'audit.actions.commandResult',
+  'command-received': 'audit.actions.commandReceived', 'command-rejected': 'audit.actions.commandRejected', 'command-result': 'audit.actions.commandResult',
   'agent-token-create': 'audit.actions.agentTokenCreate', 'agent-token-revoke': 'audit.actions.agentTokenRevoke',
   'mcp.initialize': 'audit.actions.mcpInitialize', 'mcp.discover': 'audit.actions.mcpDiscover', 'mcp.tools/call': 'audit.actions.mcpToolCall',
   'mcp.resources/read': 'audit.actions.mcpResourceRead', 'mcp.auth-rejected': 'audit.actions.mcpAuthRejected',
