@@ -128,7 +128,9 @@ users' databases from the code: change the schema with a new migration instead. 
 when a recorded migration changes or disappears; the ones after the last recorded line may still
 change until the release that records them. *prepare* refuses to publish while any is unrecorded.
 `node scripts/release/migrations.mjs --compare <file>` checks another build's `db.ts`, or the
-`dist/core/db.js` of an image, against the record.
+`dist/core/db.js` of an image, against the record, by parsing only. Copy the image's whole
+`dist/core` so the schema constants `db.js` imports can be followed; a migration built by running
+code (v26) is reported as unconfirmed and makes the comparison fail, so check that one by hand.
 
 Write **both** changelog files under `changelogs/`:
 
@@ -240,7 +242,9 @@ cd apps/manager && pnpm verify   # 全量回归，需要 Docker 守护进程
 库里只存跑过几条迁移，原地改掉一条已发布的迁移，现场库就会悄无声息地与代码分叉：改结构一律追加新迁移。
 登记过的迁移被改动或删掉时 `pnpm test` 即红；最后一条登记之后的迁移在登记它的那一版之前仍可修改。
 有未登记的迁移时 *prepare* 拒绝发布。`node scripts/release/migrations.mjs --compare <文件>`
-可把别的构建的 `db.ts`、或镜像里的 `dist/core/db.js` 与登记逐条比对。
+可把别的构建的 `db.ts`、或镜像里的 `dist/core/db.js` 与登记逐条比对（只解析、不执行）。
+请把镜像里整个 `dist/core` 拷出来，`db.js` 导入的结构常量才能跟进比对；靠执行代码生成的迁移（v26）
+会报“无法确认”并让比对失败，需人工核对。
 
 `changelogs/` 下**两份都要写**：
 
