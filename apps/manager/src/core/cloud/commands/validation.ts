@@ -68,13 +68,16 @@ export function validateDownlink(command: DownlinkCommand) {
     code(command.gatewayId, 'gatewayId');
     boundedJson(command.body);
     const b = object(command.body, '命令');
-    keys(b, ['deviceIdentification', 'productIdentification', 'msgType', 'serviceCode', 'cmd', 'params', 'versionNo']);
+    // commandIdentification：云端为每条命令生成的关联标识（CommandIssueRequestParam），回执原样带回；老版本云端不发
+    keys(b, ['deviceIdentification', 'productIdentification', 'msgType', 'serviceCode', 'cmd', 'params', 'versionNo', 'commandIdentification']);
     if (b.msgType !== 'cloudReq')
         throw new CommandError('命令msgType必须是cloudReq');
     if (b.productIdentification !== undefined)
         code(b.productIdentification, 'productIdentification');
     if (b.versionNo !== undefined)
         code(b.versionNo, 'versionNo');
+    if (b.commandIdentification !== undefined)
+        code(b.commandIdentification, 'commandIdentification');
     const params = object(b.params, 'params');
     for (const [key, value] of Object.entries(params)) {
         code(key, '命令参数');
@@ -83,7 +86,7 @@ export function validateDownlink(command: DownlinkCommand) {
         if (typeof value === 'string' && value.length > 2048)
             throw new CommandError('命令参数长度超过上限');
     }
-    return { deviceId: code(b.deviceIdentification, 'deviceIdentification'), serviceCode: code(b.serviceCode, 'serviceCode'), cmd: code(b.cmd, 'cmd'), params, productIdentification: typeof b.productIdentification === 'string' ? b.productIdentification : '', versionNo: typeof b.versionNo === 'string' ? b.versionNo : '' };
+    return { deviceId: code(b.deviceIdentification, 'deviceIdentification'), serviceCode: code(b.serviceCode, 'serviceCode'), cmd: code(b.cmd, 'cmd'), params, productIdentification: typeof b.productIdentification === 'string' ? b.productIdentification : '', versionNo: typeof b.versionNo === 'string' ? b.versionNo : '', commandIdentification: typeof b.commandIdentification === 'string' ? b.commandIdentification : '' };
 }
 export function validateResult(value: unknown): CommandResultInput {
     const b = object(value);

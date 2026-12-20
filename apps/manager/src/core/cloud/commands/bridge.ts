@@ -2,7 +2,7 @@ import { DeviceIdentities } from '../../edge/device-identity.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { recordAudit, type Db } from '../../db.ts';
 import type { DownlinkCommand } from '../gateway.ts';
-import { midKey, normalizeMid } from '../mid.ts';
+import { midKey, normalizeMid, type ProtocolMid } from '../mid.ts';
 import { validateModelCommand } from './model-validation.ts';
 import { COMMAND_SCHEMA } from './schema.ts';
 import { validateBindingBatch, validateDownlink, validatePoll, validateResult } from './validation.ts';
@@ -38,6 +38,7 @@ interface Row {
     reply_pending: number;
     reply_attempts: number;
     reply_error: string;
+    command_identification: string;
 }
 interface Binding {
     instance_id: string;
@@ -48,7 +49,9 @@ interface Binding {
     last_seen: number;
 }
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
-const toRecord = (row: Row): CommandRecord => ({ id: row.id, mid: normalizeMid(row.mid), gatewayId: row.gateway_id, instanceId: row.instance_id, consumerId: row.consumer_id, deviceIdentification: row.device_id, serviceCode: row.service_code, cmd: row.cmd, params: JSON.parse(row.params_json), status: row.status, result: row.result_json ? JSON.parse(row.result_json) : null, error: row.error, createdAt: new Date(row.created_at).toISOString(), completedAt: row.completed_at === null ? null : new Date(row.completed_at).toISOString(), replyPending: row.reply_pending === 1, replyAttempts: row.reply_attempts, replyError: row.reply_error, modelChecked: row.model_checked === 1 });
+const toRecord = (row: Row): CommandRecord => ({ id: row.id, mid: normalizeMid(row.mid), commandIdentification: row.command_identification, gatewayId: row.gateway_id, instanceId: row.instance_id, consumerId: row.consumer_id, deviceIdentification: row.device_id, serviceCode: row.service_code, cmd: row.cmd, params: JSON.parse(row.params_json), status: row.status, result: row.result_json ? JSON.parse(row.result_json) : null, error: row.error, createdAt: new Date(row.created_at).toISOString(), completedAt: row.completed_at === null ? null : new Date(row.completed_at).toISOString(), replyPending: row.reply_pending === 1, replyAttempts: row.reply_attempts, replyError: row.reply_error, modelChecked: row.model_checked === 1 });
+/** 回执里的 commandIdentification：云端发了就原样带回（云端按它配对下发记录），老版本云端不发时退回信封 mid。 */
+const correlation = (commandIdentification: string, mid: ProtocolMid): ProtocolMid => commandIdentification || normalizeMid(mid);
 /** Durable at-most-once dispatch. Only receipts are retried; uncertain device actions are never re-leased. */
 export class CommandBridge {
     readonly #db: Db;
@@ -173,8 +176,8 @@ export class CommandBridge {
             if (!error && this.#count('pending') >= this.#limits.maxPending)
                 error = '命令等待队列已满，未执行';
             const commandId = randomUUID();
-            this.#db.prepare(`INSERT INTO cloud_command(id,gateway_id,mid,instance_id,consumer_id,device_id,service_code,cmd,params_json,status,error,created_at,completed_at,queue_deadline,reply_pending,product_id,version_no,model_checked)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(commandId, command.gatewayId, mid, binding?.instance_id ?? '', binding?.consumer_id ?? '', body.deviceId, body.serviceCode, body.cmd, JSON.stringify(body.params), error ? 'rejected' : 'queued', error, now, error ? now : null, now + this.#limits.queueMs, error ? 1 : 0, body.productIdentification, body.versionNo, modelChecked ? 1 : 0);
+            this.#db.prepare(`INSERT INTO cloud_command(id,gateway_id,mid,instance_id,consumer_id,device_id,service_code,cmd,params_json,status,error,created_at,completed_at,queue_deadline,reply_pending,product_id,version_no,model_checked,command_identification)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(commandId, command.gatewayId, mid, binding?.instance_id ?? '', binding?.consumer_id ?? '', body.deviceId, body.serviceCode, body.cmd, JSON.stringify(body.params), error ? 'rejected' : 'queued', error, now, error ? now : null, now + this.#limits.queueMs, error ? 1 : 0, body.productIdentification, body.versionNo, modelChecked ? 1 : 0, body.commandIdentification);
             recordAudit(this.#db, { actor: 'cloud', source: 'cloud', module: 'commands', action: 'command-received',
                 operationId: commandId, instanceId: binding?.instance_id ?? '', target: body.deviceId,
                 result: error ? 'rejected' : 'queued', detail: JSON.stringify({ gatewayId: command.gatewayId, mid,
@@ -184,7 +187,7 @@ export class CommandBridge {
         })();
         if (retired) {
             // Bounded retention is not perpetual exact deduplication. Older unseen mids fail closed.
-            await this.#cloud.publishCommandResponse(command.mid, { deviceIdentification: body.deviceId, msgType: 'deviceRsp', serviceCode: body.serviceCode, cmd: body.cmd, errCode: 1, params: {}, errMsg: 'mid已超出去重结果保留窗口，拒绝重新执行' }, command.gatewayId).catch(() => { });
+            await this.#cloud.publishCommandResponse(command.mid, { commandIdentification: correlation(body.commandIdentification, command.mid), deviceIdentification: body.deviceId, msgType: 'deviceRsp', serviceCode: body.serviceCode, cmd: body.cmd, errCode: 1, params: {}, errMsg: 'mid已超出去重结果保留窗口，拒绝重新执行' }, command.gatewayId).catch(() => { });
         }
         await this.#flushReplies();
     }
@@ -307,7 +310,7 @@ export class CommandBridge {
         for (const row of rows) {
             this.#db.prepare('UPDATE cloud_command SET reply_attempts=reply_attempts+1 WHERE id=?').run(row.id);
             try {
-                await this.#cloud.publishCommandResponse(normalizeMid(row.mid), { commandIdentification: normalizeMid(row.mid), deviceIdentification: row.device_id, msgType: 'deviceRsp', serviceCode: row.service_code, cmd: row.cmd, errCode: row.status === 'succeeded' ? 0 : 1, params: row.result_json ? JSON.parse(row.result_json) : {}, errMsg: row.error }, row.gateway_id);
+                await this.#cloud.publishCommandResponse(normalizeMid(row.mid), { commandIdentification: correlation(row.command_identification, row.mid), deviceIdentification: row.device_id, msgType: 'deviceRsp', serviceCode: row.service_code, cmd: row.cmd, errCode: row.status === 'succeeded' ? 0 : 1, params: row.result_json ? JSON.parse(row.result_json) : {}, errMsg: row.error }, row.gateway_id);
                 this.#db.prepare("UPDATE cloud_command SET reply_pending=0,reply_error='' WHERE id=?").run(row.id);
             }
             catch (error) {
