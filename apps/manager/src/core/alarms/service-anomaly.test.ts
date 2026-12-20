@@ -201,7 +201,7 @@ test('v30 rebuilds the rule table without losing rules, alarm state or events', 
     db.prepare(`INSERT INTO point_alarm_event(id,incident_id,rule_id,rule_name,instance_id,node_id,service_code,tag_id,severity,phase,message,value,actor,occurred_at,webhook)
       VALUES ('e1','inc-1','aaaaaaaaaaaaaaaa','压力','line-a','pump-1','default','p','critical','triggered','压力：高于 1.6','2','',5,'none')`).run();
 
-    assert.equal(migrate(db), 30);
+    assert.equal(migrate(db), 31);
     assert.deepEqual(db.prepare('SELECT id, kind, threshold, revision, sensitivity, detectors FROM point_rule').all(),
       [{ id: 'aaaaaaaaaaaaaaaa', kind: 'threshold', threshold: 1.6, revision: 3, sensitivity: null, detectors: null }]);
     assert.deepEqual(db.prepare('SELECT rule_id, active, incident_id, last_value FROM point_alarm_state').all(),

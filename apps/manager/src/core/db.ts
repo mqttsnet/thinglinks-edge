@@ -9,7 +9,7 @@ import { PROTOCOL_DIAGNOSTIC_SCHEMA } from './protocols/diagnostics/schema.ts';
 import Database from 'better-sqlite3';
 import { closeSync, constants, fsyncSync, mkdirSync, openSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { COMMAND_SCHEMA } from './cloud/commands/schema.ts';
+import { COMMAND_IDENTIFICATION_SCHEMA, COMMAND_SCHEMA } from './cloud/commands/schema.ts';
 import { PRESENCE_SCHEMA } from './cloud/presence/schema.ts';
 import { DEVICE_IDENTITY_SCHEMA } from './edge/device-identity.ts';
 import { PRESENCE_OBSERVERS_SCHEMA } from './edge/presence-observers/schema.ts';
@@ -496,6 +496,8 @@ export const MIGRATIONS: readonly string[] = [
   DEVICE_IDENTITY_SCHEMA,
   // v30 — 点位异常检测：规则类型 anomaly、学到的基线、事件里的异常说明
   ANOMALY_SCHEMA,
+  // v31 — 云端命令标识：回执原样带回 commandIdentification，云端据此配对下发记录
+  COMMAND_IDENTIFICATION_SCHEMA,
 ];
 /** 本程序认识的最高数据库结构版本 */
 export const SCHEMA_VERSION = MIGRATIONS.length;

@@ -349,3 +349,78 @@ test('a device code owned by another instance cannot be declared, so its command
         assert.throws(() => bridge.registerBindings('a', { ...binding, nodeId: 'valve' }), /已归属其他实例/);
     } finally { db.close(); }
 });
+/**
+ * 云端下发的命令体就是 CommandIssueRequestParam：除了 7 个业务字段，还带云端为每条命令生成的
+ * commandIdentification（雪花 ID，和信封 head.mid 不是同一个值）。云端按它把回执和下发记录配对，
+ * 所以回执必须原样带回它；老版本云端不发这个字段时，才退回用 mid。
+ */
+function cloudCommand(f: ReturnType<typeof fixture>, mid: ProtocolMid, commandIdentification: unknown): DownlinkCommand {
+    const command = f.command(mid);
+    return { ...command, body: { ...(command.body as object), commandIdentification } };
+}
+test('a cloud command carrying commandIdentification is queued and its receipt echoes that id, not the envelope mid', async () => {
+    const f = fixture();
+    try {
+        f.bridge.registerBindings('a', f.binding);
+        await f.bridge.receive(cloudCommand(f, '480000000000000101', '1998000000000000777'));
+        const lease = f.bridge.next('a', { consumerId: 'consumer', nodeId: 'device', serviceCode: 'control' });
+        assert.ok(lease, '带 commandIdentification 的命令必须入队，不能被当作未声明字段丢弃');
+        await f.bridge.complete('a', lease.id, { leaseToken: lease.leaseToken, ok: true, result: { value: 5 } });
+        const reply = f.replies.at(-1)!;
+        assert.equal(reply.mid, '480000000000000101');
+        assert.equal(reply.body.commandIdentification, '1998000000000000777');
+        assert.equal(reply.body.errCode, 0);
+        assert.equal(f.bridge.list()[0]?.commandIdentification, '1998000000000000777');
+    }
+    finally { await f.bridge.close(); f.db.close(); }
+});
+test('a cloud command rejected before execution still answers with the cloud commandIdentification', async () => {
+    const f = fixture();
+    try {
+        await f.bridge.receive(cloudCommand(f, 7, '1998000000000000888'));
+        const reply = f.replies.at(-1)!;
+        assert.equal(reply.body.errCode, 1);
+        assert.equal(reply.body.commandIdentification, '1998000000000000888');
+        assert.equal(f.bridge.list()[0]?.status, 'rejected');
+    }
+    finally { await f.bridge.close(); f.db.close(); }
+});
+test('a mid outside the retained dedup window is refused with the cloud commandIdentification', async () => {
+    const f = fixture({ maxResults: 1 });
+    try {
+        f.bridge.registerBindings('a', f.binding);
+        for (const [mid, id] of [['100', 'c-100'], ['101', 'c-101']] as const) {
+            await f.bridge.receive(cloudCommand(f, mid, id));
+            const lease = f.bridge.next('a', { consumerId: 'consumer', nodeId: 'device', serviceCode: 'control' })!;
+            await f.bridge.complete('a', lease.id, { leaseToken: lease.leaseToken, ok: true });
+        }
+        await f.bridge.receive(cloudCommand(f, '100', 'c-100-again'));
+        assert.match(f.replies.at(-1)!.body.errMsg, /保留窗口/);
+        assert.equal(f.replies.at(-1)!.body.commandIdentification, 'c-100-again');
+    }
+    finally { await f.bridge.close(); f.db.close(); }
+});
+test('without commandIdentification (older cloud) receipts keep correlating by the envelope mid', async () => {
+    const f = fixture();
+    try {
+        f.bridge.registerBindings('a', f.binding);
+        await f.bridge.receive(f.command('480000000000000202'));
+        const lease = f.bridge.next('a', { consumerId: 'consumer', nodeId: 'device', serviceCode: 'control' })!;
+        await f.bridge.complete('a', lease.id, { leaseToken: lease.leaseToken, ok: true });
+        assert.equal(f.replies.at(-1)!.body.commandIdentification, '480000000000000202');
+        assert.equal(f.bridge.list()[0]?.commandIdentification, '');
+    }
+    finally { await f.bridge.close(); f.db.close(); }
+});
+test('commandIdentification must be a plain identifier; other undeclared fields are still refused', async () => {
+    const f = fixture();
+    try {
+        f.bridge.registerBindings('a', f.binding);
+        for (const bad of [12345, '', 'has space', 'x'.repeat(129), { id: 1 }])
+            await assert.rejects(() => f.bridge.receive(cloudCommand(f, 9, bad)), /commandIdentification/);
+        const command = cloudCommand(f, 10, 'c-10');
+        await assert.rejects(() => f.bridge.receive({ ...command, body: { ...(command.body as object), extra: 1 } }), /未声明字段：extra/);
+        assert.equal(f.bridge.list().length, 0);
+    }
+    finally { await f.bridge.close(); f.db.close(); }
+});

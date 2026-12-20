@@ -20,3 +20,29 @@ v2  fd9e2c84cca415b0057cba43ebc9b1d7e41c12a8151bc85554d08324e19767b8  1.0.1  cre
 v3  ab9324b1beb44f4219011725c6c095d9216a41523f2da312f714d559fcad0ad6  1.0.1  creates instance_grant; alters app_user
 v4  909217e14180440b5d274fa51519eb8aa1372b47a5cec5e88448f8e49e1f4c6d  1.0.1  creates cloud_config
 v5  ed75b3a3002bf0dfeb78c97a93bb6dfc4c761b7094f4e9b1aa53d8b619173630  1.0.1  alters cloud_config (TLS material)
+v6  114cb7f29152af7553ff46cf81736ae55c71210fd2fa3a6176a59559abe583d8  1.0.1  creates flow_template
+v7  a8bf1140f6b916003832f46496f44a93fb3df23cc04d03865c31a6c2a907a531  1.0.1  alters cloud_config
+v8  572f4c42cb8043ad31bb1082c0f7e31f84c6534bb7b5c72c5d671e3b5a519b04  1.0.1  creates system_setting, recovery_code; alters app_user; writes rows
+v9  0ded1f2e3582c7eef4a9e310155ad251d4686a1cf66af0635af125e128fb4438  1.0.1  creates cloud_outage
+v10  1704490e7a89592ac6d5c1d64e327c75441e599d75035da0453a306df5a09b1e  1.0.1  creates node_catalog
+v11  b870a1ea9e798f5824298ec59aa40b2ad29fb6855a756a95e1de418ecdb0e986  1.0.1  creates field_value_history; alters field_tag
+v12  1103ad479f6ca23662bbb35fe19c5fa88a71d9d816ae5b7ec279a28949aa636d  1.0.1  creates npm_source
+v13  aa781d690acf44cd303d025e74a3492f435847ae3bfabdfbe637032407e13fe5  1.0.1  creates instance_node_migration; alters instance
+v14  b52f0a5832353e2ca7966879c1a5d7745c652c9435dffac4c83dcc5dd7c154d7  1.0.1  alters flow_template
+v15  fbcbbb773e19a07761ee55a523461c5b718b12f68f5313d5cdbaad05d29a65d8  1.0.1  alters flow_template
+v16  e46eaf50abbca7e68bfb99ce8d09ce611f7c3d9a5ae8e433091ba00f9b9a06e7  1.0.1  creates cloud_command_binding, cloud_command_gateway, cloud_command
+v17  d75fc3d375a66095fe67b225572cf05d594a2c111293f2c8b2ea7e2863b8af80  1.0.1  creates cloud_presence
+v18  2c0385299086da70ea4ac4c0068b5e079433b4e575c869c2525826ab2cba7b39  1.0.2  creates editor_origin
+v19  2dd613cb9dafc85c6566fc7b5c127591e47b38068dc7fce23984eecdf48e58bd  1.0.2  creates protocol_diagnostic
+v20  8a2bf407f7873bffa179c5fcb0a06a48aba037aed8d39adf1cb0ed7504266870  1.0.2  creates presence_observer_device, presence_observer, presence_observer_run
+v21  cdc0fcb1c5e6f1718e32b80becb08ddb5525e4abb337b10606e65789e1224998  1.0.2  creates field_tag_v21; alters field_tag_v21, field_value_history; drops field_tag; writes rows
+v22  52b8d6807e07a4868c133cbd9a6fa14b9909cc44ea429bb89bc67ef01ac2dc95  1.0.2  creates device_http_binding, device_http_nonce, device_http_rate
+v23  db4fc3c27555e8bb61331e766cda3495e2fbeed4319e08215884d9d7aeef0e50  1.0.2  alters device_http_binding
+v24  9881852eb6f4634226f1e48df67bd2b981ec30f9c9c5f023c4cf49f908062827  1.0.2  creates system_data_policy, system_alert_config, system_alert_state, system_alert_restart, system_alert_event, system_alert_health; writes rows
+v25  0fc7ea5a13d3a931e2eefc4b25369ee5572c36e6373261a385322375c49cc203  1.0.2  creates audit_operation, audit_policy; alters audit; writes rows
+v26  ffc250eedc6a1b78ba6e9f537b1952065084f9cb2540872e52aa3b37c42a3669  1.0.2  creates platform_tenant, platform_tenant_bootstrap; writes rows
+v27  1d0a007e4260c65760f17c8d8cbb95043e548ff8839fb36dd5ce61dcf2f27d53  1.0.2  creates agent_token
+v28  c2a10e3ab29ca384ae93f6ffa8c9f5f6a67d8a832798848a9d1186efcc210b90  1.0.2  creates point_rule, point_alarm_state, point_alarm_event, alarm_webhook; writes rows
+v29  f965a12f048763ec14846d558e585ce9dff176d0a9578f531978f7649a5fdd60  1.0.2  creates device_identity; writes rows
+v30  4fb25f0e63ac0b190fa1aa449578573738fa1b0be508613a173d5ddb3c49d0d8  1.0.2  creates point_rule, point_alarm_state, point_baseline; alters point_rule, point_alarm_state, point_alarm_event; drops point_alarm_state_v29, point_rule_v29; writes rows
+v31  db616cb89636df4dcbb6a333662400f7740743ee3b089ad89d2002e86fc6adad  1.0.2  alters cloud_command

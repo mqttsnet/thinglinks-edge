@@ -17,12 +17,14 @@
  * nothing needs installing and no dependency code runs, so the Release prepare job, which holds the Docker
  * Hub login and installs nothing, can run --all, and CI with node_modules reads the same strings.
  * --compare parses instead of importing (with the workspace's typescript), so it can read a file taken
- * out of a published image without running it; entries that are not literals are named, not hashed.
+ * out of a published image without running it. Given a file, an entry that names a schema constant is
+ * followed into the module it is imported from, next to that file (copy the image's whole dist/core);
+ * from stdin, or when that module is not there, the entry is named, not hashed.
  */
 import { createHash } from 'node:crypto';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { createRequire, isBuiltin, registerHooks } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import console from 'node:console';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -104,9 +106,54 @@ export function describeSql(sql) {
   return parts.join('; ') || 'see db.ts';
 }
 
-/** The MIGRATIONS array of a db.ts or compiled db.js source text, parsed, never run. */
-export function literalMigrations(source, ts) {
-  const file = ts.createSourceFile('db.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+const isLiteral = (ts, node) => ts.isNoSubstitutionTemplateLiteral(node) || ts.isStringLiteral(node);
+const FOLLOW_DEPTH = 6;
+
+/** The initializer of the top-level `const name = ...` in `file`, or undefined. */
+function constantInitializer(ts, file, name) {
+  for (const statement of file.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name) && declaration.name.text === name) return declaration.initializer;
+    }
+  }
+  return undefined;
+}
+
+/** The module specifier and exported name `local` is imported under in `file`, or undefined. */
+function importOf(ts, file, local) {
+  for (const statement of file.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (!bindings || !ts.isNamedImports(bindings)) continue;
+    for (const element of bindings.elements) {
+      if (element.name.text === local) {
+        return { specifier: statement.moduleSpecifier.text, name: (element.propertyName ?? element.name).text };
+      }
+    }
+  }
+  return undefined;
+}
+
+/** `specifier`, imported by the module at `from` (relative to db.ts; undefined is db.ts itself), relative to db.ts. */
+function relativeToDb(from, specifier) {
+  if (from === undefined) return specifier;
+  const joined = posix.join(posix.dirname(from), specifier);
+  return joined.startsWith('.') ? joined : `./${joined}`;
+}
+
+/**
+ * The MIGRATIONS array of a db.ts or compiled db.js source text, parsed, never run.
+ *
+ * An entry that names a constant (`COMMAND_SCHEMA`), or is a template of such constants, is followed to the
+ * string it holds: in the same file or, given `resolveModule(specifier)` returning the text of a module
+ * relative to db.ts, through relative imports. Those modules are parsed too, never run, and npm packages are
+ * never read. Entries built by running code (`list.map(...).join(...)`) cannot be followed: they are named,
+ * not hashed.
+ */
+export function literalMigrations(source, ts, { resolveModule } = {}) {
+  const parse = (name, text) => ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const file = parse('db.ts', source);
   let array;
   const visit = (node) => {
     if (array) return;
@@ -116,9 +163,65 @@ export function literalMigrations(source, ts) {
   };
   visit(file);
   if (!array) throw new Error('no `MIGRATIONS = [...]` array in the given source');
-  return array.elements.map((element) => (ts.isNoSubstitutionTemplateLiteral(element) || ts.isStringLiteral(element)
-    ? { sql: element.text }
-    : { expression: element.getText(file).replace(/\s+/g, ' ').slice(0, 60) }));
+  const modules = new Map();
+  const moduleAt = (path) => {
+    if (!modules.has(path)) {
+      const text = resolveModule?.(path);
+      modules.set(path, text === undefined ? undefined : parse(path, text));
+    }
+    return modules.get(path);
+  };
+  // The string `node` evaluates to in `context` (`{ file, path }`), or undefined when that needs running code.
+  const value = (context, node, depth) => {
+    if (depth > FOLLOW_DEPTH) return undefined;
+    if (isLiteral(ts, node)) return node.text;
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression?.(node)) {
+      return value(context, node.expression, depth);
+    }
+    if (ts.isTemplateExpression(node)) {
+      let text = node.head.text;
+      for (const span of node.templateSpans) {
+        const part = value(context, span.expression, depth + 1);
+        if (part === undefined) return undefined;
+        text += part + span.literal.text;
+      }
+      return text;
+    }
+    if (!ts.isIdentifier(node)) return undefined;
+    const initializer = constantInitializer(ts, context.file, node.text);
+    if (initializer) return value(context, initializer, depth + 1);
+    const imported = importOf(ts, context.file, node.text);
+    if (!imported || !/^\.\.?\//.test(imported.specifier)) return undefined;
+    const path = relativeToDb(context.path, imported.specifier);
+    const target = moduleAt(path);
+    if (!target) return undefined;
+    const exported = constantInitializer(ts, target, imported.name);
+    return exported ? value({ file: target, path }, exported, depth + 1) : undefined;
+  };
+  return array.elements.map((element) => {
+    if (isLiteral(ts, element)) return { sql: element.text };
+    const expression = element.getText(file).replace(/\s+/g, ' ').slice(0, 60);
+    const sql = value({ file, path: undefined }, element, 0);
+    if (sql === undefined) return { expression };
+    const imported = ts.isIdentifier(element) ? importOf(ts, file, element.text) : undefined;
+    return { sql, expression, from: imported ? imported.specifier : 'db' };
+  });
+}
+
+/**
+ * Reads the relative imports of `dbFile` from disk, for literalMigrations: the specifier as written, then with
+ * .ts and .js swapped, because sources import `./x.ts` and the build emits `./x.js`.
+ */
+export function moduleReader(dbFile) {
+  const base = dirname(resolve(dbFile));
+  return (specifier) => {
+    const candidates = [specifier, specifier.replace(/\.ts$/, '.js'), specifier.replace(/\.js$/, '.ts')];
+    for (const candidate of new Set(candidates)) {
+      const path = resolve(base, candidate);
+      if (existsSync(path)) return readFileSync(path, 'utf8');
+    }
+    return undefined;
+  };
 }
 
 /** MIGRATIONS from db.ts under `root`, with npm packages stubbed out. */
@@ -157,14 +260,14 @@ function summary(released, migrations) {
   return `migrations: ${done}${rest}`;
 }
 
-function compare(source, root, released, migrations) {
+function compare(source, root, released, migrations, resolveModule) {
   let ts;
   try {
     ts = createRequire(join(root, 'apps/manager/package.json'))('typescript');
   } catch {
     throw new Error('--compare parses with the workspace typescript: run `pnpm install --frozen-lockfile` first');
   }
-  const entries = literalMigrations(source, ts);
+  const entries = literalMigrations(source, ts, { resolveModule });
   const byVersion = new Map(released.map((entry) => [entry.version, entry]));
   let failures = 0;
   const extra = [];
@@ -193,7 +296,8 @@ function compare(source, root, released, migrations) {
       extra.push(v);
       status = `not recorded; ${current === undefined ? 'not in the current MIGRATIONS' : digest(current) === hash ? 'same as the current MIGRATIONS' : 'DIFFERS from the current MIGRATIONS'}`;
     }
-    console.log(`v${v}  ${hash}  ${status}`);
+    const followed = entry.from === undefined ? '' : entry.from === 'db' ? ` (followed ${entry.expression})` : ` (${entry.expression} from ${entry.from})`;
+    console.log(`v${v}  ${hash}  ${status}${followed}`);
   }
   console.log(`compare: the given file has ${entries.length} migrations; ${released.length - failures} of ${released.length} recorded ones confirmed`);
   if (extra.length > 0) {
@@ -226,7 +330,8 @@ async function main(argv, env) {
   };
 
   if (command === '--compare') {
-    return compare(readFileSync(value === '-' ? 0 : value, 'utf8'), root, released, migrations);
+    return compare(readFileSync(value === '-' ? 0 : value, 'utf8'), root, released, migrations,
+      value === '-' ? undefined : moduleReader(value));
   }
   if (command === '--record') {
     const current = packageVersion(root);
