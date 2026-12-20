@@ -5,7 +5,7 @@ import type { DownlinkCommand } from '../gateway.ts';
 import { midKey, normalizeMid, type ProtocolMid } from '../mid.ts';
 import { validateModelCommand } from './model-validation.ts';
 import { COMMAND_SCHEMA } from './schema.ts';
-import { validateBindingBatch, validateDownlink, validatePoll, validateResult } from './validation.ts';
+import { code, validateBindingBatch, validateDownlink, validatePoll, validateResult } from './validation.ts';
 import { CommandError, type CommandCloud, type CommandLimits, type CommandRecord, type CommandStatus, type LeasedCommand } from './types.ts';
 const DEFAULT_LIMITS: CommandLimits = { maxPending: 1000, maxResults: 1000, maxBindings: 1000, maxGateways: 32, bindingTtlMs: 60000, queueMs: 60000, leaseMs: 30000 };
 const COUNT_QUERIES = {
@@ -52,6 +52,8 @@ const digest = (token: string) => createHash('sha256').update(token).digest('hex
 const toRecord = (row: Row): CommandRecord => ({ id: row.id, mid: normalizeMid(row.mid), commandIdentification: row.command_identification, gatewayId: row.gateway_id, instanceId: row.instance_id, consumerId: row.consumer_id, deviceIdentification: row.device_id, serviceCode: row.service_code, cmd: row.cmd, params: JSON.parse(row.params_json), status: row.status, result: row.result_json ? JSON.parse(row.result_json) : null, error: row.error, createdAt: new Date(row.created_at).toISOString(), completedAt: row.completed_at === null ? null : new Date(row.completed_at).toISOString(), replyPending: row.reply_pending === 1, replyAttempts: row.reply_attempts, replyError: row.reply_error, modelChecked: row.model_checked === 1 });
 /** 回执里的 commandIdentification：云端发了就原样带回（云端按它配对下发记录），老版本云端不发时退回信封 mid。 */
 const correlation = (commandIdentification: string, mid: ProtocolMid): ProtocolMid => commandIdentification || normalizeMid(mid);
+/** 取未通过校验的命令里的标识字段：只认普通标识，其余当缺省，不把原值写进审计或回执 */
+const plainCode = (value: unknown): string => { try { return code(value, ''); } catch { return ''; } };
 /** Durable at-most-once dispatch. Only receipts are retried; uncertain device actions are never re-leased. */
 export class CommandBridge {
     readonly #db: Db;
@@ -83,7 +85,7 @@ export class CommandBridge {
     start(): void {
         if (this.#timer)
             return;
-        this.#unsubscribers = [this.#cloud.onCommand(command => { void this.receive(command).catch(() => { }); }), this.#cloud.onStateChange(state => { if (state === 'online')
+        this.#unsubscribers = [this.#cloud.onCommand(command => { void this.#accept(command); }), this.#cloud.onStateChange(state => { if (state === 'online')
                 void this.tick().catch(() => { }); })];
         this.#timer = setInterval(() => { void this.tick().catch(() => { }); }, 1000);
         this.#timer.unref();
@@ -190,6 +192,35 @@ export class CommandBridge {
             await this.#cloud.publishCommandResponse(command.mid, { commandIdentification: correlation(body.commandIdentification, command.mid), deviceIdentification: body.deviceId, msgType: 'deviceRsp', serviceCode: body.serviceCode, cmd: body.cmd, errCode: 1, params: {}, errMsg: 'mid已超出去重结果保留窗口，拒绝重新执行' }, command.gatewayId).catch(() => { });
         }
         await this.#flushReplies();
+    }
+    /**
+     * 云端命令入口。CommandError 都在命令入库前抛出：命令没进队列、也没下发设备，
+     * 这里是它唯一留痕的地方，所以写一条审计，并在 mid 与网关标识可用时回失败回执，云端那条下发记录才不会一直悬着。
+     * 其他异常发生时命令状态未知，只记审计不回执，避免和已入队命令的回执冲突。
+     */
+    async #accept(command: DownlinkCommand): Promise<void> {
+        try {
+            await this.receive(command);
+            return;
+        } catch (error) {
+            const rejected = error instanceof CommandError;
+            const body = command.body && typeof command.body === 'object' && !Array.isArray(command.body)
+                ? command.body as Record<string, unknown> : {};
+            const deviceId = plainCode(body.deviceIdentification), gatewayId = plainCode(command.gatewayId);
+            let mid = '';
+            try { mid = midKey(command.mid); } catch { /* mid 不合格时无法回执，只记审计 */ }
+            const reason = (rejected ? error.message : `处理命令时出错（${(error as Error)?.name ?? 'Error'}），命令状态未知`).slice(0, 256);
+            try {
+                recordAudit(this.#db, { actor: 'cloud', source: 'cloud', module: 'commands', action: 'command-rejected',
+                    target: deviceId, result: rejected ? 'rejected' : 'error', detail: JSON.stringify({ gatewayId, mid, reason,
+                        note: rejected ? '命令未入队，未下发设备' : '命令状态未知' }) });
+            } catch { /* 审计库不可用时不再抛出，事件回调里没有调用方能处理 */ }
+            if (!rejected || !mid || !gatewayId)
+                return;
+            await this.#cloud.publishCommandResponse(command.mid, { commandIdentification: correlation(plainCode(body.commandIdentification), command.mid),
+                deviceIdentification: deviceId, msgType: 'deviceRsp', serviceCode: plainCode(body.serviceCode), cmd: plainCode(body.cmd),
+                errCode: 1, params: {}, errMsg: `Edge 拒绝执行：${reason}` }, gatewayId).catch(() => { });
+        }
     }
     next(instanceId: string, input: unknown): LeasedCommand | null {
         const poll = validatePoll(input);
