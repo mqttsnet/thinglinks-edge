@@ -249,15 +249,18 @@ export class FieldRegistry {
    */
   recordBuffered(instanceId: string, values: (TagValueInput & { at: string })[]): number {
     assertId(instanceId, 'instanceId');
-    const key = 'instance_id = ? AND node_id = ? AND service_code = ? AND tag_id = ?';
     const upsertTag = this.db.prepare(
       `INSERT INTO field_tag (instance_id, node_id, service_code, tag_id) VALUES (?, ?, ?, ?)
        ON CONFLICT(instance_id, node_id, service_code, tag_id) DO NOTHING`,
     );
     const setNewer = this.db.prepare(
-      `UPDATE field_tag SET last_value = ?, quality = ?, last_at = ? WHERE ${key} AND (last_at IS NULL OR last_at < ?)`,
+      `UPDATE field_tag SET last_value = ?, quality = ?, last_at = ?
+        WHERE instance_id = ? AND node_id = ? AND service_code = ? AND tag_id = ? AND (last_at IS NULL OR last_at < ?)`,
     );
-    const markHist = this.db.prepare(`UPDATE field_tag SET hist_at = ? WHERE ${key} AND (hist_at IS NULL OR hist_at < ?)`);
+    const markHist = this.db.prepare(
+      `UPDATE field_tag SET hist_at = ?
+        WHERE instance_id = ? AND node_id = ? AND service_code = ? AND tag_id = ? AND (hist_at IS NULL OR hist_at < ?)`,
+    );
     const seen = this.db.prepare(
       'UPDATE field_device SET last_seen = ? WHERE instance_id = ? AND node_id = ? AND (last_seen IS NULL OR last_seen < ?)',
     );
