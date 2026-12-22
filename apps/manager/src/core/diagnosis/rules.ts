@@ -9,8 +9,9 @@
  *
  * 规则清单与修复说明同步写在 docs/guides/diagnosis.md。
  */
-import { text, type Evidence, type Finding, type Rule, type Scope, type Text } from './engine.ts';
-import type { DiagnosisFacts, InstanceFacts } from './facts.ts';
+import { text, type Confidence, type Evidence, type Finding, type Rule, type Scope, type Text } from './engine.ts';
+import { isPushDevice } from './device-probe.ts';
+import type { DiagnosisFacts, InstanceFacts, OfflineDevice } from './facts.ts';
 
 const GUIDE = 'docs/guides/diagnosis.md';
 const ISOLATION = 'docs/guides/instance-isolation.md';
@@ -178,6 +179,27 @@ export function fieldErrors(log: string[] | null): Map<FieldClass, string[]> {
     if (hit) out.set(hit.key, [...(out.get(hit.key) ?? []), line]);
   }
   return out;
+}
+
+/** 设备回了话才会有的错误：地址连得上时，只有这几类还能说明原因 */
+const ANSWERED = new Set<FieldClass>(['s7-access', 'opcua-cert', 'modbus-address', 'address']);
+/** Modbus 节点读取失败只写这一行，具体原因在流程的 catch 节点里：说明流程在采集，看不出为什么失败 */
+const MODBUS_FAILING = /Modbus Failure On State activated/;
+
+type OfflineKind = 'stopped' | 'refused' | 'unreachable' | 'dns' | 'reachable' | 'log' | 'push' | 'failing' | 'idle' | 'unknown';
+/**
+ * 一台离线设备属于哪种情况。先看采集节点在不在运行，再看地址通不通，最后才看日志：
+ * 模板流程的采集错误不进实例日志，「日志里没有错误」不能说明流程没有采集。
+ */
+function offlineKind(device: OfflineDevice, top: FieldClass | undefined, modbusFailing: boolean): OfflineKind {
+  if (device.collector === 'stopped') return 'stopped';
+  const outcome = device.probe?.outcome;
+  if (outcome !== undefined && outcome !== 'reachable') return outcome;
+  if (isPushDevice(device.protocol, device.address)) return 'push';
+  if (top !== undefined && (outcome === undefined || ANSWERED.has(top))) return 'log';
+  const collecting = device.collector === 'running' || top !== undefined || (modbusFailing && /^modbus/i.test(device.protocol));
+  if (outcome === 'reachable') return collecting ? 'reachable' : 'idle';
+  return collecting ? 'failing' : 'unknown';
 }
 
 /** 已被其它规则认领的日志行，不再算进「其它错误」 */
@@ -820,7 +842,6 @@ export const RULES: readonly Rule<DiagnosisFacts>[] = [
       const errors = fieldErrors(i.log);
       const ranked = [...errors].sort((a, b) => b[1].length - a[1].length);
       const top = ranked[0]?.[0];
-      const ids = list(i.devices.offline);
       const causes: Record<FieldClass, [Text, Text[]]> = {
         timeout: [text('设备不应答（超时）：IP、端口、站号/单元号不对，或者 Modbus 串口服务器的帧格式（TCP / RTU over TCP）选错了。', 'Devices do not answer (timeouts): wrong IP, port or unit ID, or the wrong framing for a Modbus serial server (TCP vs RTU over TCP).'),
           [text('用「协议试读」对一台离线设备做单点读取，确认地址、端口和站号。', 'Use the protocol trial read on one offline device to confirm address, port and unit ID.'),
@@ -840,21 +861,88 @@ export const RULES: readonly Rule<DiagnosisFacts>[] = [
         'opcua-cert': [text('OPC UA 服务器不信任网关的证书，或安全策略不匹配。', 'The OPC UA server does not trust the gateway certificate, or the security policy does not match.'),
           [text('在 OPC UA 服务器上把网关证书移到受信任列表，并核对安全策略和模式。', 'Move the gateway certificate to the trusted list on the OPC UA server and check the security policy and mode.')]],
       };
-      const [cause, steps] = top ? causes[top] : [
-        text('这些设备没有新数据，日志里也没有采集错误：可能流程里没有采集它们，或者采集节点被禁用了。', 'These devices have no new data and the log shows no collection errors: the flows may not collect them, or the collecting nodes are disabled.'),
-        [text('在编辑器里确认这些设备的采集流程已启用并已部署。', 'Make sure the collecting flows for these devices are enabled and deployed in the editor.')],
-      ];
-      return [finding({
-        ruleId: 'field-devices-unreachable', category: 'field', severity: 'warning', confidence: top ? 'medium' : 'low', scope: instanceScope(i),
-        title: text(`${i.devices.offline.length} 台现场设备离线`, `${i.devices.offline.length} field devices are offline`),
-        cause,
-        evidence: [
-          { text: text(`离线设备：${ids}`, `Offline devices: ${ids}`) },
-          ...ranked.slice(0, 2).map(([key, lines]) => ({ text: text(`${lines.length} 条采集错误（${key}）`, `${lines.length} collection errors (${key})`), excerpt: excerpt(lines, 2) })),
-        ],
-        steps,
-        docs: PROTOCOLS,
-      })];
+      const modbusLines = matching(i.log, MODBUS_FAILING).filter(isProblemLine);
+      const groups = new Map<OfflineKind, OfflineDevice[]>();
+      for (const device of i.devices.offline) {
+        const kind = offlineKind(device, top, modbusLines.length > 0);
+        groups.set(kind, [...(groups.get(kind) ?? []), device]);
+      }
+      const checkFlow = text('在编辑器里确认这些设备的采集流程和节点已启用，改动已部署。', 'Make sure the collecting flows and nodes for these devices are enabled and the changes are deployed in the editor.');
+      const trialRead = text('用「协议试读」对一台离线设备做单点读取，会直接给出失败原因。', 'Use the protocol trial read on one offline device; it shows the reason for the failure.');
+      interface Verdict { confidence: Confidence; suffix?: Text; cause: Text; steps: Text[] }
+      const verdicts: Record<Exclude<OfflineKind, 'log'>, Verdict> = {
+        stopped: {
+          confidence: 'medium', suffix: text('采集没有在运行', 'collection is not running'),
+          cause: text('没有运行中的采集节点在上报这些设备：流程或采集节点被停用、删除，或者改完后没有部署。', 'No running collector reports these devices: the flow or its collecting nodes were disabled, deleted, or not deployed after a change.'),
+          steps: [checkFlow, text('流程已启用却仍然这样时，查看实例日志里有没有访问 Manager 失败的错误。', 'If the flow is enabled and this remains, look in the instance log for failed requests to the Manager.')],
+        },
+        unreachable: {
+          confidence: 'high', suffix: text('设备地址连不上', 'device address unreachable'),
+          cause: text('设备的地址没有应答：设备断电或断网，网关到设备的网络不通，或者 IP 地址不对。', 'The device address does not answer: the device is powered off or disconnected, the network between gateway and device is down, or the IP address is wrong.'),
+          steps: [text('先检查设备电源、网线和交换机。', 'Check the device power, network cable and switch first.'),
+            text('核对流程里填的 IP 和端口与设备实际设置一致。', 'Check that the IP and port in the flow match the device settings.'),
+            text('设备正常时，确认网关的现场网卡与设备在同一网段或有路由；处理后可用本页「连通性探测」复查。', 'If the device is fine, make sure the gateway field interface shares a subnet or has a route to it; then check again with Connectivity probe on this page.')],
+        },
+        refused: {
+          confidence: 'high', suffix: text('端口拒绝连接', 'connection refused'),
+          cause: text('设备的 IP 有应答，但端口拒绝连接：协议服务没有开启或正在重启，端口不对，或者这个 IP 现在属于另一台设备。', 'The IP answers but refuses the port: the protocol service is off or restarting, the port is wrong, or the IP now belongs to another device.'),
+          steps: [...causes.refused[1], text('设备设置没有问题时，确认这个 IP 没有被另一台设备占用。', 'If the device settings are correct, make sure no other device is using this IP.')],
+        },
+        dns: { confidence: 'medium', suffix: text('主机名解析不出', 'host name does not resolve'), cause: causes.dns[0], steps: causes.dns[1] },
+        reachable: {
+          confidence: 'medium', suffix: text('地址连得上，但读不到数据', 'reachable but not readable'),
+          cause: text('流程在采集，设备的地址和端口也连得上，但读不到数据：站号、协议或帧格式不对，设备的连接数已占满，或者设备刚刚恢复。', 'The flow is collecting and the address accepts connections, but no data comes back: wrong unit ID, protocol or framing, all device connections in use, or the device has only just recovered.'),
+          steps: [text('设备刚恢复时，等一个采集周期后再运行一次诊断。', 'If the device has just recovered, wait one collection cycle and run the diagnosis again.'), trialRead,
+            text('关掉同时连接这台设备的其他软件（如调试工具、上位机）：不少设备只允许少量连接。', 'Close other software connected to the device, such as test tools or SCADA: many devices allow only a few connections.')],
+        },
+        push: {
+          confidence: 'medium', suffix: text('没有收到设备上报', 'no reports received'),
+          cause: text('这些设备主动上报数据，网关没有收到新数据：设备断电或断网，设备里填的上报地址、端口或主题不对，或者端口没有对外开放。', 'These devices report on their own and the gateway received nothing new: they are off or disconnected, their target address, port or topic is wrong, or the port is not open.'),
+          steps: [text('检查设备电源和网络，核对设备里填的上报地址、端口、路径或主题。', 'Check the device power and network, and the target address, port, path or topic set on the device.'),
+            text('设备直接连实例端口时，确认实例的端口映射和宿主防火墙已放行；经 MQTT 上报时，确认 Broker 在运行。', 'For devices that connect to an instance port, make sure the port mapping and host firewall allow it; for MQTT, make sure the broker is running.'), checkFlow],
+        },
+        failing: {
+          confidence: 'medium', suffix: text('采集在运行，但读不到数据', 'collection runs but reads nothing'),
+          cause: text('流程在采集，但读不到这些设备：设备断电或断网，或者地址、站号等参数不对。这些地址没有做 TCP 探测（UDP 协议、本机地址或经代理访问的地址不适用，或离线地址太多）。', 'The flow is collecting but cannot read these devices: they are off or disconnected, or the address, unit ID or other parameters are wrong. These addresses were not probed over TCP (not applicable to UDP protocols, local or proxied addresses, or too many are offline).'),
+          steps: [text('先检查设备电源和网络。', 'Check the device power and network first.'), trialRead],
+        },
+        idle: {
+          confidence: 'low', suffix: text('地址连得上，但没有新数据', 'reachable but no new data'),
+          cause: text('设备的地址和端口连得上，日志里也没有采集错误：流程可能没有采集它们，或者错误只显示在编辑器的调试栏里。', 'The address accepts connections and the log shows no collection errors: the flows may not collect these devices, or the errors only appear in the editor debug sidebar.'),
+          steps: [checkFlow, text('打开编辑器右侧的调试栏，看有没有读取失败的消息。', 'Open the debug sidebar in the editor and look for failed reads.'), trialRead],
+        },
+        unknown: {
+          confidence: 'low',
+          cause: text('这些设备没有新数据，现有信息不足以判断原因：设备可能断电或断网，地址参数可能不对，流程也可能没有采集它们。', 'These devices have no new data and there is not enough information to tell why: they may be off or disconnected, the address may be wrong, or the flows may not collect them.'),
+          steps: [text('先检查设备电源和网络，再用本页「连通性探测」或「协议试读」确认设备能不能连上。', 'Check the device power and network first, then use Connectivity probe on this page or the protocol trial read to see whether the device can be reached.'), checkFlow],
+        },
+      };
+      return [...groups].map(([kind, devices]) => {
+        const verdict: Verdict = kind === 'log' ? { confidence: 'medium', cause: causes[top!][0], steps: causes[top!][1] } : verdicts[kind];
+        const { confidence, suffix, cause, steps } = verdict;
+        const n = devices.length;
+        const probed = devices.filter((d) => d.probe !== null);
+        const modbus = modbusLines.length > 0 && kind !== 'stopped' && kind !== 'push' && devices.some((d) => /^modbus/i.test(d.protocol));
+        return finding({
+          ruleId: 'field-devices-unreachable', category: 'field', severity: 'warning', confidence, scope: instanceScope(i),
+          title: text(`${n} 台现场设备离线${suffix ? `：${suffix.zh}` : ''}`, `${n === 1 ? '1 field device is' : `${n} field devices are`} offline${suffix ? `: ${suffix.en}` : ''}`),
+          cause,
+          evidence: [
+            { text: text(`离线设备：${list(devices.map((d) => d.nodeId))}`, `Offline devices: ${list(devices.map((d) => d.nodeId))}`) },
+            // 地址放摘录里：只有健康读取范围的调用方（MCP）看不到设备地址
+            ...(probed.length ? [{
+              text: text(`从 Manager 连接了 ${probed.length} 台设备的地址，结果如下`, `Connections from the Manager to device addresses (${probed.length}), with these results`),
+              excerpt: probed.slice(0, 6).map((d) => `${d.nodeId} ${d.probe!.target} ${d.probe!.error ?? 'OK'}`).join('\n'),
+            }] : []),
+            ...(kind !== 'push' && kind !== 'stopped' && devices.every((d) => d.collector === 'running')
+              ? [{ text: text('采集流程在运行，上报的状态是离线', 'The collecting flow is running and reports the devices as offline') }] : []),
+            ...(kind === 'log' ? ranked.slice(0, 2).map(([key, lines]) => ({ text: text(`${lines.length} 条采集错误（${key}）`, `${lines.length} collection errors (${key})`), excerpt: excerpt(lines, 2) })) : []),
+            ...(modbus ? [{ text: text(`${modbusLines.length} 条 Modbus 读取失败记录`, `Modbus read failures in the log: ${modbusLines.length}`), excerpt: excerpt(modbusLines, 1) }] : []),
+          ],
+          steps,
+          docs: PROTOCOLS,
+        });
+      });
     }),
   },
   {

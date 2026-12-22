@@ -14,10 +14,25 @@ import type { HostStats } from '../health/host-stats.ts';
 import type { InstanceHealth } from '../health/probes.ts';
 import type { InstanceView } from '../instance/service.ts';
 import type { SpoolMetrics } from '../spool/spool.ts';
+import { deviceEndpoint, probeOutcome, type DeviceEndpoint, type ProbeOutcome } from './device-probe.ts';
 import { text, type Gap } from './engine.ts';
 
 /** 每个实例读多少行日志：够看一次启动全过程，又不至于让诊断变慢 */
 export const LOG_TAIL = 500;
+/** 每个实例最多探测多少个不同的设备地址：同时发起，整体只多等一次超时 */
+export const MAX_DEVICE_PROBES = 20;
+
+/** 采集节点是否还在运行：stopped 是停用、删除或没部署；unknown 是流程里没有采集状态节点（自己搭的流程） */
+export type CollectorState = 'running' | 'stopped' | 'unknown';
+
+export interface OfflineDevice {
+  nodeId: string;
+  protocol: string;
+  address: string;
+  collector: CollectorState;
+  /** 从 Manager 连接设备地址的结果；没有测或测不出为 null */
+  probe: { target: string; outcome: ProbeOutcome; error: string | null } | null;
+}
 
 export interface InstanceFacts {
   id: string;
@@ -32,7 +47,7 @@ export interface InstanceFacts {
   log: string[] | null;
   /** 日志是否从容器启动起就完整（行数没到上限） */
   logComplete: boolean;
-  devices: { total: number; offline: string[]; unknown: number };
+  devices: { total: number; offline: OfflineDevice[]; unknown: number };
   /** 需要人工处理的节点迁移 */
   migration: { phase: string; error: string } | null;
 }
@@ -71,7 +86,11 @@ export interface FactSource {
   spool: () => Promise<SpoolMetrics | null>;
   activeAlerts: () => string[];
   identityConflicts: () => IdentityConflict[];
-  devices: (instanceId: string) => Array<{ nodeId: string; presence: 'online' | 'offline' | 'unknown' }>;
+  devices: (instanceId: string) => Array<{
+    nodeId: string; presence: 'online' | 'offline' | 'unknown'; protocol: string; address: string; collector: CollectorState;
+  }>;
+  /** 对设备地址做一次 TCP 连接：连得上返回 null，连不上返回错误码 */
+  deviceProbe?: (endpoint: DeviceEndpoint) => Promise<string | null>;
   migrations: () => Array<{ instanceId: string; phase: string; error: string }>;
   proxy: () => { configured: boolean; missingNoProxy: string[] };
   /** 没配代理返回 null */
@@ -85,6 +104,29 @@ export interface CollectOptions {
   instanceId?: string;
   /** 调用方能看到的实例 */
   visible: (instanceId: string) => boolean;
+}
+
+/** 实例没在运行时设备必然离线，采集节点停了时原因已经清楚，这两种都不去连设备 */
+async function offlineDevices(source: FactSource, running: boolean, devices: ReturnType<FactSource['devices']>): Promise<OfflineDevice[]> {
+  const proxied = source.proxy().configured;
+  const offline = devices.filter((d) => d.presence === 'offline').map((d) => {
+    const endpoint = running && d.collector !== 'stopped' ? deviceEndpoint(d.protocol, d.address, proxied) : null;
+    return { device: d, endpoint, target: endpoint ? `${endpoint.host}:${endpoint.port}` : '' };
+  });
+  const results = new Map<string, OfflineDevice['probe']>();
+  if (source.deviceProbe) {
+    const probe = source.deviceProbe;
+    // 同一串口服务器下的多台设备共用一个地址，只连一次
+    const targets = new Map(offline.flatMap((o) => (o.endpoint ? [[o.target, o.endpoint] as const] : [])));
+    await Promise.all([...targets].slice(0, MAX_DEVICE_PROBES).map(async ([target, endpoint]) => {
+      const error = await probe(endpoint).catch(() => undefined);
+      const outcome = error === undefined ? null : probeOutcome(error);
+      if (error !== undefined && outcome !== null) results.set(target, { target, outcome, error });
+    }));
+  }
+  return offline.map(({ device: d, target }) => ({
+    nodeId: d.nodeId, protocol: d.protocol, address: d.address, collector: d.collector, probe: results.get(target) ?? null,
+  }));
 }
 
 const MANUAL_MIGRATION = new Set(['manual_required', 'rolled_back_dirty']);
@@ -117,7 +159,7 @@ export async function collectFacts(source: FactSource, options: CollectOptions):
       health, log, logComplete: log !== null && log.length < LOG_TAIL,
       devices: {
         total: devices.length,
-        offline: devices.filter((d) => d.presence === 'offline').map((d) => d.nodeId),
+        offline: await offlineDevices(source, view.running, devices),
         unknown: devices.filter((d) => d.presence === 'unknown').length,
       },
       migration: migration ? { phase: migration.phase, error: migration.error } : null,

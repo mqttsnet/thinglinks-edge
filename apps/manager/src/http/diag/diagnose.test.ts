@@ -6,6 +6,8 @@ import { openDb } from '../../core/db.ts';
 import { AuthService } from '../../core/auth/service.ts';
 import { deriveKey } from '../../core/auth/crypto.ts';
 import { UserRepo } from '../../core/auth/user-repo.ts';
+import { PresenceObservers } from '../../core/edge/presence-observers/index.ts';
+import { FieldRegistry } from '../../core/edge/registry.ts';
 import { ProxySessionRegistry } from '../../core/instance/proxy-session-registry.ts';
 import { createContext, type ServerDeps } from '../context.ts';
 import { registerDiagnose } from './diagnose.ts';
@@ -93,4 +95,23 @@ test('the report is cut to the caller’s instances, localised, and its log exce
   assert.equal((await f.post(f.admin, { instanceId: 'zz' })).statusCode, 404);
   const one = (await f.post(f.admin, { instanceId: 'a' })).json();
   assert.equal(one.checked.instances, 1);
+});
+
+test('an offline device whose collector still runs is not reported as a missing flow', async (t) => {
+  const f = await fixture(); t.after(f.close);
+  const registry = new FieldRegistry(f.db); const observers = new PresenceObservers(f.db);
+  for (const nodeId of ['failing', 'removed']) {
+    const scope = { instanceId: 'a', nodeId, observerId: `presence-${nodeId}` };
+    // UDP 协议：测试里不对外发起连接
+    registry.upsertDevice('a', { nodeId, name: nodeId, protocol: 'snmp', address: '192.0.2.10:161' });
+    const run = observers.activate(scope, { runNonce: 'run', ticket: observers.challenge(scope, 'run').ticket });
+    observers.accept(scope, { kind: 'status', online: false, runNonce: 'run', generation: run.generation, sequence: 1 });
+    if (nodeId === 'removed') observers.retireObserver(scope);
+  }
+  const report = (await f.post(f.admin, { instanceId: 'a' })).json();
+  const field = report.findings.filter((x: { ruleId: string }) => x.ruleId === 'field-devices-unreachable');
+  assert.deepEqual(field.map((x: { title: string; evidence: Array<{ text: string }> }) => [x.title, x.evidence[0]!.text]), [
+    ['1 台现场设备离线：采集在运行，但读不到数据', '离线设备：failing'],
+    ['1 台现场设备离线：采集没有在运行', '离线设备：removed'],
+  ]);
 });

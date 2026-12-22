@@ -224,6 +224,11 @@ export class PresenceObservers {
   hasObservers(instanceId: string, nodeId: string): boolean {
     return !!this.db.prepare('SELECT 1 FROM presence_observer_device WHERE instance_id=? AND node_id=?').get(instanceId, nodeId);
   }
+  /** Whether a collector of this device still runs: active and renewing its lease. A failing one keeps renewing. */
+  hasLiveObserver(instanceId: string, nodeId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM presence_observer WHERE instance_id=? AND node_id=? AND lifecycle='active' AND lease_expires_at>?")
+      .get(instanceId, nodeId, this.now());
+  }
   aggregate(instanceId: string, nodeId: string): boolean | undefined {
     const device = this.db.prepare('SELECT blocked_unknown FROM presence_observer_device WHERE instance_id=? AND node_id=?').get(instanceId, nodeId) as { blocked_unknown: number } | undefined;
     if (!device) return undefined;

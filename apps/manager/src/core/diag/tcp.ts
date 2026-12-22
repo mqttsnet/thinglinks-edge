@@ -37,7 +37,7 @@ export function tcpProbe(
       const remoteAddress = socket.remoteAddress;
       done(remoteAddress ? { ok: true, remoteAddress } : { ok: true });
     });
-    socket.once('timeout', () => done({ ok: false, error: `连接超时（${timeoutMs}ms）` }));
-    socket.once('error', (e: Error) => done({ ok: false, error: e.message }));
+    socket.once('timeout', () => done({ ok: false, error: `连接超时（${timeoutMs}ms）`, code: 'ETIMEDOUT' }));
+    socket.once('error', (e: NodeJS.ErrnoException) => done({ ok: false, error: e.message, ...(e.code ? { code: e.code } : {}) }));
   });
 }

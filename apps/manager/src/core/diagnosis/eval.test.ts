@@ -9,13 +9,21 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { diagnose } from './engine.ts';
 import { RULES } from './rules.ts';
-import type { DiagnosisFacts } from './facts.ts';
+import type { DiagnosisFacts, OfflineDevice } from './facts.ts';
 import { MIN, ago, bootLog, cloudDown, facts, health, instance, nr } from './diagnosis.fixtures.ts';
 
 interface Scenario { name: string; facts: DiagnosisFacts; expect: string | string[]; cause?: RegExp }
 
 const chatter = (n: number) => Array.from({ length: n }, (_, i) => nr('info', `[modbus-read:PLC-1] poll ${i}`));
-const offline = (ids: string[]) => ({ total: ids.length + 2, offline: ids, unknown: 0 });
+/** 默认是自己搭的流程：没有采集状态节点，也没有能探测的地址 */
+const offline = (ids: string[], over: Partial<OfflineDevice> = {}) => ({
+  total: ids.length + 2, unknown: 0,
+  offline: ids.map((nodeId): OfflineDevice => ({ nodeId, protocol: '', address: '', collector: 'unknown', probe: null, ...over })),
+});
+const modbus = (over: Partial<OfflineDevice> = {}): Partial<OfflineDevice> => ({ protocol: 'modbus-tcp', address: '192.0.2.10:502', collector: 'running', ...over });
+const probe = (outcome: NonNullable<OfflineDevice['probe']>['outcome'], error: string | null, target = '192.0.2.10:502') => ({ probe: { target, outcome, error } });
+/** 真实实例日志：读取失败每轮只写这一行，超时、拒绝连接等原因都不在日志里 */
+const modbusFailing = (n = 6) => Array.from({ length: n }, () => nr('warn', '[modbus-flex-getter:读取寄存器] Modbus Failure On State activated Get More About It By Logging'));
 const killedInstall = (module: string) => [
   ...bootLog(), nr('info', `Installing module: ${module}, version: 0.2.355`),
   nr('warn', `Installation of module ${module} failed:`), nr('warn', '------------------------------------------'),
@@ -309,6 +317,36 @@ const SCENARIOS: Scenario[] = [
     name: 'S7 没开 PUT/GET',
     expect: 'field-devices-unreachable', cause: /PUT\/GET/,
     facts: facts({ instances: [instance('line-a', { devices: offline(['plc-1']), log: [...bootLog(), nr('error', '[s7 endpoint:plc] Area [132] DB [1] Addr [0] Len [4]: "Accessing the object not allowed"')] })] }),
+  },
+  {
+    name: 'Modbus 设备断电，日志里只有笼统的读取失败',
+    expect: 'field-devices-unreachable', cause: /断电或断网/,
+    facts: facts({ instances: [instance('line-a', { devices: offline(['meter-1'], modbus(probe('unreachable', 'ETIMEDOUT'))), log: [...bootLog(), ...modbusFailing()] })] }),
+  },
+  {
+    name: 'Modbus 设备拒绝连接，日志里没有任何错误',
+    expect: 'field-devices-unreachable', cause: /端口拒绝连接/,
+    facts: facts({ instances: [instance('line-a', { devices: offline(['meter-1'], modbus(probe('refused', 'ECONNREFUSED'))) })] }),
+  },
+  {
+    name: 'Modbus 地址连得上但站号不对',
+    expect: 'field-devices-unreachable', cause: /站号、协议或帧格式不对/,
+    facts: facts({ instances: [instance('line-a', { devices: offline(['meter-1'], modbus(probe('reachable', null))), log: [...bootLog(), ...modbusFailing()] })] }),
+  },
+  {
+    name: '采集流程被停用，设备本身正常',
+    expect: 'field-devices-unreachable', cause: /停用、删除，或者改完后没有部署/,
+    facts: facts({ instances: [instance('line-a', { devices: offline(['meter-1'], modbus({ collector: 'stopped' })) })] }),
+  },
+  {
+    name: 'SNMP（UDP）设备断电，不能用 TCP 探测',
+    expect: 'field-devices-unreachable', cause: /流程在采集，但读不到/,
+    facts: facts({ instances: [instance('line-a', { devices: offline(['ups-1'], { protocol: 'snmp', address: '192.0.2.20:161', collector: 'running' }) })] }),
+  },
+  {
+    name: '主动上报的设备没有数据',
+    expect: 'field-devices-unreachable', cause: /主动上报/,
+    facts: facts({ instances: [instance('line-a', { devices: offline(['rtu-1'], { protocol: 'hj212', address: ':9003', collector: 'running' }) })] }),
   },
   {
     name: '两个独立问题：云域名错 + 实例 OOM',
