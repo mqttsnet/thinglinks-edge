@@ -24,6 +24,8 @@ export interface TcpResult {
   /** 实际连到的地址，双栈环境下用于确认走的是 v4 还是 v6 */
   remoteAddress?: string;
   error?: string;
+  /** 失败时的错误码（ECONNREFUSED、ETIMEDOUT…），供程序判断；error 是给人看的 */
+  code?: string;
 }
 
 export interface ClockResult {

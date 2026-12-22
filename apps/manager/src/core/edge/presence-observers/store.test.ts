@@ -98,6 +98,22 @@ test('stopping an instance fences all previous requests; restart handshake needs
   } finally { f.db.close(); }
 });
 
+test('a failing collector still counts as running; stopping, retiring or a lapsed lease does not', () => {
+  const f = fixture(); try {
+    assert.equal(f.observers.hasLiveObserver('i', 'device'), false);
+    const run = activate(f.observers);
+    f.observers.accept(scope, offline('run-a', run.generation, 1));
+    assert.equal(f.observers.aggregate('i', 'device'), false);
+    assert.equal(f.observers.hasLiveObserver('i', 'device'), true, '读取失败的采集节点仍在续约');
+    f.time(run.leaseExpiresAt);
+    assert.equal(f.observers.hasLiveObserver('i', 'device'), false);
+    f.observers.renew(scope, { runNonce: 'run-a', generation: run.generation });
+    assert.equal(f.observers.hasLiveObserver('i', 'device'), true);
+    f.observers.retireObserver(scope);
+    assert.equal(f.observers.hasLiveObserver('i', 'device'), false);
+  } finally { f.db.close(); }
+});
+
 test('failure or invalid async sample commit does not advance observer sequence', () => {
   const f = fixture(); try {
     const run = activate(f.observers);

@@ -8,6 +8,7 @@ import type { FastifyInstance } from 'fastify';
 import { recordAudit } from '../../core/db.ts';
 import { readClock } from '../../core/diag/ntp.ts';
 import { redact } from '../../core/diag/redact.ts';
+import { tcpProbe } from '../../core/diag/tcp.ts';
 import { runDiagnosis } from '../../core/diagnosis/run.ts';
 import type { FactSource } from '../../core/diagnosis/facts.ts';
 import { FieldRegistry } from '../../core/edge/registry.ts';
@@ -15,6 +16,9 @@ import { missingInternalNoProxy, probeProxyEndpoint, proxyConfigured, readProxyS
 import { internalRouteInstalled } from '../../core/proxy-route.ts';
 import type { HttpContext } from '../context.ts';
 import { collectSecrets } from './secrets.ts';
+
+/** 与代理端点的探测同一个上限：局域网设备两秒内没有握手，就当连不上 */
+const DEVICE_PROBE_TIMEOUT_MS = 2_000;
 
 export function diagnosisSource(ctx: HttpContext): FactSource {
   const { db, service, cloud, spool, deviceIdentities, presenceObservers } = ctx;
@@ -31,10 +35,20 @@ export function diagnosisSource(ctx: HttpContext): FactSource {
     activeAlerts: () => (db.prepare('SELECT key FROM system_alert_state WHERE active = 1').all() as Array<{ key: string }>).map((r) => r.key),
     identityConflicts: () => deviceIdentities?.conflicts() ?? [],
     devices: (instanceId) => new FieldRegistry(db).devices(instanceId).map((d) => {
-      if (!presenceObservers.hasObservers(d.instanceId, d.nodeId)) return { nodeId: d.nodeId, presence: d.online ? 'online' as const : d.lastSeen === null ? 'unknown' as const : 'offline' as const };
+      const device = { nodeId: d.nodeId, protocol: d.protocol, address: d.address };
+      if (!presenceObservers.hasObservers(d.instanceId, d.nodeId)) {
+        return { ...device, collector: 'unknown' as const, presence: d.online ? 'online' as const : d.lastSeen === null ? 'unknown' as const : 'offline' as const };
+      }
       const state = presenceObservers.aggregate(d.instanceId, d.nodeId);
-      return { nodeId: d.nodeId, presence: state === undefined ? 'unknown' as const : state ? 'online' as const : 'offline' as const };
+      return {
+        ...device, collector: presenceObservers.hasLiveObserver(d.instanceId, d.nodeId) ? 'running' as const : 'stopped' as const,
+        presence: state === undefined ? 'unknown' as const : state ? 'online' as const : 'offline' as const,
+      };
     }),
+    deviceProbe: async ({ host, port }) => {
+      const result = await tcpProbe(host, port, DEVICE_PROBE_TIMEOUT_MS);
+      return result.ok ? null : result.code ?? 'UNKNOWN';
+    },
     migrations: () => (db.prepare('SELECT instance_id, phase, error FROM instance_node_migration').all() as Array<{ instance_id: string; phase: string; error: string }>)
       .map((r) => ({ instanceId: r.instance_id, phase: r.phase, error: r.error })),
     proxy: () => {

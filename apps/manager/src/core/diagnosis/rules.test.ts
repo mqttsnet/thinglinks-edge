@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fieldErrors, flowStart, installCause, installFailures, missingTypes } from './rules.ts';
-import { bootLog, health, instance, nr } from './diagnosis.fixtures.ts';
+import { diagnose } from './engine.ts';
+import type { OfflineDevice } from './facts.ts';
+import { RULES, fieldErrors, flowStart, installCause, installFailures, missingTypes } from './rules.ts';
+import { NOW, bootLog, facts, health, instance, nr } from './diagnosis.fixtures.ts';
 
 test('flow start state: started, stuck while starting or blocked, unknown when the log was cut', () => {
   assert.equal(flowStart(bootLog(), true), 'started');
@@ -118,4 +120,55 @@ test('a port clash or a credentials error from an earlier run is not reported on
 
   assert.deepEqual(ids([...bootLog(), ...badCreds, ...start]), ['credentials-decrypt-failed']);
   assert.deepEqual(ids([...bootLog(), ...badCreds, ...start, nr('info', 'Stopping flows'), ...bootLog()]), [], '上一次启动的凭据错误不算');
+});
+
+const MODBUS_WARN = nr('warn', '[modbus-flex-getter:读取寄存器] Modbus Failure On State activated Get More About It By Logging');
+const offlineDevice = (nodeId: string, over: Partial<OfflineDevice> = {}): OfflineDevice =>
+  ({ nodeId, protocol: 'modbus-tcp', address: '192.0.2.10:502', collector: 'running', probe: null, ...over });
+const fieldReport = (offline: OfflineDevice[], log: string[] = [], options: { locale?: 'zh-CN' | 'en-US'; excerpts?: boolean } = {}) => diagnose(RULES,
+  facts({ instances: [instance('line-a', { devices: { total: offline.length, offline, unknown: 0 }, log: [...bootLog(), ...log] })] }),
+  { locale: options.locale ?? 'zh-CN', now: NOW, ...(options.excerpts === undefined ? {} : { excerpts: options.excerpts }) });
+
+test('a running collector is never blamed on the flow, whatever the log says or omits', () => {
+  const timeout = nr('error', '[x] Error: Timed out');
+  for (const probe of [null, { target: '192.0.2.10:502', outcome: 'unreachable', error: 'ETIMEDOUT' }, { target: '192.0.2.10:502', outcome: 'refused', error: 'ECONNREFUSED' },
+    { target: '192.0.2.10:502', outcome: 'reachable', error: null }] as const) {
+    for (const log of [[], [MODBUS_WARN], [timeout]]) {
+      const { findings } = fieldReport([offlineDevice('m1', { probe })], log);
+      assert.equal(findings.length, 1);
+      assert.doesNotMatch(`${findings[0]!.cause}${findings[0]!.steps.join('')}`, /没有采集|停用|已启用/, `${probe?.outcome ?? '未探测'} / ${log[0] ?? '无日志'}`);
+      assert.notEqual(findings[0]!.confidence, 'low');
+    }
+  }
+});
+
+test('devices offline for different reasons are reported separately, the proven ones first', () => {
+  const { findings } = fieldReport([
+    offlineDevice('ups', { protocol: 'snmp', address: '192.0.2.12:161' }),
+    offlineDevice('m1', { probe: { target: '192.0.2.10:502', outcome: 'unreachable', error: 'ETIMEDOUT' } }),
+    offlineDevice('m2', { probe: { target: '192.0.2.10:502', outcome: 'unreachable', error: 'ETIMEDOUT' } }),
+    offlineDevice('old', { collector: 'stopped' }),
+  ]);
+  assert.deepEqual(findings.map((f) => f.title), ['2 台现场设备离线：设备地址连不上', '1 台现场设备离线：采集在运行，但读不到数据', '1 台现场设备离线：采集没有在运行']);
+  assert.match(findings[0]!.evidence.map((e) => e.excerpt ?? '').join('\n'), /m1 192\.0\.2\.10:502 ETIMEDOUT\nm2 192/);
+});
+
+test('an answer from the device outranks a reachable address, an old connection error does not', () => {
+  const reachable = { probe: { target: '192.0.2.10:502', outcome: 'reachable', error: null } } as const;
+  assert.match(fieldReport([offlineDevice('m1', reachable)], [nr('error', '[x] Modbus exception 2: Illegal data address')]).findings[0]!.cause, /Modbus 异常/);
+  assert.match(fieldReport([offlineDevice('m1', reachable)], [nr('error', '[x] connect ECONNREFUSED 192.0.2.10:502')]).findings[0]!.title, /地址连得上，但读不到数据/);
+});
+
+test('without a collector status the flow stays a possibility, and a logged Modbus failure rules it out', () => {
+  const own = { collector: 'unknown' as const };
+  assert.match(fieldReport([offlineDevice('m1', own)]).findings[0]!.cause, /不足以判断/);
+  assert.match(fieldReport([offlineDevice('m1', { ...own, probe: { target: '192.0.2.10:502', outcome: 'reachable', error: null } })]).findings[0]!.cause, /可能没有采集/);
+  assert.match(fieldReport([offlineDevice('m1', own)], [MODBUS_WARN]).findings[0]!.cause, /流程在采集/);
+  assert.match(fieldReport([offlineDevice('p1', { ...own, protocol: 's7' })], [MODBUS_WARN]).findings[0]!.cause, /不足以判断/, 'Modbus 的失败不能算到别的协议头上');
+});
+
+test('callers without log access see the verdict but no device address', () => {
+  const report = fieldReport([offlineDevice('m1', { probe: { target: '192.0.2.10:502', outcome: 'refused', error: 'ECONNREFUSED' } })], [], { excerpts: false, locale: 'en-US' });
+  assert.equal(report.findings[0]!.title, '1 field device is offline: connection refused');
+  assert.doesNotMatch(JSON.stringify(report), /192\.0\.2\.10/);
 });
