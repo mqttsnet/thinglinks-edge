@@ -38,6 +38,7 @@ test('端口没人监听时报连接被拒，且带原因', async () => {
   const r = await tcpProbe('127.0.0.1', port, 2_000);
   assert.equal(r.ok, false);
   assert.match(r.error ?? '', /ECONNREFUSED|超时/);
+  assert.match(r.code ?? '', /^(?:ECONNREFUSED|ETIMEDOUT)$/);
 });
 
 test('探针不在对端留下连接 —— 连完立刻销毁', async () => {

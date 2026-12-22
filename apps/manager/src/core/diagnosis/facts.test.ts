@@ -1,10 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { collectFacts, LOG_TAIL, type FactSource } from './facts.ts';
+import { collectFacts, LOG_TAIL, MAX_DEVICE_PROBES, type FactSource } from './facts.ts';
 import { health, NOW } from './diagnosis.fixtures.ts';
 import type { InstanceView } from '../instance/service.ts';
 
 const view = (id: string, running = true): InstanceView => ({ id, name: id, imageTag: '5.0.7', memLimit: 512, cpuLimit: 1, adminRoot: '/', ports: [], state: running ? 'running' : 'exited', running });
+
+type SourceDevice = ReturnType<FactSource['devices']>[number];
+const device = (nodeId: string, presence: SourceDevice['presence'], over: Partial<SourceDevice> = {}): SourceDevice => ({
+  nodeId, presence, protocol: 'modbus-tcp', address: '192.0.2.10:502', collector: 'running', ...over,
+});
 
 function source(over: Partial<FactSource> = {}): FactSource {
   return {
@@ -21,7 +26,7 @@ function source(over: Partial<FactSource> = {}): FactSource {
       { nodeId: 'n1', instanceId: 'a', owners: ['hidden', 'b'], use: 'telemetry', count: 2, firstAt: '', lastAt: '' },
       { nodeId: 'n2', instanceId: 'hidden', owners: ['a'], use: 'telemetry', count: 1, firstAt: '', lastAt: '' },
     ] as never,
-    devices: (id) => (id === 'a' ? [{ nodeId: 'd1', presence: 'offline' }, { nodeId: 'd2', presence: 'unknown' }, { nodeId: 'd3', presence: 'online' }] : []),
+    devices: (id) => (id === 'a' ? [device('d1', 'offline'), device('d2', 'unknown'), device('d3', 'online')] : []),
     migrations: () => [{ instanceId: 'a', phase: 'manual_required', error: 'install' }, { instanceId: 'b', phase: 'committed', error: 'none' }],
     proxy: () => ({ configured: false, missingNoProxy: [] }),
     redact: (v) => v.replaceAll('SECRET-123', '***'),
@@ -35,7 +40,7 @@ test('facts only cover visible instances, and their alerts, conflicts and owners
   assert.deepEqual(facts.activeAlerts, ['cloud', 'instance:a']);
   assert.deepEqual(facts.identityConflicts.map((c) => [c.nodeId, c.owners]), [['n1', ['b']]]);
   const a = facts.instances[0]!;
-  assert.deepEqual(a.devices, { total: 3, offline: ['d1'], unknown: 1 });
+  assert.deepEqual(a.devices, { total: 3, offline: [{ nodeId: 'd1', protocol: 'modbus-tcp', address: '192.0.2.10:502', collector: 'running', probe: null }], unknown: 1 });
   assert.deepEqual(a.migration, { phase: 'manual_required', error: 'install' });
   assert.equal(facts.instances[1]!.migration, null, '已完成的迁移不算');
   const one = await collectFacts(source(), { visible: () => true, instanceId: 'b' });
@@ -86,6 +91,39 @@ test('a proxy probe result reaches the facts, and a probe that throws is a gap',
   }), { visible: () => true });
   assert.equal(broken.facts.proxy.probe, null);
   assert.ok(broken.gaps.some((g) => g.item === 'proxy'));
+});
+
+test('each offline device address is probed once, and only when the answer would mean something', async () => {
+  const calls: string[] = [];
+  const probing = (devices: SourceDevice[], over: Partial<FactSource> = {}) => source({
+    devices: (id) => (id === 'a' ? devices : []),
+    deviceProbe: async ({ host, port }) => { calls.push(`${host}:${port}`); return host === '192.0.2.10' ? 'ECONNREFUSED' : null; },
+    ...over,
+  });
+  const { facts } = await collectFacts(probing([
+    device('m1', 'offline'), device('m2', 'offline'), device('m3', 'online', { address: '192.0.2.30:502' }),
+    device('plc', 'offline', { protocol: 's7', address: '192.0.2.11:102' }),
+    device('ups', 'offline', { protocol: 'snmp', address: '192.0.2.12:161' }),
+    device('off', 'offline', { address: '192.0.2.13:502', collector: 'stopped' }),
+  ]), { visible: () => true });
+  assert.deepEqual(calls.sort(), ['192.0.2.10:502', '192.0.2.11:102'], '共用地址只连一次；在线、UDP、采集已停的都不连');
+  const refused = { target: '192.0.2.10:502', outcome: 'refused', error: 'ECONNREFUSED' };
+  assert.deepEqual(facts.instances[0]!.devices.offline.map((d) => [d.nodeId, d.probe]), [
+    ['m1', refused], ['m2', refused], ['plc', { target: '192.0.2.11:102', outcome: 'reachable', error: null }], ['ups', null], ['off', null],
+  ]);
+
+  calls.length = 0;
+  await collectFacts(probing([device('m1', 'offline')], { instances: async () => [view('a', false)] }), { visible: () => true });
+  assert.deepEqual(calls, [], '实例没在运行，设备离线不需要再去连设备');
+  await collectFacts(probing(Array.from({ length: MAX_DEVICE_PROBES + 5 }, (_, n) => device(`d${n}`, 'offline', { address: `192.0.2.${n + 100}:502` }))), { visible: () => true });
+  assert.equal(calls.length, MAX_DEVICE_PROBES);
+});
+
+test('a device probe that throws or fails for a local reason leaves the device unjudged', async () => {
+  for (const deviceProbe of [async () => { throw new Error('boom'); }, async () => 'EMFILE']) {
+    const { facts } = await collectFacts(source({ devices: (id) => (id === 'a' ? [device('m1', 'offline')] : []), deviceProbe }), { visible: () => true });
+    assert.equal(facts.instances[0]!.devices.offline[0]!.probe, null);
+  }
 });
 
 test('a corrupted buffer that still accepts writes is not also reported as a disk write failure', async () => {
