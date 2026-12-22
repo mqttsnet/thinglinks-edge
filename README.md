@@ -80,7 +80,12 @@ The Manager image is published on Docker Hub as
 `linux/amd64` and `linux/arm64`, so an x86 industrial PC and an ARM edge box run the
 exact same command. Nothing is compiled on the site machine; it only needs Docker.
 
-1. Download this release's [docker-compose.yml](docker-compose.yml) into a dedicated directory.
+1. In a dedicated directory, take the matching Compose file out of the image. Replace `<version>` with a version listed on [Docker Hub](https://hub.docker.com/r/mqttsnet/thinglinks-edge/tags), not `latest`; the [docker-compose.yml](docker-compose.yml) on `main` can point to a version that is still being published.
+
+   ```bash
+   docker run --rm --entrypoint cat mqttsnet/thinglinks-edge:<version> /app/docker-compose.yml > docker-compose.yml
+   ```
+
 2. Fill in the two fields at the top: your access URL and a chosen administrator password of at least 12 characters. Put the password inside the quotes of `x-initial-password`; write `$` as `$$` in Compose.
 3. Run in that directory:
 

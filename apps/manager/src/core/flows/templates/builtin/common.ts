@@ -2,6 +2,7 @@ import { TemplateError, type FlowNode } from '../../types.ts';
 import { PLATFORM_NODE_PACKAGE } from '../../../nodes/platform-contract.ts';
 import { getProtocol } from '../../../protocols/catalog.ts';
 import { presenceFlow, type PresenceFlowConfig } from '../presence-flow.ts';
+import { uplinkFlow } from '../uplink-flow.ts';
 import { transformScript } from '../transform.ts';
 import type { TemplateParameter, NodeRequirement } from '../types.ts';
 import { MAX_TEMPLATE_POINTS } from '../limits.ts';
@@ -278,19 +279,7 @@ export function pipeline(
       y: 160,
       wires: [['uplink']],
     },
-    {
-      id: 'uplink',
-      type: 'tl-uplink',
-      z: 'tab',
-      name: '上报 ThingLinks',
-      deviceId: String(p.nodeId),
-      // The published node prefers its configured service over msg.serviceId.
-      // Multi-service subscriptions must retain the service selected by each real sample.
-      serviceId: serviceCodes.length === 1 ? serviceCode : '',
-      x: 990,
-      y: 160,
-      wires: [[]],
-    },
+    ...uplinkFlow(String(p.nodeId)),
     {
       id: 'errors',
       type: 'catch',

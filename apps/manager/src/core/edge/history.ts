@@ -196,6 +196,16 @@ export class ValueHistory {
     this.#sincePrune += 1;
   }
 
+  /** 某一时刻（含）之前最近的一条。补传的数据按自己的时刻插进去，要和前一条比，而不是和当前值比。 */
+  before(instanceId: string, nodeId: string, tagId: string, serviceCode: string, at: string):
+    { at: string; value: string | null; quality: string } | undefined {
+    return this.#db.prepare(
+      `SELECT at, value, quality FROM field_value_history
+        WHERE instance_id = ? AND node_id = ? AND tag_id = ? AND service_code = ? AND at <= ?
+        ORDER BY at DESC, rowid DESC LIMIT 1`,
+    ).get(instanceId, nodeId, tagId, serviceCode, at) as { at: string; value: string | null; quality: string } | undefined;
+  }
+
   /**
    * 超量裁剪，丢最旧的。
    *

@@ -13,12 +13,15 @@ import type { FastifyInstance } from 'fastify';
 import { FieldRegistry, fieldServiceCode } from '../../core/edge/registry.ts';
 import { PresenceObservers, PresenceObserverError, parsePresenceEnvelope } from '../../core/edge/presence-observers/index.ts';
 import { DeviceIdentities } from '../../core/edge/device-identity.ts';
+import { liveEventTime, parseBufferedUplink, plausibleTime } from '../../core/edge/buffered-uplink.ts';
 import { BatchOverflowError, MicroBatcher, type UplinkPoint } from '../../core/cloud/batch.ts';
 import { SpoolDrainer } from '../../core/spool/drainer.ts';
 import type { HttpContext } from '../context.ts';
 
 /** 单次上报的条数上限，防止一条请求把内存吃穿 */
 const MAX_BATCH = 1000;
+/** 停止时最多等这么久把已收下的点位送走；总的关闭时限见 shutdown.ts */
+const CLOSE_FLUSH_MS = 3000;
 
 export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
   const { config, repo, db, guard, cloudSink, spool, cloud } = ctx;
@@ -59,7 +62,7 @@ export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
    * 微批。1.4k 点/秒的现场负载聚合后约 5 条消息/秒（08 号文第 2 节）。
    * 没配云连接时 flush 直接抛错并计数 —— 不能假装发出去了。
    */
-  const metrics = { batches: 0, points: 0, failures: 0, spooled: 0, rejected: 0, identityRejected: 0, lastError: '' };
+  const metrics = { batches: 0, points: 0, failures: 0, spooled: 0, rejected: 0, identityRejected: 0, /** 管理台恢复后由流程补传的点位值 */ replayed: 0, lastError: '' };
 
   /*
    * 补传由 `SpoolDrainer` 统一调度（core/spool/drainer.ts）。
@@ -107,6 +110,17 @@ export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
       metrics.failures += points.length;
       metrics.lastError = e.message;
     },
+  });
+
+  /*
+   * 已经回了 202 的点位，流程不会再发第二遍。停止时先把还在微批窗口里的这一小批送走，
+   * 送不出去就按平常的路径落断网缓存。云端卡住不回时只等有限时间，不拖住其余的关闭步骤。
+   */
+  api.addHook('onClose', async () => {
+    let timer: NodeJS.Timeout | undefined;
+    const expired = new Promise<void>(resolve => { timer = setTimeout(resolve, CLOSE_FLUSH_MS); });
+    await Promise.race([batcher.close(), expired]);
+    clearTimeout(timer);
   });
 
   /*
@@ -240,6 +254,11 @@ export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
     } catch (e) { return fail(reply, e); }
   });
 
+  const notGranted = (nodeId: string, accepted: number) => ({
+    error: `设备编码 ${nodeId} 已归属其他实例：数据只记在本实例，没有发往云端。确需由多个实例采集同一设备时，请管理员在「设备编码归属」里授权本实例`,
+    code: 'DEVICE_ID_NOT_GRANTED', accepted, cloud: 'conflict',
+  });
+
   /*
    * ── 上行入口 ──
    *
@@ -252,7 +271,7 @@ export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
   api.post(`${config.basePath}/api/edge/uplink`, async (req, reply) => {
     const instanceId = authed(req, reply);
     if (!instanceId) return;
-    const b = (req.body ?? {}) as { serviceId?: string; nodeId?: string; data?: unknown };
+    const b = (req.body ?? {}) as { serviceId?: string; nodeId?: string; collectedAt?: unknown; data?: unknown };
     if ((b.nodeId !== undefined && typeof b.nodeId !== 'string') || (b.serviceId !== undefined && typeof b.serviceId !== 'string')) {
       return reply.code(400).send({ error: 'nodeId 和 serviceId 必须是文本' });
     }
@@ -273,7 +292,7 @@ export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
         return reply.code(202).send({ accepted: 0, presence: state === undefined ? 'unknown' : state ? 'online' : 'offline' });
       }
       const data = envelope && 'values' in envelope ? envelope.values : b.data;
-      const eventTime = Date.now(), at = new Date(eventTime).toISOString();
+      const eventTime = liveEventTime(b.collectedAt, Date.now()), at = new Date(eventTime).toISOString();
       const singleService = fieldServiceCode((b.serviceId ?? '').trim() || 'default');
       // Only unwrapped point values enter the telemetry batch/spool, never observation metadata.
       const values = envelope && 'services' in envelope
@@ -289,7 +308,7 @@ export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
         const result = observers.accept({ instanceId, nodeId, observerId: observation.observerId }, observation, () => {
           accepted = registry.recordValues(instanceId, values, { updateOnline: false });
         });
-        if (!result.accepted) return reply.code(409).send({ error: '采集数据已过期，请检查当前流程运行代次' });
+        if (!result.accepted) return reply.code(409).send({ error: '采集数据已过期，请检查当前流程运行代次', code: 'OBSERVER_STALE' });
         aggregate(instanceId, nodeId, accepted > 0);
       } else {
         accepted = registry.recordValues(instanceId, values, { updateOnline: !managed });
@@ -310,10 +329,7 @@ export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
       if (!identities.use(instanceId, nodeId, 'uplink')) {
         metrics.identityRejected += values.length;
         metrics.lastError = `设备编码 ${nodeId} 已归属其他实例，未上云`;
-        return reply.code(409).send({
-          error: `设备编码 ${nodeId} 已归属其他实例：数据只记在本实例，没有发往云端。确需由多个实例采集同一设备时，请管理员在「设备编码归属」里授权本实例`,
-          code: 'DEVICE_ID_NOT_GRANTED', accepted, cloud: 'conflict',
-        });
+        return reply.code(409).send(notGranted(nodeId, accepted));
       }
 
       /*
@@ -336,7 +352,7 @@ export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
       }
 
       /*
-       * 时间戳在**入队时**打，不是发送时（08 号文第 5 节）。
+       * 时间戳用采集时刻（流程没带时取入队时刻），不是发送时（08 号文第 5 节）。
        * 发送时才打的话，断网补传的数据会带上补传那一刻的时间，
        * 云侧按 eventTime 排出来的顺序就是错的。
        */
@@ -359,6 +375,54 @@ export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
           .send({ error: e.message, accepted: recorded, cloud: 'saturated' });
       }
       return fail(reply, e);
+    }
+  });
+
+  /*
+   * ── 补传入口 ──
+   *
+   * Manager 停止或升级期间流程照常采集，模板流程把没送到的采样留在内存里，恢复后分批送到这里
+   * （core/flows/templates/uplink-flow.ts）。与上行入口的区别：
+   *   · 按每条采样自己的采集时刻补历史、上云，不改在线状态，也不触发点位告警；
+   *   · 只收当前这次运行留下的采样，被新一次部署取代的旧运行不能再写数据；
+   *   · 云端队列用到一半就回 503 让流程稍后再来 —— 许多流程会在恢复的同一刻一起补传，
+   *     不能把实时数据挤掉。此时什么都没有记，重发不会重复。
+   */
+  api.post(`${config.basePath}/api/edge/uplink/buffered`, async (req, reply) => {
+    const instanceId = authed(req, reply);
+    if (!instanceId) return;
+    let input: ReturnType<typeof parseBufferedUplink>;
+    try { input = parseBufferedUplink(req.body); } catch (e) { return fail(reply, e); }
+    const { nodeId, samples } = input;
+    let accepted = 0;
+    try {
+      const granted = identities.use(instanceId, nodeId, 'uplink');
+      const { maxQueuedBatches, maxQueuedBytes } = batcher.limits;
+      if (granted && (batcher.queued * 2 >= maxQueuedBatches || batcher.queuedBytes * 2 >= maxQueuedBytes)) {
+        return reply.code(503).header('retry-after', '5')
+          .send({ error: '云端上行队列繁忙，请稍后补传', accepted, cloud: 'saturated' });
+      }
+      const now = Date.now();
+      const usable = samples.filter(sample => plausibleTime(sample.at, now)
+        && observers.isCurrentRun({ instanceId, nodeId, observerId: sample.observerId }, sample.runNonce));
+      const values = usable.flatMap(sample => sample.services.flatMap(service => Object.entries(service.values)
+        .map(([tagId, value]) => ({ nodeId, serviceCode: service.serviceCode, tagId, value, at: new Date(sample.at).toISOString(), eventTime: sample.at }))));
+      if (values.length > 0) accepted = registry.recordBuffered(instanceId, values);
+      if (!granted) {
+        metrics.identityRejected += values.length;
+        metrics.lastError = `设备编码 ${nodeId} 已归属其他实例，未上云`;
+        return reply.code(409).send(notGranted(nodeId, accepted));
+      }
+      batcher.addMany(values.map(v => ({ deviceId: v.nodeId, serviceCode: v.serviceCode, eventTime: v.eventTime, data: { [v.tagId]: v.value } })));
+      metrics.replayed += values.length;
+      return reply.code(202).send({ accepted, skipped: samples.length - usable.length, cloud: cloudReady() ? 'queued' : 'not-configured' });
+    } catch (e) {
+      if (e instanceof BatchOverflowError) {
+        metrics.lastError = e.message;
+        return reply.code(503).header('retry-after', '5').send({ error: e.message, accepted, cloud: 'saturated' });
+      }
+      // 请求本身没问题：按 5xx 回，流程会留着这一批再来
+      throw e;
     }
   });
 

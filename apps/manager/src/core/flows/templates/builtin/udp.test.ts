@@ -10,7 +10,7 @@ test('UDP keeps datagram delivery and logical identity on the existing official 
   assert.equal(input.port, '15005'); assert.equal(input.ipv, 'udp4'); assert.equal(input.datatype, 'buffer');
   assert.deepEqual(input.wires, [['decode']]);
   assert.equal(flow.find(node => node.type === 'tl-device')?.deviceId, 'udp-device');
-  assert.equal(flow.find(node => node.type === 'tl-uplink')?.serviceId, 'telemetry');
+  assert.deepEqual(flow.find(node => node.type === 'tl-device')?.wires, [['uplink']]);
   assert.equal(flow.some(node => node.id === 'frames'), false);
   for (const port of [-1, 0, 65536, 1.5]) assert.throws(() => render({ port }));
 });

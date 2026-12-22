@@ -8,9 +8,10 @@
  *
  * The root package.json is the source. The same number also lives in the other two
  * package.json files, in the runtime constant the console footer and /api/version report
- * (apps/manager/src/core/version.ts), and in the Manager image the Compose files default
- * to. The image ships its own docker-compose.yml (/app/docker-compose.yml), so a stale
- * default there would install the previous Manager from the new image's own instructions.
+ * (apps/manager/src/core/version.ts), and in the Manager image named by the Compose files,
+ * .env.example and the install instructions. The image ships its own docker-compose.yml
+ * (/app/docker-compose.yml), so a stale default there would install the previous Manager from
+ * the new image's own instructions; a stale one in .env.example overrides the right default.
  *
  * CI runs --check on every pull request; the Release workflow runs it again on the commit
  * it releases. A mismatch never builds into an image that contradicts itself.
@@ -28,7 +29,11 @@ export const VERSION_FILES = [
   'apps/manager/src/core/version.ts',
   'docker-compose.yml',
   'docker-compose.build.yml',
+  '.env.example',
+  'docs/architecture/deployment.md',
 ];
+/** Files that name the version only as the tag of the published Manager image. */
+const IMAGE_FILES = VERSION_FILES.slice(4);
 
 /** X.Y.Z or X.Y.Z-prerelease, without a leading v and without leading zeros. */
 export const SEMVER = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
@@ -52,7 +57,7 @@ export function readVersions(root) {
     file: 'apps/manager/src/core/version.ts',
     value: RUNTIME_VERSION.exec(read(root, 'apps/manager/src/core/version.ts'))?.[2] ?? '',
   });
-  for (const file of ['docker-compose.yml', 'docker-compose.build.yml']) {
+  for (const file of IMAGE_FILES) {
     const values = [...read(root, file).matchAll(COMPOSE_IMAGE)].map((match) => match[2]);
     if (values.length === 0) places.push({ file, value: '' });
     for (const value of values) places.push({ file, value });
@@ -93,7 +98,7 @@ export function setVersion(root, version) {
   };
   for (const file of VERSION_FILES.slice(0, 3)) replace(file, PACKAGE_VERSION);
   replace('apps/manager/src/core/version.ts', RUNTIME_VERSION);
-  for (const file of ['docker-compose.yml', 'docker-compose.build.yml']) replace(file, COMPOSE_IMAGE);
+  for (const file of IMAGE_FILES) replace(file, COMPOSE_IMAGE);
 }
 
 function main(argv) {

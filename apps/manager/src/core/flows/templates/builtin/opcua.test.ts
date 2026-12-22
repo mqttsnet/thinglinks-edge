@@ -31,7 +31,7 @@ test('compatibility preserves anonymous read/subscription and rejects ignored sc
   assert.equal(flows.find(node => node.type === 'OpcUa-Client')?.action, 'subscribe');
   const endpoint = flows.find(node => node.type === 'OpcUa-Endpoint')!;
   assert.equal(endpoint.secpol, 'None'); assert.equal(endpoint.login, false);
-  assert.ok(flows.some(node => node.type === 'tl-uplink'));
+  assert.ok(flows.some(node => node.id === 'uplink'));
   assert.throws(() => renderBuiltinTemplate(opcuaRecipe.id, configuration({ points: [point('ns=1;s=Alarm', 'Boolean', { scale: 2 })] })), /第 1 行.*temperature.*倍率/);
   assert.throws(() => renderBuiltinTemplate(opcuaRecipe.id, configuration({ downlinkEnabled: true, commands: [{ cmd: 'set', param: 'value', property: 'temperature' }] })), /控制/);
 });

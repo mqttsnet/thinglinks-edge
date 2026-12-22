@@ -46,8 +46,10 @@ test('all recipes render cloud identity and actual upstream node configuration',
       assert.equal(result.flows.find(n => n.type === 'tl-device')!.deviceId, 'plc-1');
       assert.ok(result.flows.find(n => n.id === 'presence-uplink-http'));
     } else {
-      assert.equal(result.flows.find((n) => n.type === 'tl-uplink')!.deviceId, 'plc-1');
-      assert.equal(result.flows.find((n) => n.type === 'tl-uplink')!.serviceId, 'telemetry');
+      assert.equal(result.flows.find(n => n.type === 'tl-device')!.deviceId, 'plc-1');
+      assert.match(String(result.flows.find(n => n.id === 'uplink')!.func), /^const config=\{"nodeId":"plc-1",/);
+      assert.match(String(result.flows.find(n => n.id === 'decode')!.func), /"serviceCode":"telemetry"/);
+      assert.equal(result.flows.some(n => n.type === 'tl-uplink'), false, 'the published node drops readings while the Manager is stopped');
     }
     const ids = new Set(result.flows.map((n) => n.id));
     assert.equal(ids.size, result.flows.length);

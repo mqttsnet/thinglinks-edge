@@ -11,6 +11,21 @@ function pointCount(value: unknown): number {
   return keys.length;
 }
 
+export interface ServiceValues { serviceCode: string; values: Record<string, unknown> }
+/** One physical acquisition: distinct services and at most 300 points. Returns the number of points. */
+export function assertServices(value: unknown): number {
+  if (!Array.isArray(value) || !value.length || value.length > 32) invalid();
+  const seen = new Set<string>(); let total = 0;
+  for (const service of value) {
+    if (!object(service) || Object.keys(service).some(key => !['serviceCode', 'values'].includes(key))) invalid();
+    assertObserverId(service.serviceCode);
+    if (seen.has(service.serviceCode) || ['__proto__', 'constructor', 'prototype'].includes(service.serviceCode)) invalid();
+    seen.add(service.serviceCode); total += pointCount(service.values);
+  }
+  if (total > 300) invalid();
+  return total;
+}
+
 /** Explicit version marker; callers must never send the wrapper into telemetry storage or the Cloud batch. */
 export function parsePresenceEnvelope(value: unknown): PresenceEnvelope | undefined {
   if (!object(value) || !Object.hasOwn(value, '__tlePresence')) return undefined;
@@ -23,16 +38,8 @@ export function parsePresenceEnvelope(value: unknown): PresenceEnvelope | undefi
   if (meta.kind === 'sample') {
     if (meta.report !== undefined && typeof meta.report !== 'boolean') invalid();
     if (Object.hasOwn(value, 'services')) {
-      if (Object.keys(value).some(key => !['__tlePresence', 'services'].includes(key)) || !Array.isArray(value.services)
-        || !value.services.length || value.services.length > 32) invalid();
-      const seen = new Set<string>(); let total = 0;
-      for (const service of value.services) {
-        if (!object(service) || Object.keys(service).some(key => !['serviceCode', 'values'].includes(key))) invalid();
-        assertObserverId(service.serviceCode);
-        if (seen.has(service.serviceCode) || ['__proto__', 'constructor', 'prototype'].includes(service.serviceCode)) invalid();
-        seen.add(service.serviceCode); total += pointCount(service.values);
-      }
-      if (total > 300) invalid();
+      if (Object.keys(value).some(key => !['__tlePresence', 'services'].includes(key))) invalid();
+      assertServices(value.services);
     } else {
       if (Object.keys(value).some(key => !['__tlePresence', 'values'].includes(key))) invalid();
       pointCount(value.values);

@@ -103,7 +103,7 @@ test('rendering a configured builtin is side-effect free and yields an active de
     assert.equal(response.statusCode, 200);
     const template = response.json().template;
     assert.ok(template.flows.some((node: { type: string; disabled?: boolean }) => node.type === 'tab' && node.disabled !== true));
-    assert.ok(template.flows.some((node: { type: string }) => node.type === 'tl-uplink'));
+    assert.ok(template.flows.some((node: { type: string }) => node.type === 'tl-device'));
     assert.equal(new TemplateRepo(db).list().length, 0);
     assert.equal((db.prepare('SELECT COUNT(*) AS n FROM audit').get() as { n: number }).n, 0);
   } finally { await app.close(); db.close(); }

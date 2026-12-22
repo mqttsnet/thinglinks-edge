@@ -118,7 +118,7 @@ test('Modbus acquisition stays available but late-write risk disables and reject
   assert.throws(() => renderBuiltinTemplate(template.id, params(template.id)), /Modbus.*采集.*断网.*迟到/);
   const read = renderBuiltinTemplate(template.id, { ...params(template.id), downlinkEnabled: false })!;
   assert.ok(read.flows.some(node => node.type === 'modbus-flex-getter'));
-  assert.ok(read.flows.some(node => node.type === 'tl-uplink'));
+  assert.ok(read.flows.some(node => node.id === 'uplink'));
   assert.equal(read.flows.some(node => node.type === 'modbus-flex-write' || node.id === 'control-poll'), false);
   assert.ok(read.requirements!.some(requirement => requirement.module === 'node-red-contrib-modbus' && requirement.version === '5.60.2'));
 });
