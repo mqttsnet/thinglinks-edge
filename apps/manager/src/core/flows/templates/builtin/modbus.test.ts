@@ -80,7 +80,7 @@ test('Modbus keeps FC3 and FC4, zero-based read addresses and mapped pipeline un
     const cycle = String(flows.find(node => node.id === 'modbus-cycle')?.func);
     assert.match(cycle, /"address":100,"quantity":3/);
     assert.match(cycle, new RegExp(`"fc":${registerType === 'InputRegister' ? 4 : 3}`));
-    assert.equal(flows.find(node => node.type === 'tl-uplink')?.serviceId, 'telemetry');
+    assert.deepEqual(flows.find(node => node.type === 'tl-device')?.wires, [['uplink']]);
     assert.match(String(flows.find(node => node.id === 'decode')?.func), /"source":"1"/);
     assert.match(String(flows.find(node => node.id === 'decode')?.func), /"scale":0\.1,"offset":1/);
   }

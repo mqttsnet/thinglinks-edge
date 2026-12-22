@@ -90,7 +90,12 @@ Manager イメージは Docker Hub で [`mqttsnet/thinglinks-edge`](https://hub.
 x86 産業用 PC でも ARM エッジボックスでも同じコマンドが使えます。
 現場のマシンでビルドは一切行われません。Docker さえあれば動きます。
 
-1. この版の [docker-compose.yml](docker-compose.yml) を専用ディレクトリに保存します。
+1. 専用ディレクトリで、イメージから対応する Compose ファイルを取り出します。`<version>` は [Docker Hub](https://hub.docker.com/r/mqttsnet/thinglinks-edge/tags) に公開済みの版に置き換え、`latest` は使わないでください。`main` ブランチの [docker-compose.yml](docker-compose.yml) は公開前の版を指していることがあります。
+
+   ```bash
+   docker run --rm --entrypoint cat mqttsnet/thinglinks-edge:<version> /app/docker-compose.yml > docker-compose.yml
+   ```
+
 2. ファイル先頭にアクセス先と初期管理者パスワード（12 文字以上）を設定します。パスワードは `x-initial-password` の引用符内に入力し、`$` は `$$` と記述します。
 3. 次を実行します。
 

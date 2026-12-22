@@ -19,7 +19,9 @@ export interface PresenceFlowConfig {
 
 // Node-RED gives each Function its own VM. Keep tickets and run state only in that VM,
 // never in file-backed node/flow context or in the saved flow configuration.
-// No samples are buffered during bootstrap/renew; activation always waits for a new real sample.
+// Nothing is buffered here and activation always waits for a new real sample. Samples that cannot carry a
+// valid sequence after the first activation (lease expired or renewal unresolved) go to the uplink
+// backlog, which replays them as history only: they never restore presence.
 const INITIALIZE = `globalThis.__tlePresenceRuntime={closed:false,phase:'new',sequence:1,requestId:0,nextAttempt:0,lastRenew:0,unavailableSince:null,acceptSample:true,offlineSent:false};`;
 const FINALIZE = `const s=globalThis.__tlePresenceRuntime;if(s){s.closed=true;s.pending=null;globalThis.__tlePresenceRuntime=s;}`;
 
@@ -44,6 +46,14 @@ const envelope=(kind,values,services,serviceCode=config.serviceCode)=>{
  }
  meta.online=false;s.offlineSent=true;s.lastOffline=now;s.previousValues=undefined;
  save();return {nodeId:config.nodeId,serviceId:config.serviceCode,payload:{__tlePresence:meta}};
+};
+const hold=(values,services,serviceCode)=>{
+ if(config.httpResponse||s.closed||!s.generation||s.phase!=='active')return null;
+ const serialized=JSON.stringify(services||[{serviceCode,values}]);
+ const changed=!config.changesOnly||serialized!==s.previousValues||now-s.lastFullReport>=60000;
+ if(changed)s.lastFullReport=now;
+ s.previousValues=serialized;s.unavailableSince=null;s.consecutiveFailures=0;s.lastSample=now;save();
+ return changed?{nodeId:config.nodeId,serviceId:serviceCode,_tleBacklog:{observerId:node.id,runNonce:s.runNonce},payload:services?{services}:{values}}:null;
 };
 const request=operation=>{
  const base=env.get('TLE_MANAGER_URL'),token=env.get('TLE_INGEST_TOKEN');
@@ -125,7 +135,9 @@ if(msg.nodeId===config.nodeId&&config.serviceCodes.includes(msg.serviceId)&&s.ac
  }
  const output=envelope('sample',values,services,msg.serviceId);
  if(output&&config.httpResponse&&msg.res){output.req=msg.req;output.res=msg.res;}
- return output?[output,null]:unavailable();
+ if(output)return [output,null];
+ const held=hold(values,services,msg.serviceId);
+ return held?[held,null]:unavailable();
 }
 return null;`;
 

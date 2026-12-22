@@ -87,9 +87,35 @@ test('exact native connection errors produce false without waiting, never copyin
 test('renew does not alter reporting sequence, while rotated generation drops old data until a fresh sample', () => {
   const f = fixture(true); f.activate(); f.sample(); f.time(12000);
   const renew = f.tick()![1]!; assert.match(renew.url, /\/renew$/);
-  assert.equal(f.sample(), null, 'do not submit samples while the generation renewal is unresolved');
+  const held = f.sample(27)![0]!; assert.equal(held.payload.__tlePresence, undefined, 'do not submit samples while the generation renewal is unresolved');
+  assert.deepEqual(held._tleBacklog, { observerId: 'remapped.observer', runNonce: 'fresh-runtime' }, 'the reading goes to the uplink backlog instead of being lost');
   f.run({ ...renew, statusCode: 200, payload: { observerId: 'remapped.observer', runNonce: 'fresh-runtime', generation: 2, nextSequence: 1, leaseExpiresAt: 72000 } });
   const next = f.sample()![0]!; assert.equal(next.payload.__tlePresence.generation, 2); assert.equal(next.payload.__tlePresence.sequence, 1); assert.equal(next.payload.__tlePresence.report, true);
+});
+
+test('readings during a Manager outage longer than the lease are handed to the backlog without touching presence', () => {
+  const f = fixture(true); f.activate(); f.sample(20); f.time(12000); const renew = f.tick()![1]!;
+  f.run({ ...renew, statusCode: 'ECONNREFUSED', payload: 'Error' });
+  f.time(70000);
+  const held = f.sample(21)![0]!;
+  assert.deepEqual(held, { nodeId: 'plc', serviceId: 'telemetry', _tleBacklog: { observerId: 'remapped.observer', runNonce: 'fresh-runtime' }, payload: { values: { temperature: 21 } } });
+  assert.equal(f.sample(21), null, 'an unchanged reading is not worth replaying');
+  f.time(131000); assert.ok(f.sample(21), 'the periodic full synchronization also applies while waiting');
+});
+
+test('a device that kept answering during the outage is not reported silent afterwards', () => {
+  const f = fixture(false, { silenceTimeoutMs: 30000 }); f.activate(); f.sample(); f.time(12000); const renew = f.tick()![1]!;
+  f.run({ ...renew, statusCode: 'ECONNREFUSED', payload: 'Error' });
+  for (let now = 13000; now <= 90000; now += 1000) { f.time(now); f.sample(); }
+  const retry = f.tick()![1]!;
+  f.run({ ...retry, statusCode: 200, payload: { observerId: 'remapped.observer', runNonce: 'fresh-runtime', generation: 2, nextSequence: 1, leaseExpiresAt: 150000 } });
+  f.time(91000); assert.equal(f.tick()?.[0] ?? null, null);
+});
+
+test('HTTP push never holds readings: the device is told to repeat them', () => {
+  const f = fixture(false, { httpResponse: true, protocol: 'push', sourceIds: [] }); f.activate(); f.time(70000);
+  const out = f.run({ nodeId: 'plc', serviceId: 'telemetry', payload: { t: 1 }, req: {}, res: {} })!;
+  assert.equal(out[0], null); assert.equal(out[2]!.statusCode, 503);
 });
 
 test('conflict is terminal, failed renew never reclaims, and old callbacks cannot activate a restarted function', () => {

@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { createContext, Script } from 'node:vm';
 import Fastify from 'fastify';
 import { openDb } from '../../db.ts';
+import { ValueHistory } from '../../edge/history.ts';
+import type { DataReportPayload } from '../../cloud/batch.ts';
 import { registerIngest } from '../../../http/edge/ingest.ts';
 import type { HttpContext } from '../../../http/context.ts';
 import { renderBuiltinTemplate } from './catalog.ts';
@@ -94,5 +96,58 @@ test('generated OPC subscription and health readers keep independent ordered obs
     now += 1000; await health.sample(); assert.deepEqual(observed.at(-1), { online: true, fresh: true }, 'unchanged real health reading establishes fresh evidence');
     await subscription.sample(); await health.fail(); assert.deepEqual(observed.at(-1), { online: true, fresh: false });
     assert.equal((db.prepare("SELECT last_value FROM field_tag WHERE tag_id='temperature'").get() as { last_value: string }).last_value, '26');
+  } finally { await app.close(); db.close(); }
+});
+
+test('a Manager restart longer than the lease loses no S7 reading: the generated flow replays the gap into the real Manager', async (t) => {
+  const db = openDb(':memory:');
+  db.prepare("INSERT INTO instance(id,name,image_tag,mem_limit,cpu_limit,admin_root,cred_secret) VALUES('i','I','test',512,0.5,'/red/i/','test')").run();
+  let now = Date.now(), up = true;
+  // Flow and Manager share the host clock, so both follow the same simulated one.
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const setNow = (value: number) => { now = value; t.mock.timers.setTime(value); };
+  const start = now, published = new Map<number, unknown>();
+  const app = Fastify();
+  registerIngest(app, { guard: () => ({ username: 'fixture' }), config: { basePath: '' }, db, valueHistory: new ValueHistory(db, { maxRows: 1000, minGapSec: 0 }),
+    repo: { allIngestTokens: () => new Map([['fixture-token', 'i']]), ingestToken: () => 'fixture-token' },
+    cloudSink: async (payload: DataReportPayload) => { for (const d of payload.devices) for (const s of d.services) published.set(s.eventTime, s.data['temperature']); },
+  } as unknown as HttpContext);
+  try {
+    const params = { ...parameterDefaults(s7Recipe.parameters), nodeId: 'plc', serviceCode: 'telemetry', host: '192.0.2.2', points: [{ source: 'DB1,WORD100', property: 'temperature', dataType: 'number', scale: 1, offset: 0 }] };
+    const nodes = renderBuiltinTemplate(s7Recipe.id, params)!.flows;
+    const program = (id: string) => {
+      const node = nodes.find(n => n.id === id)!;
+      const vm = createContext({ Buffer, Date, env: { get: (key: string) => key === 'TLE_MANAGER_URL' ? 'http://manager' : 'fixture-token' }, node: { id, status() {}, warn() {}, error(message: string) { throw new Error(message); } } });
+      const execute = (script: unknown, msg: Record<string, unknown> = {}) => { vm.msg = msg; return new Script(`(function(msg){${String(script)}})(msg)`).runInContext(vm); };
+      if (node.initialize) execute(node.initialize);
+      return (msg: Record<string, unknown>) => execute(node.func, msg);
+    };
+    const decode = program('decode'), presence = program('presence'), uplink = program('uplink');
+    // Stands in for the native HTTP request node, including its error shape.
+    const http = async (msg: Record<string, any>) => {
+      if (!up) return { ...msg, statusCode: 'ECONNREFUSED', payload: 'Error: connect ECONNREFUSED' };
+      const response = await app.inject({ method: 'POST', url: new URL(msg.url).pathname, headers: msg.headers, payload: msg.payload });
+      return { ...msg, statusCode: response.statusCode, payload: response.json() };
+    };
+    const deliver = async (msg: Record<string, any> | null) => { for (let next = msg; next;) next = uplink(await http(next)); };
+    const observe = async (msg: Record<string, unknown>) => {
+      let out = presence(msg) as (Record<string, any> | null)[] | null;
+      while (out) { if (out[0]) await deliver(uplink(out[0])); out = out[1] ? presence(await http(out[1])) : null; }
+    };
+    await observe({ _msgid: 'runtime', _tlePresenceTick: true });
+    const expected: [number, number][] = [];
+    for (let second = 0; second < 110; second++) {
+      setNow(start + second * 1000); up = second < 10 || second >= 95;
+      await observe({ _msgid: 'tick', _tlePresenceTick: true });
+      await observe(decode({ payload: { raw_0: second } }));
+      expected.push([now, second]);
+      setNow(now + 500); await deliver(uplink({ _tleUplinkTick: true }));
+    }
+    const history = (db.prepare('SELECT at,value FROM field_value_history ORDER BY at').all() as { at: string; value: string }[]).map(r => [Date.parse(r.at), JSON.parse(r.value)]);
+    assert.deepEqual(history, expected, 'every reading is stored once, at the time it was collected');
+    assert.deepEqual(db.prepare('SELECT state FROM presence_observer').get(), { state: 'online' });
+    assert.equal((db.prepare("SELECT last_value v FROM field_tag").get() as { v: string }).v, '109');
+    await app.close();
+    assert.deepEqual([...published].sort((a, b) => a[0] - b[0]), expected, 'the cloud receives the same readings and times');
   } finally { await app.close(); db.close(); }
 });

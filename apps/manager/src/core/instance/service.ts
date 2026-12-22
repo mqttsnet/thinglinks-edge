@@ -104,6 +104,27 @@ function missingImageGuidance(image: string): string {
     + '拷到现场执行 docker load -i image.tar';
 }
 
+/**
+ * 恢复会整体替换 instances 目录，而在恢复之前就启动的策略代理仍挂着旧目录，
+ * 看不到恢复后的实例，于是按「数据目录不合规」拒绝重建。原始报错只有一句 denied，现场无从下手。
+ */
+function rebuildFailure(id: string, error: unknown): unknown {
+  if ((error as { statusCode?: number }).statusCode !== 403) return error;
+  return new ServiceError(
+    `实例 ${id} 的容器不存在，重建时被 Docker 策略代理拒绝：${(error as Error).message.trim()}。\n`
+    + '如果刚恢复过备份，请先在部署目录执行 docker compose restart docker-proxy，等它健康后再试；'
+    + '仍被拒绝时，请检查实例的数据目录和网络归属',
+  );
+}
+
+/** 异机恢复后最常见的一种情况：记录和数据都在，容器没有，这台机器上也没有当时的镜像。 */
+function missingContainerImageGuidance(id: string, image: string): string {
+  return `实例 ${id} 的容器不存在，需要用原镜像重建，但本机没有镜像 ${image}。\n`
+    + `有外网的机器：docker pull ${image}，然后再启动\n`
+    + `现场无外网：在有网机器上 docker save ${image} -o image.tar，拷到现场执行 docker load -i image.tar\n`
+    + '也可以用实例菜单里的「升级」换成本机已有的版本，流程和数据会保留';
+}
+
 function controlledImagePreflightError(error: unknown, image: string): string {
   const guidance = missingImageGuidance(image);
   return error instanceof Error && error.message === guidance
@@ -640,7 +661,11 @@ export class InstanceService {
       if ((error as { statusCode?: number }).statusCode !== 404) throw error;
       const inst = this.o.repo.get(id);
       if (!inst) throw new ServiceError(`实例 ${id} 不存在`);
-      const image = await this.o.docker.raw.getImage(this.o.docker.imageRef(inst.imageTag)).inspect() as { Id?: unknown };
+      const imageRef = this.o.docker.imageRef(inst.imageTag);
+      const image = await this.o.docker.raw.getImage(imageRef).inspect().catch((imageError: unknown) => {
+        if ((imageError as { statusCode?: number }).statusCode !== 404) throw imageError;
+        throw new ServiceError(missingContainerImageGuidance(id, imageRef));
+      }) as { Id?: unknown };
       if (typeof image.Id !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(image.Id)) {
         throw new ServiceError(`实例 ${id} 容器缺失，且本机没有可验证的原镜像；请先恢复镜像后重试`);
       }
@@ -654,7 +679,7 @@ export class InstanceService {
         runtimeMode: inst.nodeRuntimeMode ?? 'legacy',
         imageId: image.Id,
         running: true,
-      });
+      }).catch((error: unknown) => { throw rebuildFailure(id, error); });
       await this.o.adminRuntime.waitReady(id, { timeoutMs: 30_000, intervalMs: 250 });
     }
     recordAudit(this.o.db, { actor, action: 'start-instance', target: id, result: 'ok' });
@@ -1025,7 +1050,13 @@ export class InstanceService {
     if (from === imageTag) {
       throw new ServiceError(`实例 ${id} 已经是 ${imageTag}，无需升级`);
     }
-    await this.o.docker.assertManaged(id);
+    // 恢复到新机器、或容器被人删掉之后，只剩台账和数据目录。这时没有旧容器要保护，直接用新镜像建即可
+    let hadContainer = true;
+    try { await this.o.docker.assertManaged(id); }
+    catch (error) {
+      if ((error as { statusCode?: number }).statusCode !== 404) throw error;
+      hadContainer = false;
+    }
 
     // ① 先确认新镜像在本机 —— 见上面「顺序」那段，这一步绝不能挪到后面
     await this.o.docker.assertImagePresent(this.o.docker.imageRef(imageTag));
@@ -1046,6 +1077,20 @@ export class InstanceService {
       await this.o.docker.createInstance(spec(imageTag), settings, runtimeMode);
       await this.o.docker.start(id);
     } catch (e) {
+      if (!hadContainer) {
+        // 本来就没有可退回的容器：清掉半成品，回到升级前的样子，台账仍指向原版本
+        await this.o.docker.remove(id, { removeData: false }).catch(() => { /* 下次启动或升级会再清理一次 */ });
+        recordAudit(this.o.db, {
+          actor, action: 'upgrade-instance-image', target: id, result: 'fail',
+          detail: `${from} → ${imageTag} 失败：${(e as Error).message}；升级前容器已不存在，未创建新容器`,
+        });
+        const failure = rebuildFailure(id, e);
+        if (failure !== e) throw failure;
+        throw new ServiceError(
+          `升级 ${id} 到 ${imageTag} 失败：${(e as Error).message}。升级前容器就不存在，`
+          + '本次没有留下新容器；数据目录没有改动，处理后可以再次启动或升级',
+        );
+      }
       // ③ 起不来就退回旧版本，别把实例丢在半路
       let rollbackError = '';
       try {

@@ -818,6 +818,83 @@ test('start recreates a missing managed container from the persisted instance re
   );
 });
 
+/** After a restore on another host the record and data directory exist, the container does not. */
+function restoredFixture(images: string[]) {
+  const f = fixture();
+  const missing = () => Object.assign(new Error('no such container: tle-nr-line-a'), { statusCode: 404 });
+  f.docker.assertManaged = async (id: string) => { f.calls.push(`assertManaged:${id}`); throw missing(); };
+  (f.docker.raw as unknown as { getImage: (ref: string) => { inspect: () => Promise<{ Id: string }> } }).getImage = ref => ({
+    inspect: async () => {
+      if (!images.some(tag => ref.endsWith(`:${tag}`))) throw Object.assign(new Error(`(HTTP code 404) no such image - No such image: ${ref}`), { statusCode: 404 });
+      return { Id: `sha256:${'b'.repeat(64)}` };
+    },
+  });
+  return f;
+}
+const auditOf = (f: ReturnType<typeof fixture>, action: string) =>
+  f.db.prepare('SELECT result, detail FROM audit WHERE action = ? AND target = ?').all(action, 'line-a') as { result: string; detail: string | null }[];
+
+test('start of a restored instance names the missing image and the way out instead of a raw Docker error', async () => {
+  const f = restoredFixture([]);
+  await assert.rejects(() => f.service.start('line-a', 'admin'), (error: Error) => {
+    assert.match(error.message, /nodered\/node-red:5\.0\.4-24-minimal/);
+    assert.match(error.message, /docker pull/); assert.match(error.message, /升级/);
+    assert.doesNotMatch(error.message, /HTTP code/);
+    return true;
+  });
+  assert.equal(f.calls.some(call => /^(?:recreate|create|remove|start):/.test(call)), false);
+  assert.deepEqual(auditOf(f, 'start-instance'), []);
+});
+
+const policyDenied = () => Object.assign(new Error('(HTTP code 403) unexpected - Docker operation denied by instance isolation policy '), { statusCode: 403 });
+
+test('a rebuild the policy proxy refuses after a restore says which service to restart', async () => {
+  // Restore swaps the instances directory; a proxy started before it still has the old one mounted and refuses
+  const start = restoredFixture(['5.0.4-24-minimal']);
+  (start.docker as unknown as { recreateInstance: () => Promise<void> }).recreateInstance = async () => { throw policyDenied(); };
+  await assert.rejects(() => start.service.start('line-a', 'admin'), (error: Error) => {
+    assert.match(error.message, /docker compose restart docker-proxy/); assert.match(error.message, /HTTP code 403/);
+    return true;
+  });
+  assert.deepEqual(auditOf(start, 'start-instance'), []);
+
+  const upgrade = restoredFixture(['5.1.0-24-minimal']);
+  (upgrade.docker as unknown as { createInstance: () => Promise<void> }).createInstance = async () => { throw policyDenied(); };
+  await assert.rejects(() => upgrade.service.upgradeImage('line-a', '5.1.0-24-minimal', 'admin'), /docker compose restart docker-proxy/);
+  assert.equal(upgrade.repo.get('line-a')?.imageTag, '5.0.4-24-minimal');
+});
+
+test('a restored instance without a container can be upgraded directly to an image this host has', async () => {
+  const f = restoredFixture(['5.1.0-24-minimal']);
+  const result = await f.service.upgradeImage('line-a', '5.1.0-24-minimal', 'admin');
+  assert.deepEqual(result, { from: '5.0.4-24-minimal', to: '5.1.0-24-minimal', rolledBack: false });
+  assert.ok(f.calls.includes('create:line-a:legacy')); assert.ok(f.calls.includes('start:line-a'));
+  assert.equal(f.repo.get('line-a')?.imageTag, '5.1.0-24-minimal');
+  assert.equal(auditOf(f, 'upgrade-instance-image')[0]?.result, 'ok');
+});
+
+test('a failed upgrade of a missing container removes the half-made one and keeps the record for another try', async () => {
+  const f = restoredFixture(['5.1.0-24-minimal']);
+  let creates = 0;
+  (f.docker as unknown as { createInstance: () => Promise<void> }).createInstance = async () => { creates += 1; throw new Error('port is already allocated'); };
+  await assert.rejects(() => f.service.upgradeImage('line-a', '5.1.0-24-minimal', 'admin'), (error: Error) => {
+    assert.match(error.message, /port is already allocated/); assert.match(error.message, /数据目录/);
+    assert.doesNotMatch(error.message, /已回滚|照常运行/);
+    return true;
+  });
+  assert.equal(creates, 1, 'there is no previous container to put back');
+  assert.equal(f.calls.at(-1), 'remove:line-a');
+  assert.equal(f.repo.get('line-a')?.imageTag, '5.0.4-24-minimal');
+  assert.equal(auditOf(f, 'upgrade-instance-image')[0]?.result, 'fail');
+});
+
+test('upgrade still refuses a same-named container that belongs to someone else', async () => {
+  const f = fixture();
+  f.docker.assertManaged = async () => { throw new Error('不受本平台管理，拒绝操作'); };
+  await assert.rejects(() => f.service.upgradeImage('line-a', '5.1.0-24-minimal', 'admin'), /不受本平台管理/);
+  assert.equal(f.calls.some(call => call.startsWith('remove:')), false);
+});
+
 test('image upgrade and rollback both preserve the explicitly persisted npm runtime mode', async () => {
   const success = fixture();
   success.db.prepare("UPDATE instance SET node_runtime_mode = 'npm' WHERE id = 'line-a'").run();

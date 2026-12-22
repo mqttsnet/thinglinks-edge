@@ -19,6 +19,9 @@
 docker run --rm --pull=always --entrypoint cat mqttsnet/thinglinks-edge:1.0.2 /app/docker-compose.yml > docker-compose.yml
 ```
 
+版本号以 [Docker Hub](https://hub.docker.com/r/mqttsnet/thinglinks-edge/tags) 上已有的为准：仓库 `main` 分支先更新、镜像随后发布，中间这段时间
+`main` 里的部署文件会指向还拉不到的版本。从镜像里取出的部署文件一定与该镜像配套；不要用 `latest`。
+
 填写 Compose 顶部的访问地址与初始管理员密码，然后执行：
 
 ```bash

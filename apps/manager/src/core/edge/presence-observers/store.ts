@@ -215,6 +215,12 @@ export class PresenceObservers {
     return result;
   }
 
+  /** Whether this run still owns the collector. An expired lease is fine: replayed samples never assert presence. */
+  isCurrentRun(scope: ObserverScope, runNonce: string): boolean {
+    assertObserverId(runNonce);
+    const row = this.observer(scope);
+    return row?.lifecycle === 'active' && row.current_run === runNonce;
+  }
   hasObservers(instanceId: string, nodeId: string): boolean {
     return !!this.db.prepare('SELECT 1 FROM presence_observer_device WHERE instance_id=? AND node_id=?').get(instanceId, nodeId);
   }

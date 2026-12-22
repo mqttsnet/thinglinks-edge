@@ -177,11 +177,12 @@ export const httpReceiveRecipe: TemplateRecipe = {
       pointsOf(p),
       { protocol: 'push', sourceIds: [], httpResponse: true, silenceTimeoutMs: Number(p.silenceTimeout ?? 0) * 1000, failureWindowMs: 1000 },
     );
-    result.splice(result.findIndex(n => n.id === 'uplink'), 1);
-    result.find(n => n.id === 'device')!.wires = [['presence-uplink-request']];
-    result.push(...presenceHttpTransport());
-    result.find((n) => n.id === 'errors')!.scope = ['decode'];
-    result.find((n) => n.id === 'errors')!.wires = [['error-log', 'bad-request']];
-    return result;
+    // The device gets the receipt and repeats what was not accepted, so this flow keeps no backlog of its own.
+    const direct = result.filter(n => n.id !== 'uplink' && !n.id.startsWith('uplink-'));
+    direct.find(n => n.id === 'device')!.wires = [['presence-uplink-request']];
+    direct.push(...presenceHttpTransport());
+    direct.find((n) => n.id === 'errors')!.scope = ['decode'];
+    direct.find((n) => n.id === 'errors')!.wires = [['error-log', 'bad-request']];
+    return direct;
   },
 };

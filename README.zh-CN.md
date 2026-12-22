@@ -75,7 +75,12 @@ Manager 镜像已发布在 Docker Hub：[`mqttsnet/thinglinks-edge`](https://hub
 是覆盖 `linux/amd64` 与 `linux/arm64` 的多架构清单 —— x86 工控机和 ARM 边缘盒子敲同一条命令，
 docker 自己挑对应那一份。现场机器**不编译任何东西**，装了 docker 就够。
 
-1. 下载本版本的 [docker-compose.yml](docker-compose.yml)，放进一个独立目录。
+1. 建一个独立目录，从镜像里取出配套的部署文件。`<版本>` 换成 [Docker Hub](https://hub.docker.com/r/mqttsnet/thinglinks-edge/tags) 上已有的版本号，不要用 `latest`；仓库 `main` 分支里的 [docker-compose.yml](docker-compose.yml) 可能指向还没发布完的版本。
+
+   ```bash
+   docker run --rm --entrypoint cat mqttsnet/thinglinks-edge:<版本> /app/docker-compose.yml > docker-compose.yml
+   ```
+
 2. 填写文件顶部两项：实际访问地址（例如 `http://192.168.10.20:19100`）和自选初始管理员密码（至少 12 位）。密码填写在 `x-initial-password` 的引号中；包含 `$` 时写成 `$$`。
 3. 在该目录运行：
 

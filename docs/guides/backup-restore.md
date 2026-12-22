@@ -86,6 +86,22 @@ docker compose run --rm --no-deps --entrypoint node manager \
 维护进程需使用 Compose 提供的 `DOCKER_HOST` 策略代理地址；直接连接宿主 Docker socket 的恢复方式
 不再支持，不能用它跳过写入者检查。策略代理不可达、镜像或部署身份不一致时会拒绝恢复。
 
+## 恢复后启动
+
+恢复会整体替换 `instances` 目录，而恢复前就在运行的 `docker-proxy` 仍挂载着旧目录，看不到恢复后的实例。先重启它，再启动 Manager：
+
+```sh
+docker compose restart docker-proxy
+docker compose start manager
+```
+
+恢复到新主机时，实例列表会显示“容器缺失”，这是正常的：备份里有实例记录和数据，没有容器。处理方式有两种：
+
+- 点击“启动”：按记录用原来的 Node-RED 镜像重建容器，流程、账号和端口不变。本机没有这个镜像时会提示镜像名称，先执行 `docker pull`，或在有网的机器上 `docker save` 后拷到现场 `docker load`。
+- 点击“升级”：直接换成本机已有的、允许使用的版本。失败时不会留下新容器，数据目录不变，处理后可以重试。
+
+提示被 Docker 策略代理拒绝时，通常是漏了上面重启 `docker-proxy` 这一步。
+
 ## 中断恢复
 
 恢复先认证并检查所有待恢复普通文件的目的路径，在数据根内的私有暂存目录写入新快照。
@@ -102,7 +118,7 @@ docker compose run --rm --no-deps --entrypoint node manager \
 
 未提交事务恢复旧快照，已提交事务保留新快照并完成清理。该命令可以重试。
 不要手工删除事务目录来绕过门禁。若恢复命令失败，应排查权限、空间或文件系统错误，
-修复后再重试。成功回滚后，可重新执行正常恢复；成功恢复后再启动 Manager 和实例。
+修复后再重试。成功回滚后，可重新执行正常恢复；成功恢复后按[恢复后启动](#恢复后启动)启动 Manager 和实例。
 
 ## 尚未覆盖的边界
 

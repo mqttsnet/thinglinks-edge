@@ -333,7 +333,7 @@ await writeFile(
       imageId: state.imageId,
       scope: commandTest
         ? 'Available controls only: actual MQTT broker → actual CloudGateway/CommandBridge with fixture SQLite adapter → Node-RED protocol writes → simulated device confirmation → standard MQTT receipt. Unavailable controls are reported separately; OPC UA acquisition is still verified. No deployed ThingLinks or hardware.'
-        : 'Simulated devices → actual Node-RED drivers → actual tl-uplink → fixture ingest. No deployed ThingLinks or real hardware.',
+        : 'Simulated devices → actual Node-RED drivers → actual uplink flow → fixture ingest. No deployed ThingLinks or real hardware.',
       ...(commandTest ? { controlCoverage: {
         requested: results.length,
         passed: results.filter(result => result.controlStatus === 'passed').length,

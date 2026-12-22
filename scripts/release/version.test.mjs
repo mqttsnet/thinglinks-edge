@@ -38,7 +38,7 @@ test('the repository itself is in sync: every version place and both changelogs 
   assert.match(result.version, /^\d+\.\d+\.\d+/);
 });
 
-test('the version lives in the four product places and the shipped Compose defaults', () => {
+test('the version lives in the four product places, the shipped Compose defaults and the install instructions', () => {
   assert.deepEqual(VERSION_FILES, [
     'package.json',
     'apps/manager/package.json',
@@ -46,7 +46,16 @@ test('the version lives in the four product places and the shipped Compose defau
     'apps/manager/src/core/version.ts',
     'docker-compose.yml',
     'docker-compose.build.yml',
+    '.env.example',
+    'docs/architecture/deployment.md',
   ]);
+});
+
+test('a stale image in .env.example is reported: copied to .env it would run the old Manager under the new Compose file', (t) => {
+  const root = fixture(t, '1.4.2');
+  const file = join(root, '.env.example');
+  writeFileSync(file, readFileSync(file, 'utf8').replace('mqttsnet/thinglinks-edge:1.4.2', 'mqttsnet/thinglinks-edge:1.4.1'));
+  assert.deepEqual(checkVersions(root).problems, ['.env.example has 1.4.1, package.json has 1.4.2']);
 });
 
 test('--set writes every place, keeps the rest of each file, and --check then passes', (t) => {

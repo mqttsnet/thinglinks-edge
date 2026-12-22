@@ -323,6 +323,10 @@ export async function assertRestoreWritersStopped(config: Pick<ReturnType<typeof
   }
 }
 
+/** 恢复会替换 instances 目录；策略代理要重启才能看到新目录，否则会拒绝重建实例容器 */
+const RESTORE_NEXT_STEPS = '[restore] 接下来先执行 docker compose restart docker-proxy，再执行 docker compose start manager；'
+  + '实例容器会在下次启动实例时按记录重建。';
+
 /**
  * 恢复子命令：`node dist/index.js restore <备份文件> [--force | --allow-legacy-plaintext]`
  *
@@ -346,6 +350,7 @@ async function runRestore(argv: string[]): Promise<void> {
     await assertRestoreWritersStopped(config);
     await recoverRestoreTransaction(config.dataRoot);
     console.log('[restore] 中断事务已处理；未提交事务已回滚，已提交事务已清理。');
+    console.log(RESTORE_NEXT_STEPS);
     return;
   }
   await assertNoRestoreTransaction(config.dataRoot);
@@ -367,7 +372,7 @@ async function runRestore(argv: string[]): Promise<void> {
   console.log(`[restore] 备份时间 ${manifest.createdAt} · schema v${manifest.schemaVersion}`);
   console.log(`[restore] 实例 ${manifest.instances.length} 个：`
     + manifest.instances.map((i) => i.id).join(' '));
-  console.log('[restore] 现在可以启动 Manager；实例容器会在下次启动时按记录重建。');
+  console.log(RESTORE_NEXT_STEPS);
 }
 
 /**

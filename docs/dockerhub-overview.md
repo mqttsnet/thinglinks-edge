@@ -20,7 +20,12 @@ Apache-2.0
 The image contains the complete Manager and web console. Use this release's
 `docker-compose.yml` to prepare its restricted Docker endpoint, persistent data and default Node-RED image automatically.
 
-1. Download the matching [docker-compose.yml](https://github.com/mqttsnet/thinglinks-edge/blob/main/docker-compose.yml) into a dedicated directory. Use the Compose file shipped with your chosen image version.
+1. In a dedicated directory, take the matching Compose file out of the image. Replace `<version>` with a version from the Tags tab, not `latest`.
+
+   ```bash
+   docker run --rm --entrypoint cat mqttsnet/thinglinks-edge:<version> /app/docker-compose.yml > docker-compose.yml
+   ```
+
 2. Fill in the access URL and a chosen administrator password (at least 12 characters) at the top.
 3. Run:
 
