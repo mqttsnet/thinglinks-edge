@@ -29,7 +29,7 @@ test('S7 reads each physical source/type once and maps equal property names by s
   assert.deepEqual(r.errors, []);
   assert.deepEqual(JSON.parse(JSON.stringify(r.result._tleServices)), [{ serviceCode: 'a', values: { value: 20 } }, { serviceCode: 'b', values: { value: 8, copy: 20 } }]);
   assert.equal(flow.flows.filter(n => n.type === 's7 in').length, 1);
-  assert.equal(flow.flows.find(n => n.type === 'tl-uplink')!.serviceId, '');
+  assert.equal(String(flow.flows.find(n => n.id === 'uplink')!.func).includes('"serviceCode"'), false, 'the uplink keeps the service of each sample');
   assert.equal(flow.parameterValues!.points && JSON.stringify(flow.parameterValues!.points).includes('raw_'), false);
 });
 
@@ -67,5 +67,5 @@ test('300 Modbus points share one physical round and split into service groups o
   assert.deepEqual(Array.from(r.result._tleServices, (group: { values: object }) => Object.keys(group.values).length), [150, 150]);
   assert.equal(r.result._tleServices[0].values.p149, 149);
   assert.equal(r.result._tleServices[1].values.p149, 299);
-  assert.equal(flow.flows.filter(n => n.type === 'tl-uplink').length, 1);
+  assert.equal(flow.flows.filter(n => n.id === 'uplink').length, 1);
 });

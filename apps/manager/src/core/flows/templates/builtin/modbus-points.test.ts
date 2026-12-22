@@ -25,7 +25,7 @@ test('mixed sparse groups share one native client and one flexible reader withou
   const reader = rendered.flows.filter(node => node.type === 'modbus-flex-getter'); assert.equal(reader.length, 1);
   assert.equal(reader[0]?.keepMsgProperties, true);
   assert.equal(rendered.flows.some(node => ['exec', 'modbus-write', 'modbus-flex-write'].includes(node.type)), false);
-  assert.equal(rendered.flows.find(node => node.type === 'tl-uplink')?.serviceId, '');
+  assert.equal(rendered.flows.filter(node => node.id === 'uplink').length, 1);
   assert.ok(rendered.flows.find(node => node.id === 'presence'));
   assert.match(String(rendered.flows.find(node => node.id === 'decode')?.func), /decodeModbusPointGroup/);
 });

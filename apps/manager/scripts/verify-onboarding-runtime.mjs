@@ -151,11 +151,11 @@ try {
   assert.equal(s7Tags.find(tag => tag.serviceCode === 'boiler' && tag.tagId === 'temperature').lastValue, 51);
   assert.equal(s7Tags.find(tag => tag.tagId === 'text_number').lastValue, 27);
   assert.equal(s7Tags.find(tag => tag.serviceCode === 'cooling').lastValue, 101);
-  checks.push('S7 native REAL and STRING reads -> numeric conversion + two-service mapping (51/27/101) -> tl-uplink -> Manager field table');
+  checks.push('S7 native REAL and STRING reads -> numeric conversion + two-service mapping (51/27/101) -> uplink flow -> Manager field table');
   await deploy('builtin:opcua', { nodeId: 'opcua-device', serviceCode: 'boiler', endpoint: 'opc.tcp://127.0.0.1:15040/UA/Fixture', interval: 1,
     points: [{ source: 'ns=1;s=Temperature', property: 'temperature', dataType: 'Double', scale: 2, offset: 1 }] });
   assert.equal((await field('opcua-device', 1))[0].lastValue, 51);
-  checks.push('OPC UA real server Good scalar 25 -> conversion 51 -> tl-uplink -> Manager field table');
+  checks.push('OPC UA real server Good scalar 25 -> conversion 51 -> uplink flow -> Manager field table');
   devices.blocked.add('1:3:40');
   const beforeCancel = await getFlowSnapshot(target);
   const cancelled = (await request(`${base}/protocol-diagnostics/modbus-points`, { ...connection, clientTimeout: 5000,

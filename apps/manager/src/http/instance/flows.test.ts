@@ -315,7 +315,7 @@ test('configured copies render edited parameters while preserving unedited value
     assert.equal(response.statusCode, 200);
     const deployed = fixture.writes[0]!.flows as { type: string; port?: string; deviceId?: string; name?: string }[];
     assert.equal(deployed.find(node => node.type === 'tcp in')?.port, '16001');
-    assert.equal(deployed.find(node => node.type === 'tl-uplink')?.deviceId, 'edited-device');
+    assert.equal(deployed.find(node => node.type === 'tl-device')?.deviceId, 'edited-device');
     assert.ok(deployed.some(node => node.type === 'tcp request'), 'the original enabled control mapping must remain enabled');
     const original = await fixture.app.inject({ method: 'GET', url: `/api/templates/${saved.id}` });
     assert.equal(original.json().template.parameterValues.nodeId, 'saved-device');

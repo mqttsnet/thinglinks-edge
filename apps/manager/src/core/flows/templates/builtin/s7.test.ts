@@ -40,13 +40,13 @@ test('S7 preserves actual scalar aliases, text arrays, and existing useful scala
 });
 
 
-test('S7 observes every real poll and routes decoded samples plus native-only failures through the published uplink', () => {
+test('S7 observes every real poll and routes decoded samples plus native-only failures through the buffered uplink', () => {
   const flows = renderBuiltinTemplate(s7Recipe.id, configuration({ changesOnly: true }))!.flows;
   assert.deepEqual(flows.find(node => node.id === 'decode')?.wires, [['presence']]);
   assert.deepEqual(flows.find(node => node.id === 'presence')?.wires, [['device'], ['presence-http']]);
   assert.deepEqual(flows.find(node => node.id === 'presence-status')?.scope, ['input', 'connection']);
   assert.deepEqual(flows.find(node => node.id === 'presence-errors')?.scope, ['input', 'connection']);
-  assert.equal(flows.filter(node => node.type === 'tl-uplink').length, 1);
+  assert.equal(flows.filter(node => node.id === 'uplink-http').length, 1);
   assert.equal(flows.some(node => node.type === 'exec'), false);
   assert.throws(() => renderBuiltinTemplate(s7Recipe.id, configuration({ nodeId: 'bad/device' })), /子设备标识/);
 });

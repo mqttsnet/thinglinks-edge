@@ -93,7 +93,7 @@ const NOT_ROLE_GATED: Exemption[] = [
     protectedBy: 'per-binding HMAC signature, timestamp and nonce (edge/device-ingress.ts, device-ingress.test.ts, docs/guides/device-http-ingress.md)' },
   ...[
     '/api/edge/observers/challenge', '/api/edge/observers/activate', '/api/edge/observers/renew',
-    '/api/edge/devices', '/api/edge/devices/:nodeId/status', '/api/edge/tags', '/api/edge/values', '/api/edge/uplink',
+    '/api/edge/devices', '/api/edge/devices/:nodeId/status', '/api/edge/tags', '/api/edge/values', '/api/edge/uplink', '/api/edge/uplink/buffered',
   ].map((path) => ({ method: 'POST', path, reason: 'instance flow reports into the Manager',
     protectedBy: 'per-instance ingest bearer token (edge/ingest.ts authed; ingest-*.test.ts)' })),
   ...['/api/edge/command-bindings', '/api/edge/commands/next', '/api/edge/commands/:id/result'].map((path) => ({

@@ -31,7 +31,7 @@ test('existing OPC UA security and write contracts remain explicit and unchanged
   const connection = result.flows.find(node => node.type === 'tier0-opcua-connection')!;
   assert.equal(connection.securityPolicy, 'Basic256Sha256'); assert.equal(connection.securityMode, 'SignAndEncrypt');
   assert.deepEqual(connection.trustedCertificates, ['/data/certs/server.pem']); assert.equal(connection.user, ''); assert.equal(connection.commandQueueSize, 1);
-  assert.ok(result.flows.some(node => node.type === 'tier0-opcua-write')); assert.ok(result.flows.some(node => node.type === 'tl-uplink'));
+  assert.ok(result.flows.some(node => node.type === 'tier0-opcua-write')); assert.ok(result.flows.some(node => node.id === 'uplink'));
   assert.throws(() => renderBuiltinTemplate(controlledOpcuaRecipe.id, configuration({ ...secure, trustedCertificates: '' })), /信任证书/);
   assert.throws(() => renderBuiltinTemplate(controlledOpcuaRecipe.id, configuration({ ...secure, securityMode: 'None' })), /策略与模式/);
   assert.throws(() => renderBuiltinTemplate(controlledOpcuaRecipe.id, configuration({ ...secure, privateKeyFile: '../secret.key' })), /实例内.*路径/);

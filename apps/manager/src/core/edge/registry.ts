@@ -240,6 +240,54 @@ export class FieldRegistry {
     return n;
   }
 
+  /**
+   * 补录管理台不可达期间采到的值，`at` 是当时的采集时刻。
+   *
+   * 与 {@link recordValues} 的区别：历史按时刻补在中间；当前值和最近收到时间只往新的方向更新；
+   * 不改在线状态，也不做点位告警求值 —— 拿旧数据触发告警，会让人去处理一件已经过去的事。
+   * 同一批重复提交不会产生重复历史。
+   */
+  recordBuffered(instanceId: string, values: (TagValueInput & { at: string })[]): number {
+    assertId(instanceId, 'instanceId');
+    const key = 'instance_id = ? AND node_id = ? AND service_code = ? AND tag_id = ?';
+    const upsertTag = this.db.prepare(
+      `INSERT INTO field_tag (instance_id, node_id, service_code, tag_id) VALUES (?, ?, ?, ?)
+       ON CONFLICT(instance_id, node_id, service_code, tag_id) DO NOTHING`,
+    );
+    const setNewer = this.db.prepare(
+      `UPDATE field_tag SET last_value = ?, quality = ?, last_at = ? WHERE ${key} AND (last_at IS NULL OR last_at < ?)`,
+    );
+    const markHist = this.db.prepare(`UPDATE field_tag SET hist_at = ? WHERE ${key} AND (hist_at IS NULL OR hist_at < ?)`);
+    const seen = this.db.prepare(
+      'UPDATE field_device SET last_seen = ? WHERE instance_id = ? AND node_id = ? AND (last_seen IS NULL OR last_seen < ?)',
+    );
+    const n = this.db.transaction((items: (TagValueInput & { at: string })[]) => {
+      for (const v of items) {
+        assertId(v.nodeId, 'nodeId');
+        assertId(v.tagId, 'tagId');
+        const serviceCode = fieldServiceCode(v.serviceCode);
+        const scope = [instanceId, v.nodeId, serviceCode, v.tagId] as const;
+        const value = JSON.stringify(v.value ?? null), quality = v.quality ?? 'good', { at } = v;
+        upsertTag.run(...scope);
+        if (this.history?.enabled) {
+          const prev = this.history.before(instanceId, v.nodeId, v.tagId, serviceCode, at);
+          const repeated = prev?.at === at && prev.value === value && prev.quality === quality;
+          if (!repeated && shouldStore(
+            { value: prev?.value ?? undefined, quality: prev?.quality, histAt: prev?.at }, { value, quality, at }, this.history.limits,
+          )) {
+            this.history.append(instanceId, v.nodeId, v.tagId, { at, value, quality }, serviceCode);
+            markHist.run(at, ...scope, at);
+          }
+        }
+        setNewer.run(value, quality, at, ...scope, at);
+        seen.run(at, instanceId, v.nodeId, at);
+      }
+      return items.length;
+    })(values);
+    this.history?.prune();
+    return n;
+  }
+
   devices(instanceId?: string): FieldDeviceRecord[] {
     const rows = instanceId
       ? this.db.prepare('SELECT * FROM field_device WHERE instance_id = ? ORDER BY node_id').all(instanceId)
