@@ -88,7 +88,12 @@ Manager 이미지는 Docker Hub 에 [`mqttsnet/thinglinks-edge`](https://hub.doc
 x86 산업용 PC 와 ARM 엣지 박스에서 동일한 명령을 사용합니다.
 현장 머신에서는 아무것도 빌드하지 않으며, Docker 만 있으면 됩니다.
 
-1. 이 버전의 [docker-compose.yml](docker-compose.yml)을 전용 디렉터리에 저장합니다.
+1. 전용 디렉터리에서 이미지에 포함된 Compose 파일을 꺼냅니다. `<version>`은 [Docker Hub](https://hub.docker.com/r/mqttsnet/thinglinks-edge/tags)에 공개된 버전으로 바꾸고 `latest`는 사용하지 마세요. `main` 브랜치의 [docker-compose.yml](docker-compose.yml)은 아직 공개되지 않은 버전을 가리킬 수 있습니다.
+
+   ```bash
+   docker run --rm --entrypoint cat mqttsnet/thinglinks-edge:<version> /app/docker-compose.yml > docker-compose.yml
+   ```
+
 2. 파일 상단에 접속 주소와 초기 관리자 비밀번호(12자 이상)를 입력합니다. 비밀번호는 `x-initial-password`의 따옴표 안에 넣고 `$`는 `$$`로 작성합니다.
 3. 다음 명령을 실행합니다.
 
