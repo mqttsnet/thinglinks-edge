@@ -42,6 +42,7 @@ import { CommandBridge } from './core/cloud/commands/bridge.ts';
 import { PresenceSynchronizer } from './core/cloud/presence/synchronizer.ts';
 import { DeviceIdentities } from './core/edge/device-identity.ts';
 import { PresenceObservers } from './core/edge/presence-observers/index.ts';
+import { acquisitionHealth } from './core/health/acquisition.ts';
 import { PresenceObserverRuntime } from './core/edge/presence-observers/runtime.ts';
 import { FieldRegistry } from './core/edge/registry.ts';
 import { OutageLog } from './core/cloud/outage.ts';
@@ -630,6 +631,8 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<{ 
     admin: diagnosticAdmin(instanceAdmin.adminRuntime), runtime: diagnosticRuntime(repo, docker),
     generationFor: id => diagnosticGeneration(repo, id),
   });
+  const presenceObservers = new PresenceObservers(db);
+  const healthRegistry = new FieldRegistry(db);
   const service = new InstanceService({
     ...instanceAdmin.instanceServiceDeps,
     ...platformOperation.instanceServiceDeps,
@@ -637,6 +640,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<{ 
     removalLifecycle: diagnosticRemovalLifecycle(diagnosticStore, docker),
     instanceDataRoot: config.instanceDataRoot,
     readHostStats: () => readHostStats(config.dataDir),
+    acquisitionHealth: id => acquisitionHealth(healthRegistry.devices(id), presenceObservers),
     platformPackages: platformNodeServices.platformPackages,
     pendingStartCompletion,
     basePath: config.basePath,
@@ -892,7 +896,6 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<{ 
     db, cloud, identities: deviceIdentities, listInstances: signal => service.list(signal),
     onError: message => { cloud.recordPresenceError(message); console.warn(`[presence] ${message}`); },
   });
-  const presenceObservers = new PresenceObservers(db);
   const observerRuntime = new PresenceObserverRuntime({
     observers: presenceObservers, registry: new FieldRegistry(db), presence,
     listInstances: signal => service.list(signal),

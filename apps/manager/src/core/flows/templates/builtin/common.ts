@@ -1,7 +1,7 @@
 import { TemplateError, type FlowNode } from '../../types.ts';
 import { PLATFORM_NODE_PACKAGE } from '../../../nodes/platform-contract.ts';
 import { getProtocol } from '../../../protocols/catalog.ts';
-import { presenceFlow, type PresenceFlowConfig } from '../presence-flow.ts';
+import { failureReasonFlow, presenceFlow, type PresenceFlowConfig } from '../presence-flow.ts';
 import { uplinkFlow } from '../uplink-flow.ts';
 import { transformScript } from '../transform.ts';
 import type { TemplateParameter, NodeRequirement } from '../types.ts';
@@ -265,6 +265,7 @@ export function pipeline(
       [[presence ? 'presence' : 'device']],
     ),
     ...(presence ? presenceFlow({ ...presence, nodeId: String(p.nodeId), serviceCode, serviceCodes }) : []),
+    ...(presence ? failureReasonFlow([...inputs.filter((n) => n.z === 'tab').map((n) => n.id), 'decode']) : []),
     {
       id: 'device',
       type: 'tl-device',

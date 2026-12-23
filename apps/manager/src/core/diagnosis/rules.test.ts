@@ -124,7 +124,7 @@ test('a port clash or a credentials error from an earlier run is not reported on
 
 const MODBUS_WARN = nr('warn', '[modbus-flex-getter:读取寄存器] Modbus Failure On State activated Get More About It By Logging');
 const offlineDevice = (nodeId: string, over: Partial<OfflineDevice> = {}): OfflineDevice =>
-  ({ nodeId, protocol: 'modbus-tcp', address: '192.0.2.10:502', collector: 'running', probe: null, ...over });
+  ({ nodeId, protocol: 'modbus-tcp', address: '192.0.2.10:502', collector: 'running', probe: null, failure: null, ...over });
 const fieldReport = (offline: OfflineDevice[], log: string[] = [], options: { locale?: 'zh-CN' | 'en-US'; excerpts?: boolean } = {}) => diagnose(RULES,
   facts({ instances: [instance('line-a', { devices: { total: offline.length, offline, unknown: 0 }, log: [...bootLog(), ...log] })] }),
   { locale: options.locale ?? 'zh-CN', now: NOW, ...(options.excerpts === undefined ? {} : { excerpts: options.excerpts }) });
@@ -171,4 +171,18 @@ test('callers without log access see the verdict but no device address', () => {
   const report = fieldReport([offlineDevice('m1', { probe: { target: '192.0.2.10:502', outcome: 'refused', error: 'ECONNREFUSED' } })], [], { excerpts: false, locale: 'en-US' });
   assert.equal(report.findings[0]!.title, '1 field device is offline: connection refused');
   assert.doesNotMatch(JSON.stringify(report), /192\.0\.2\.10/);
+});
+
+test('a reason reported by the flow belongs to its device and outranks the shared log', () => {
+  const reachable = { probe: { target: '192.0.2.10:502', outcome: 'reachable', error: null } } as const;
+  const { findings } = fieldReport([
+    offlineDevice('m1', { ...reachable, failure: 'Modbus 本轮采集未完成：READ_FAILED（Modbus exception 2: Illegal data address）' }),
+    offlineDevice('m2', reachable),
+    offlineDevice('u1', { protocol: 'snmp', address: '192.0.2.12:161', failure: 'RequestTimedOutError: Request timed out' }),
+  ], [nr('error', '[x] connect ECONNREFUSED 192.0.2.99:502')]);
+  assert.deepEqual(findings.map((f) => [f.confidence, f.evidence[0]!.text, f.cause.slice(0, 8)]), [
+    ['high', '离线设备：m1', '设备回了 Mod'], ['high', '离线设备：u1', '设备不应答（超时'], ['medium', '离线设备：m2', '流程在采集，设备'],
+  ]);
+  assert.match(findings[0]!.evidence.map((e) => e.excerpt ?? '').join('\n'), /m1 .*Illegal data address/);
+  assert.equal(fieldReport([offlineDevice('m1', { collector: 'unknown', failure: '无法归类的错误' })]).findings[0]!.title, '1 台现场设备离线：采集在运行，但读不到数据');
 });

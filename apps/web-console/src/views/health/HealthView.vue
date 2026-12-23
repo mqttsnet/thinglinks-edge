@@ -26,7 +26,8 @@ import StatusStrip from '../../components/StatusStrip.vue';
 import FieldHelp from '../../components/FieldHelp.vue';
 import RefreshButton from '../../components/RefreshButton.vue';
 import { createRefreshTask } from '../../api/refresh-task';
-import { instanceUptimeLabel } from './health-status';
+import { acquisitionLabel, failingDevicesLabel, instanceUptimeLabel } from './health-status';
+import { can } from '../../api/permissions';
 import { t, type Key } from '../../i18n/index.ts';
 import I18nText from '../../i18n/I18nText.ts';
 
@@ -366,7 +367,15 @@ const shares = computed(() => {
                   <span :class="h.flow.started ? 'ok' : 'bad'">{{ h.flow.started ? t('health.layer.started') : t('health.layer.notStarted') }}</span></div>
                 <div class="r"><span class="lb">{{ t('health.layer.recentErrors') }}</span>
                   <span :class="h.flow.recentErrors ? 'bad num' : 'num'">{{ h.flow.recentErrors }}</span></div>
+                <div v-if="h.acquisition" class="r"><span class="lb">{{ t('health.layer.devices') }}</span>
+                  <span :class="h.acquisition.failing ? 'bad num' : 'num'">{{ acquisitionLabel(h.acquisition) }}</span></div>
               </div>
+            </div>
+
+            <div v-if="h.acquisition?.failing" class="err">
+              {{ failingDevicesLabel(h.acquisition) }}
+              <NButton v-if="can('field:view')" text size="tiny" type="primary"
+                       @click="router.push({ name: 'field', query: { instance: h.id } })">{{ t('health.layer.viewDevices') }}</NButton>
             </div>
 
             <div v-if="h.flow.lastError" class="err mono">{{ h.flow.lastError }}</div>

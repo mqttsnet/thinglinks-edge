@@ -33,6 +33,10 @@ const now=Date.now();
 const save=()=>globalThis.__tlePresenceRuntime=s;
 const stop=()=>{s.closed=true;s.pending=null;save();node.status({fill:'red',shape:'ring',text:'采集状态代次已失效，请重新部署'});return null;};
 const validCounter=n=>Number.isSafeInteger(n)&&n>=1;
+// A reading ends the failure: at once when the device had been reported offline, otherwise once no error has
+// followed for a whole failure window, so a block that keeps failing beside good ones stays visible.
+const settleFailure=()=>{if(s.failure&&(s.offlineSent||s.failure.ended||now-s.failure.at>=config.failureWindowMs))s.failure=null;};
+const failureText=()=>s.failure?s.failure.message:'';
 const envelope=(kind,values,services,serviceCode=config.serviceCode)=>{
  if(!s.generation||s.phase!=='active'||s.pending||now>=s.leaseExpiresAt)return null;
  if(!validCounter(s.sequence))return stop();
@@ -41,7 +45,7 @@ const envelope=(kind,values,services,serviceCode=config.serviceCode)=>{
   const serialized=JSON.stringify(services||[{serviceCode,values}]);
   meta.report=!config.changesOnly||serialized!==s.previousValues||now-s.lastFullReport>=60000;
   if(meta.report)s.lastFullReport=now;
-  s.previousValues=serialized;s.unavailableSince=null;s.consecutiveFailures=0;s.offlineSent=false;s.lastSample=now;
+  settleFailure();s.previousValues=serialized;s.unavailableSince=null;s.consecutiveFailures=0;s.offlineSent=false;s.lastSample=now;
   save();return {nodeId:config.nodeId,serviceId:serviceCode,payload:services?{__tlePresence:meta,services}:{__tlePresence:meta,values}};
  }
  meta.online=false;s.offlineSent=true;s.lastOffline=now;s.previousValues=undefined;
@@ -52,7 +56,7 @@ const hold=(values,services,serviceCode)=>{
  const serialized=JSON.stringify(services||[{serviceCode,values}]);
  const changed=!config.changesOnly||serialized!==s.previousValues||now-s.lastFullReport>=60000;
  if(changed)s.lastFullReport=now;
- s.previousValues=serialized;s.unavailableSince=null;s.consecutiveFailures=0;s.lastSample=now;save();
+ settleFailure();s.previousValues=serialized;s.unavailableSince=null;s.consecutiveFailures=0;s.lastSample=now;save();
  return changed?{nodeId:config.nodeId,serviceId:serviceCode,_tleBacklog:{observerId:node.id,runNonce:s.runNonce},payload:services?{services}:{values}}:null;
 };
 const request=operation=>{
@@ -61,12 +65,28 @@ const request=operation=>{
  const marker={runNonce:s.runNonce,id:++s.requestId,operation};
  const payload={nodeId:config.nodeId,observerId:node.id,runNonce:s.runNonce};
  if(operation==='activate')payload.ticket=s.ticket;
- else {payload.runNonce=s.runNonce;if(operation==='renew')payload.generation=s.generation;}
+ else {payload.runNonce=s.runNonce;if(operation==='renew'){
+  // Only the renewal carries the reason: samples and offline reports keep their format, and an older Manager ignores the field.
+  payload.generation=s.generation;payload.failure=s.failure?{message:s.failure.message,ageMs:now-s.failure.at}:null;s.failureSent=failureText();
+ }}
  s.pending={...marker,started:now};save();
  return {method:'POST',url:String(base).replace(/\\/$/,'')+'/api/edge/observers/'+operation,
  headers:{'content-type':'application/json',authorization:'Bearer '+token},requestTimeout:4000,
  payload,_tlePresenceRequest:marker};
 };
+if(msg._tlePresenceFailure===true){
+ const error=msg.error&&typeof msg.error==='object'?msg.error:{message:msg.error};
+ // The HTTP request node puts a transport error code in statusCode.
+ const code=typeof error.code==='string'?error.code:typeof msg.statusCode==='string'?msg.statusCode.slice(0,64):'',text=typeof error.message==='string'?error.message:'';
+ const http=Number.isInteger(msg.statusCode)&&(msg.statusCode<200||msg.statusCode>=300)?' (HTTP '+msg.statusCode+')':'';
+ const message=((code&&!text.includes(code)?code+': '+text:text)+http).replace(/[\\u0000-\\u001f\\u007f]+/g,' ').trim().slice(0,300);
+ // While it reconnects, the Modbus client only says it is not ready; the error that broke the connection says more.
+ const vague=/not ready for input|inactive client/i.test(message);
+ if(message&&!(vague&&s.failure&&!s.failure.vague&&!s.failure.ended&&now-s.failure.at<config.failureWindowMs)){
+  s.failure={message,at:now,since:s.failure?s.failure.since:now,vague};save();
+ }
+ return null;
+}
 if(msg._tlePresenceRequest){
  const marker=msg._tlePresenceRequest,pending=s.pending;
  if(!pending||!s.runNonce||marker.runNonce!==s.runNonce||marker.id!==pending.id||marker.operation!==pending.operation)return null;
@@ -100,13 +120,14 @@ if(msg._tlePresenceTick===true){
  let http=null;
  if(!s.pending&&now>=s.nextAttempt){
   if(s.phase==='challenge'||s.phase==='activate')http=request(s.phase);
-  else if(s.phase==='active'&&now>=s.nextRenew)http=request('renew');
+  else if(s.phase==='active'&&(now>=s.nextRenew
+   ||(failureText()!==(s.failureSent||'')&&now-s.lastRenew>=3000&&(!s.failure||now-s.failure.since>=1500))))http=request('renew');
  }
  save();return output||http?[output,http]:null;
 }
 if(msg._tlePresenceSource===true){
  const observation=observe(msg);
- if(observation.ready||observation.reachable){s.acceptSample=true;s.unavailableSince=null;s.consecutiveFailures=0;s.offlineSent=false;save();return null;}
+ if(observation.ready||observation.reachable){if(s.offlineSent&&s.failure)s.failure.ended=true;s.acceptSample=true;s.unavailableSince=null;s.consecutiveFailures=0;s.offlineSent=false;save();return null;}
  if(observation.unavailable&&(!observation.requiresSample||s.lastSample!==undefined)){
   if(s.unavailableSince===null)s.unavailableSince=now;
   s.needsConsecutive=observation.consecutive===true;s.consecutiveFailures=(s.consecutiveFailures||0)+1;
@@ -154,6 +175,18 @@ export function presenceObserverDevice(node: FlowNode): string | undefined {
     const nodeId = config && typeof config === 'object' ? (config as { nodeId?: unknown }).nodeId : undefined;
     return typeof nodeId === 'string' ? nodeId : undefined;
   } catch { return undefined; }
+}
+
+/**
+ * Why reads fail, for the Field devices page. Every acquisition node hands its errors to the editor log only;
+ * this second catch keeps the latest one for the presence Function, which sends it with the lease renewal.
+ * Uplink and Manager errors stay out: they say nothing about the device.
+ */
+export function failureReasonFlow(scope: string[]): FlowNode[] {
+  return [
+    { id: 'presence-read-errors', type: 'catch', z: 'tab', name: '采集失败原因', scope, uncaught: false, x: 160, y: 660, wires: [['presence-failure']] },
+    { id: 'presence-failure', type: 'change', z: 'tab', name: '记录失败原因', rules: [{ t: 'set', p: '_tlePresenceFailure', pt: 'msg', to: 'true', tot: 'bool' }], x: 400, y: 660, wires: [['presence']] },
+  ];
 }
 
 /** Native observation remains protocol-specific; state transport and runtime fencing are shared. */

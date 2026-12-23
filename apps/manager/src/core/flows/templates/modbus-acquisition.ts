@@ -62,10 +62,12 @@ export function modbusAcquisitionScript(config: ModbusRoundConfig): string {
   return `${modbusRoundProgram(config)}
 const holder=globalThis.__tleModbusAcquisition;
 if(!holder)return null;
+// The driver's own error text says why; the round only knows that it failed.
+const cause=msg&&msg.error&&msg.error.message?'（'+String(msg.error.message).slice(0,200)+'）':'';
 const complete=result=>{
  holder.round=result.state;
  if(result.request||result.complete||result.failure){if(holder.timer!==undefined)clearTimeout(holder.timer);holder.timer=undefined;}
- if(result.failure)node.error('Modbus 本轮采集未完成：'+result.failure,{error:{code:result.failure}});
+ if(result.failure)node.error('Modbus 本轮采集未完成：'+result.failure+cause,{error:{code:result.failure}});
  if(result.request){
   const nonce=result.state.nonce,index=result.state.index,run=holder.run;
   holder.timer=setTimeout(()=>{

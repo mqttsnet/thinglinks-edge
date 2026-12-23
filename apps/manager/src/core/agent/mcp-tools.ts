@@ -411,7 +411,7 @@ export const TOOLS: ToolDefinition[] = [
   {
     name: 'get_instance_health',
     title: '实例健康',
-    description: '实时探测一台实例的三层健康：容器（运行、重启次数、CPU、内存）、应用（HTTP 可达与延迟）、流程（是否启动、近期错误数），并给出综合判定。',
+    description: '实时探测一台实例的三层健康：容器（运行、重启次数、CPU、内存）、应用（HTTP 可达与延迟）、流程（是否启动、近期错误数、采集中的设备有几台读不到数据），并给出综合判定。',
     scope: 'health:read',
     inputSchema: { type: 'object', properties: { instanceId: ID }, required: ['instanceId'], additionalProperties: false },
     async run(args, access, deps) {
@@ -424,6 +424,7 @@ export const TOOLS: ToolDefinition[] = [
         container: h.container,
         app: { ok: h.app.ok, status: h.app.status, latencyMs: h.app.latencyMs },
         flow: { started: h.flow.started, recentErrors: h.flow.recentErrors },
+        ...(h.acquisition ? { acquisition: { devices: h.acquisition.devices, failing: h.acquisition.failing } } : {}),
       };
       return { data, summary: { verdict: h.verdict }, instanceId };
     },

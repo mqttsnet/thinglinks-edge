@@ -111,6 +111,8 @@ export interface InstanceHealth {
   container: ContainerHealth;
   app: { ok: boolean; status: number | null; latencyMs: number | null; error?: string };
   flow: { started: boolean; recentErrors: number; lastError: string | null };
+  /** 采集正在运行的设备；实例没在运行时没有 */
+  acquisition?: { devices: number; failing: number; failingDevices: string[] };
   verdict: 'healthy' | 'degraded' | 'down';
 }
 
@@ -585,6 +587,8 @@ export interface BackupInspect {
 export interface FieldDeviceRecord {
   /** Present for templates with ordered per-collector observations. */
   presenceState?: 'online' | 'offline' | 'unknown';
+  /** 最近一次读取失败；流程没有上报原因（旧流程、采集没有在运行）时没有这一项 */
+  failure?: { kind: string; message: string; lastAt: string };
   instanceId: string;
   nodeId: string;
   name: string;

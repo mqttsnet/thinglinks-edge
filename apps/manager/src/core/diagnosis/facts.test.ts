@@ -8,7 +8,7 @@ const view = (id: string, running = true): InstanceView => ({ id, name: id, imag
 
 type SourceDevice = ReturnType<FactSource['devices']>[number];
 const device = (nodeId: string, presence: SourceDevice['presence'], over: Partial<SourceDevice> = {}): SourceDevice => ({
-  nodeId, presence, protocol: 'modbus-tcp', address: '192.0.2.10:502', collector: 'running', ...over,
+  nodeId, presence, protocol: 'modbus-tcp', address: '192.0.2.10:502', collector: 'running', failure: null, ...over,
 });
 
 function source(over: Partial<FactSource> = {}): FactSource {
@@ -40,7 +40,7 @@ test('facts only cover visible instances, and their alerts, conflicts and owners
   assert.deepEqual(facts.activeAlerts, ['cloud', 'instance:a']);
   assert.deepEqual(facts.identityConflicts.map((c) => [c.nodeId, c.owners]), [['n1', ['b']]]);
   const a = facts.instances[0]!;
-  assert.deepEqual(a.devices, { total: 3, offline: [{ nodeId: 'd1', protocol: 'modbus-tcp', address: '192.0.2.10:502', collector: 'running', probe: null }], unknown: 1 });
+  assert.deepEqual(a.devices, { total: 3, offline: [{ nodeId: 'd1', protocol: 'modbus-tcp', address: '192.0.2.10:502', collector: 'running', probe: null, failure: null }], unknown: 1 });
   assert.deepEqual(a.migration, { phase: 'manual_required', error: 'install' });
   assert.equal(facts.instances[1]!.migration, null, '已完成的迁移不算');
   const one = await collectFacts(source(), { visible: () => true, instanceId: 'b' });

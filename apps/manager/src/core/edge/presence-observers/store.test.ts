@@ -333,3 +333,34 @@ test('a confirmed stop clears the unknown-source guard; a restart over capacity 
     assert.equal(f.observers.aggregate('i', 'device'), undefined);
   } finally { f.db.close(); }
 });
+
+test('a reported reason lives with the collector: renewed, cleared by it, by data after an outage and by a replaced run', () => {
+  const f = fixture(); try {
+    let run = activate(f.observers);
+    const renew = (failure?: unknown) => f.observers.renew(scope, { runNonce: 'run-a', generation: run.generation, ...(failure === undefined ? {} : { failure }) });
+    f.time(5000); renew({ message: ' Timed out ', ageMs: 1500 });
+    assert.deepEqual(f.observers.failure('i', 'device'), { message: 'Timed out', lastAt: 3500, since: 3500 });
+    f.time(6000); renew({ message: 'refused', ageMs: 0 });
+    assert.deepEqual(f.observers.failure('i', 'device'), { message: 'refused', lastAt: 6000, since: 3500 }, '换了一种错误仍是同一次故障');
+    renew(); assert.equal(f.observers.failure('i', 'device')?.message, 'refused', '旧流程的续约不带原因，不影响已有的');
+    renew(null); assert.equal(f.observers.failure('i', 'device'), undefined);
+    renew({ message: 'refused', ageMs: 0 });
+    f.observers.accept(scope, sample('run-a', run.generation, 1));
+    assert.equal(f.observers.failure('i', 'device')?.message, 'refused', '在线时的部分失败不被另一组的数据抹掉');
+    f.observers.accept(scope, offline('run-a', run.generation, 2)); f.observers.accept(scope, sample('run-a', run.generation, 3));
+    assert.equal(f.observers.failure('i', 'device'), undefined, '断开后恢复出数据，原因随即结束');
+    renew({ message: 'again', ageMs: 0 }); run = activate(f.observers, scope, 'run-b');
+    assert.equal(f.observers.failure('i', 'device'), undefined);
+  } finally { f.db.close(); }
+});
+
+test('malformed reasons never cost a collector its lease, and a lapsed collector has no current reason', () => {
+  const f = fixture(); try {
+    const run = activate(f.observers);
+    for (const failure of ['text', 7, [], { message: 5 }, { message: '' }, { message: 'x'.repeat(5000), ageMs: Number.NaN }]) {
+      assert.equal(f.observers.renew(scope, { runNonce: 'run-a', generation: run.generation, failure }).generation, run.generation);
+    }
+    assert.equal(f.observers.failure('i', 'device')?.message.length, 400);
+    f.time(run.leaseExpiresAt); assert.equal(f.observers.failure('i', 'device'), undefined);
+  } finally { f.db.close(); }
+});

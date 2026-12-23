@@ -18,7 +18,7 @@ const chatter = (n: number) => Array.from({ length: n }, (_, i) => nr('info', `[
 /** 默认是自己搭的流程：没有采集状态节点，也没有能探测的地址 */
 const offline = (ids: string[], over: Partial<OfflineDevice> = {}) => ({
   total: ids.length + 2, unknown: 0,
-  offline: ids.map((nodeId): OfflineDevice => ({ nodeId, protocol: '', address: '', collector: 'unknown', probe: null, ...over })),
+  offline: ids.map((nodeId): OfflineDevice => ({ nodeId, protocol: '', address: '', collector: 'unknown', probe: null, failure: null, ...over })),
 });
 const modbus = (over: Partial<OfflineDevice> = {}): Partial<OfflineDevice> => ({ protocol: 'modbus-tcp', address: '192.0.2.10:502', collector: 'running', ...over });
 const probe = (outcome: NonNullable<OfflineDevice['probe']>['outcome'], error: string | null, target = '192.0.2.10:502') => ({ probe: { target, outcome, error } });
