@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { instanceUptimeLabel } from './health-status.ts';
+import { acquisitionLabel, failingDevicesLabel, instanceUptimeLabel } from './health-status.ts';
 import { setLocale } from '../../i18n/index.ts';
 
 const base = (state: string, running: boolean, startedAt: string | null) => ({
@@ -28,4 +28,12 @@ test('英文界面下运行时长与停止状态使用英文', () => {
   } finally {
     setLocale('zh-CN');
   }
+});
+
+test('acquisition row counts devices that deliver no data and names a bounded list', () => {
+  assert.equal(acquisitionLabel({ devices: 0, failing: 0, failingDevices: [] }), '没有');
+  assert.equal(acquisitionLabel({ devices: 5, failing: 0, failingDevices: [] }), '5 台正常');
+  assert.equal(acquisitionLabel({ devices: 5, failing: 2, failingDevices: ['meter-1', 'plc-2'] }), '2 / 5 台异常');
+  assert.equal(failingDevicesLabel({ devices: 5, failing: 2, failingDevices: ['meter-1', 'plc-2'] }), '读不到数据的设备：meter-1、plc-2');
+  assert.equal(failingDevicesLabel({ devices: 30, failing: 12, failingDevices: ['a', 'b'] }), '读不到数据的设备：a、b 等 12 台');
 });

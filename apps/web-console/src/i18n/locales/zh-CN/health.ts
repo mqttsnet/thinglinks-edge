@@ -7,7 +7,7 @@ const health = {
   errorRetry: '{error}，可点击刷新重试。',
   errorRetryKept: '{error}，可点击刷新重试。当前保留上次读取的状态。',
   help: {
-    layers: '三层探针：容器、应用、业务，每 5 秒刷新。',
+    layers: '三层探针：容器、应用、业务，每 5 秒刷新。有设备读不到数据时，实例显示为降级。',
     current: '上方数字是{now}的探针结果；下方曲线是后台每 {interval} 秒采一次攒出来的历史。',
     now: '此刻',
     memory: '历史{memoryOnly}，重启后从零开始，这是为了不往边缘盒子的 SD 卡上反复写库。要长期留存请接云端。',
@@ -93,6 +93,13 @@ const health = {
     started: '已启动',
     notStarted: '未启动',
     recentErrors: '近期错误',
+    devices: '采集设备',
+    devicesOk: '{count} 台正常',
+    devicesFailing: '{failing} / {count} 台异常',
+    devicesNone: '没有',
+    failingDevices: '读不到数据的设备：{names}',
+    failingMore: '{names} 等 {count} 台',
+    viewDevices: '查看原因',
   },
 };
 

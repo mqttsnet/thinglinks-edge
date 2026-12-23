@@ -111,6 +111,8 @@ export interface InstanceHealth {
   container: ContainerHealth;
   app: { ok: boolean; status: number | null; latencyMs: number | null; error?: string };
   flow: { started: boolean; recentErrors: number; lastError: string | null };
+  /** 采集正在运行的设备；实例没在运行时没有 */
+  acquisition?: { devices: number; failing: number; failingDevices: string[] };
   verdict: 'healthy' | 'degraded' | 'down';
 }
 

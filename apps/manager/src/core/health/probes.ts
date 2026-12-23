@@ -3,12 +3,13 @@
  *
  *   容器层：运行状态、CPU、内存、重启次数
  *   应用层：HTTP 探针存活与响应延迟
- *   业务层：flow 是否已启动、近期是否有节点报错
+ *   业务层：flow 是否已启动、近期是否有节点报错、采集中的设备读不读得到数据
  *
  * 分层的意义：容器在跑 ≠ Node-RED 活着 ≠ 流程在正常工作。
  * 只看容器状态会漏掉「进程还在但已经不干活」这类故障。
  */
 import type Docker from 'dockerode';
+import type { AcquisitionHealth } from './acquisition.ts';
 
 export interface ContainerHealth {
   state: string;
@@ -43,6 +44,8 @@ export interface InstanceHealth {
   container: ContainerHealth;
   app: AppHealth;
   flow: FlowHealth;
+  /** 实例没在运行、或读不到台账时没有这一项 */
+  acquisition?: AcquisitionHealth;
   /** 综合判定：三层任一异常即非 healthy */
   verdict: 'healthy' | 'degraded' | 'down';
 }
@@ -106,10 +109,10 @@ export function analyzeLogs(logs: string): FlowHealth {
   };
 }
 
-export function judge(container: ContainerHealth, app: AppHealth, flow: FlowHealth): InstanceHealth['verdict'] {
+export function judge(container: ContainerHealth, app: AppHealth, flow: FlowHealth, acquisition?: AcquisitionHealth): InstanceHealth['verdict'] {
   if (!container.running) return 'down';
   if (!app.ok) return 'down';           // 容器在跑但 HTTP 不通 = 进程假死
-  if (!flow.started || flow.recentErrors > 0) return 'degraded';
+  if (!flow.started || flow.recentErrors > 0 || (acquisition?.failing ?? 0) > 0) return 'degraded';
   return 'healthy';
 }
 
