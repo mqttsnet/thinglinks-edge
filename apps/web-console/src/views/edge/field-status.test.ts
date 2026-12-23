@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fieldDeviceStatus } from './field-status.ts';
+import { fieldDeviceFailure, fieldDeviceStatus } from './field-status.ts';
 
 test('a stopped instance overrides a device that last reported online without changing its record', () => {
   const device = Object.freeze({ online: true, lastSeen: '2026-09-09T14:00:00.000Z' });
@@ -61,4 +61,20 @@ test('status labels follow the display language', async () => {
     assert.equal(fieldDeviceStatus({ online: true }, { state: 'exited', running: false }).label, 'Instance stopped');
     assert.equal(fieldDeviceStatus({ online: true }).label, 'Online');
   } finally { setLocale('zh-CN'); }
+});
+
+test('a failing device shows its reason; a device that still counts as online is only a warning', () => {
+  const failure = { kind: 'timeout', message: 'Timed out', lastAt: '2026-12-22T14:00:00.000Z' };
+  assert.deepEqual(fieldDeviceFailure({ failure }, { online: false, instanceUnavailable: false }), {
+    label: '设备不应答', advice: '检查设备电源和网络，再核对 IP、端口和站号；串口服务器还要核对帧格式。', severity: 'error', message: 'Timed out', lastAt: failure.lastAt,
+  });
+  const partial = fieldDeviceFailure({ failure }, { online: true, instanceUnavailable: false });
+  assert.deepEqual([partial?.label, partial?.severity], ['最近有读取失败：设备不应答', 'warning']);
+});
+
+test('no reason is invented: stopped instances and devices without one show none, unknown kinds stay generic', () => {
+  const failure = { kind: 'from-a-newer-manager', message: 'x', lastAt: '' };
+  assert.equal(fieldDeviceFailure({}, { online: false, instanceUnavailable: false }), null);
+  assert.equal(fieldDeviceFailure({ failure }, { online: false, instanceUnavailable: true }), null);
+  assert.equal(fieldDeviceFailure({ failure }, { online: false, instanceUnavailable: false })?.label, '采集失败');
 });

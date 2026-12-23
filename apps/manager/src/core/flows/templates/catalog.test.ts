@@ -51,6 +51,10 @@ test('all recipes render cloud identity and actual upstream node configuration',
       assert.match(String(result.flows.find(n => n.id === 'decode')!.func), /"serviceCode":"telemetry"/);
       assert.equal(result.flows.some(n => n.type === 'tl-uplink'), false, 'the published node drops readings while the Manager is stopped');
     }
+    const reasons = result.flows.find((n) => n.id === 'presence-read-errors')!;
+    assert.ok((reasons.scope as string[]).includes('decode'), `${t.id} reports why reads fail`);
+    assert.equal((reasons.scope as string[]).some((id) => /^(?:uplink|device|presence)/.test(id)), false, 'Manager errors say nothing about the device');
+    assert.deepEqual(result.flows.find((n) => n.id === 'presence-failure')!.wires, [['presence']]);
     const ids = new Set(result.flows.map((n) => n.id));
     assert.equal(ids.size, result.flows.length);
     for (const n of result.flows)

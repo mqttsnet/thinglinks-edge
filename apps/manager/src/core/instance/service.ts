@@ -29,6 +29,7 @@ import { assertValidId } from './container-spec.ts';
 import { generatePassword } from '../auth/crypto.ts';
 import { validatePortMappings, recommendPorts, type PortRange, type PortMapping } from './ports.ts';
 import { HealthProbe, analyzeLogs, judge, type InstanceHealth } from '../health/probes.ts';
+import type { AcquisitionHealth } from '../health/acquisition.ts';
 import { readHostStats, isExhausted, type HostStats } from '../health/host-stats.ts';
 import type { InstanceOperationLease } from './operation-gate.ts';
 import { InstanceOperationGate } from './operation-gate.ts';
@@ -205,6 +206,8 @@ export interface InstanceServiceOptions {
    * 一直用着进程启动那一刻的旧清单，且没有任何症状。
    */
   palettePolicy?: (() => PalettePolicy) | undefined;
+  /** 采集中的设备读不读得到数据；没装配时健康判断只看流程日志 */
+  acquisitionHealth?: ((instanceId: string) => AcquisitionHealth) | undefined;
 }
 
 export type SameImageRecreateReason = 'operator' | 'environment-repair' | 'rollback';
@@ -243,7 +246,8 @@ export class InstanceService {
     const flow = container.running
       ? analyzeLogs(await this.o.docker.logs(id, 200).catch(() => ''))
       : { started: false, recentErrors: 0, lastError: null };
-    return { id, container, app, flow, verdict: judge(container, app, flow) };
+    const acquisition = container.running ? this.o.acquisitionHealth?.(id) : undefined;
+    return { id, container, app, flow, ...(acquisition ? { acquisition } : {}), verdict: judge(container, app, flow, acquisition) };
   }
 
   async healthAll(): Promise<InstanceHealth[]> {

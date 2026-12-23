@@ -31,3 +31,35 @@ export function fieldDeviceStatus(
   }
   return { online: device.online, label: t(device.online ? 'field.status.online' : 'field.status.offline'), instanceUnavailable: false };
 }
+
+const FAILURE_KINDS = [
+  'refused', 'unreachable', 'dns', 'disconnected', 'timeout', 'auth', 's7-access', 'opcua-cert',
+  'modbus-address', 'address', 'device-error', 'response', 'decode', 'other',
+] as const;
+
+export interface FieldDeviceFailure {
+  /** 列表里的短标签 */
+  label: string;
+  advice: string;
+  /** 设备仍算在线时用警告色 */
+  severity: 'error' | 'warning';
+  message: string;
+  lastAt: string;
+}
+
+/** 设备为什么读不到。实例没在运行时原因就是实例本身，不再重复显示最后一次采集错误。 */
+export function fieldDeviceFailure(
+  device: Pick<FieldDeviceRecord, 'failure'>,
+  status: Pick<FieldDeviceStatus, 'online' | 'instanceUnavailable'>,
+): FieldDeviceFailure | null {
+  const failure = device.failure;
+  if (!failure || status.instanceUnavailable) return null;
+  const kind = FAILURE_KINDS.find((k) => k === failure.kind) ?? 'other';
+  const reason = t(`field.failure.kind.${kind}`);
+  return {
+    label: status.online ? t('field.failure.online', { reason }) : reason,
+    advice: t(`field.failure.advice.${kind}`),
+    severity: status.online ? 'warning' : 'error',
+    message: failure.message, lastAt: failure.lastAt,
+  };
+}

@@ -161,7 +161,7 @@ export const opcuaRecipe: TemplateRecipe = {
     if (withHealth) {
       const decode = structuredClone(result.find(node => node.id === 'decode')!);
       result.push({ ...decode, id: 'health-decode', name: '健康读取与物模型映射', y: 800, wires: [['health-presence']] });
-      (result.find(node => node.id === 'errors')!.scope as string[]).push('health-decode');
+      for (const id of ['errors', 'presence-read-errors']) (result.find(node => node.id === id)!.scope as string[]).push('health-decode');
       const observer = presenceFlow({ nodeId: String(p.nodeId), serviceCode: String(p.serviceCode), serviceCodes: [...new Set(resolved.map(point => point.serviceCode))], protocol: 'opcua', sourceIds: ['health-input'], failureWindowMs: 10000 });
       for (const node of observer) { node.y = Number(node.y ?? 0) + 600; if (node.id === 'presence') node.name = '健康读取状态观察'; }
       result = appendFlows(result, observer, id => `health-${id}`);

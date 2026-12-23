@@ -32,6 +32,8 @@ export interface OfflineDevice {
   collector: CollectorState;
   /** 从 Manager 连接设备地址的结果；没有测或测不出为 null */
   probe: { target: string; outcome: ProbeOutcome; error: string | null } | null;
+  /** 流程上报的最近一次采集错误原文（已脱敏）；没有上报为 null */
+  failure: string | null;
 }
 
 export interface InstanceFacts {
@@ -87,7 +89,7 @@ export interface FactSource {
   activeAlerts: () => string[];
   identityConflicts: () => IdentityConflict[];
   devices: (instanceId: string) => Array<{
-    nodeId: string; presence: 'online' | 'offline' | 'unknown'; protocol: string; address: string; collector: CollectorState;
+    nodeId: string; presence: 'online' | 'offline' | 'unknown'; protocol: string; address: string; collector: CollectorState; failure: string | null;
   }>;
   /** 对设备地址做一次 TCP 连接：连得上返回 null，连不上返回错误码 */
   deviceProbe?: (endpoint: DeviceEndpoint) => Promise<string | null>;
@@ -126,6 +128,7 @@ async function offlineDevices(source: FactSource, running: boolean, devices: Ret
   }
   return offline.map(({ device: d, target }) => ({
     nodeId: d.nodeId, protocol: d.protocol, address: d.address, collector: d.collector, probe: results.get(target) ?? null,
+    failure: d.failure === null ? null : source.redact(d.failure),
   }));
 }
 

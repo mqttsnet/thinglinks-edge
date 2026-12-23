@@ -9,7 +9,7 @@ const health: SameShape<typeof zh> = {
   errorRetry: '{error}. Click Refresh to retry.',
   errorRetryKept: '{error}. Click Refresh to retry. Showing the last status read.',
   help: {
-    layers: 'Three probe layers (container, application, business) refresh every 5 seconds.',
+    layers: 'Three probe layers (container, application, business) refresh every 5 seconds. An instance shows as degraded while a device delivers no data.',
     current: 'The numbers above are {now} probe results; the charts below are history sampled in the background every {interval} seconds.',
     now: 'current',
     memory: 'History {memoryOnly} and starts over after a restart, to avoid repeated database writes to the edge box’s SD card. Connect to the cloud for long-term retention.',
@@ -95,6 +95,13 @@ const health: SameShape<typeof zh> = {
     started: 'Started',
     notStarted: 'Not started',
     recentErrors: 'Recent errors',
+    devices: 'Acquired devices',
+    devicesOk: '{count} OK',
+    devicesFailing: '{failing} of {count} failing',
+    devicesNone: 'None',
+    failingDevices: 'Devices without data: {names}',
+    failingMore: '{names} and more, {count} in total',
+    viewDevices: 'View reasons',
   },
 };
 
