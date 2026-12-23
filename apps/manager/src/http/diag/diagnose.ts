@@ -35,7 +35,7 @@ export function diagnosisSource(ctx: HttpContext): FactSource {
     activeAlerts: () => (db.prepare('SELECT key FROM system_alert_state WHERE active = 1').all() as Array<{ key: string }>).map((r) => r.key),
     identityConflicts: () => deviceIdentities?.conflicts() ?? [],
     devices: (instanceId) => new FieldRegistry(db).devices(instanceId).map((d) => {
-      const device = { nodeId: d.nodeId, protocol: d.protocol, address: d.address };
+      const device = { nodeId: d.nodeId, protocol: d.protocol, address: d.address, failure: presenceObservers.failure(d.instanceId, d.nodeId)?.message ?? null };
       if (!presenceObservers.hasObservers(d.instanceId, d.nodeId)) {
         return { ...device, collector: 'unknown' as const, presence: d.online ? 'online' as const : d.lastSeen === null ? 'unknown' as const : 'offline' as const };
       }

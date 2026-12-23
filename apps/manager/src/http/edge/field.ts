@@ -16,16 +16,30 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { HttpContext } from '../context.ts';
 import { PresenceObservers } from '../../core/edge/presence-observers/index.ts';
+import { collectionFailureKind } from '../../core/edge/collection-failure.ts';
+import { redact } from '../../core/diag/redact.ts';
+import { collectSecrets } from '../diag/secrets.ts';
 
 export function registerField(api: FastifyInstance, ctx: HttpContext): void {
   const { config, db, guard, visibleOnly } = ctx;
   const registry = new FieldRegistry(db);
   const observers = ctx.presenceObservers ?? new PresenceObservers(db);
-  const devices = (instanceId?: string) => registry.devices(instanceId).map(device => {
-    if (!observers.hasObservers(device.instanceId, device.nodeId)) return device;
-    const state = observers.aggregate(device.instanceId, device.nodeId);
-    return { ...device, online: state === true, presenceState: state === undefined ? 'unknown' : state ? 'online' : 'offline' };
-  });
+  const devices = (instanceId?: string) => {
+    let secrets: ReturnType<typeof collectSecrets> | undefined;
+    return registry.devices(instanceId).map(device => {
+      if (!observers.hasObservers(device.instanceId, device.nodeId)) return device;
+      const state = observers.aggregate(device.instanceId, device.nodeId);
+      const failure = observers.failure(device.instanceId, device.nodeId);
+      return {
+        ...device, online: state === true, presenceState: state === undefined ? 'unknown' : state ? 'online' : 'offline',
+        // 错误原文来自第三方协议节点，可能带上地址里的凭据
+        ...(failure ? { failure: {
+          kind: collectionFailureKind(failure.message), message: redact(failure.message, { secrets: secrets ??= collectSecrets(ctx) }),
+          lastAt: new Date(failure.lastAt).toISOString(),
+        } } : {}),
+      };
+    });
+  };
 
   /**
    * 读台账的鉴权。

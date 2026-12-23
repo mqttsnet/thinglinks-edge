@@ -74,6 +74,7 @@ const startNext=now=>{
  }
  return null;
 };
+const cause=msg&&msg.error&&msg.error.message?'（'+String(msg.error.message).slice(0,200)+'）':'';
 const finish=(result,nativeFinished=false)=>{
  if(!result)return null;
  holder.round=result.state;
@@ -83,7 +84,7 @@ const finish=(result,nativeFinished=false)=>{
   // Native timeouts start a connection recovery cycle. Do not burn the next group's turn before its active event.
   if(result.failure==='READ_TIMEOUT'&&!nativeFinished)holder.ready=false;
   node.status({fill:'yellow',shape:'ring',text:'分组 '+(result.groupIndex+1)+' 采集失败'});
-  node.error('Modbus 分组 '+(result.groupIndex+1)+' 本轮未上报：'+result.failure,{error:{code:result.failure}});
+  node.error('Modbus 分组 '+(result.groupIndex+1)+' 本轮未上报：'+result.failure+cause,{error:{code:result.failure}});
  }
  const sample=result.complete?{payload:result.complete}:null;
  if(sample)node.status({fill:'green',shape:'dot',text:'分组 '+(result.complete.groupIndex+1)+' 采集成功'});

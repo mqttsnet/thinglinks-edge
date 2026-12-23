@@ -585,6 +585,8 @@ export interface BackupInspect {
 export interface FieldDeviceRecord {
   /** Present for templates with ordered per-collector observations. */
   presenceState?: 'online' | 'offline' | 'unknown';
+  /** 最近一次读取失败；流程没有上报原因（旧流程、采集没有在运行）时没有这一项 */
+  failure?: { kind: string; message: string; lastAt: string };
   instanceId: string;
   nodeId: string;
   name: string;

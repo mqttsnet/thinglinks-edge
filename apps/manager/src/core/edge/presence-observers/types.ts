@@ -5,6 +5,12 @@ export type ObserverEvent = ObserverEventBase & ({ kind: 'sample'; report?: bool
 export interface ObserverAcceptance { accepted: boolean; reason?: 'stale' | 'duplicate'; state: boolean | undefined; freshData: boolean }
 export interface ObserverChallenge { ticket: string; expectedRevision: number; expiresAt: number }
 export interface ObserverActivation { observerId: string; runNonce: string; generation: number; nextSequence: number; leaseExpiresAt: number }
+/** The latest acquisition error a running collector reported; kept in memory only, collectors repeat it with every renewal. */
+export interface CollectionFailure {
+  message: string; lastAt: number;
+  /** When this uninterrupted run of failures was first reported; the text may change in between. */
+  since: number;
+}
 export type PresenceEnvelope = {
   __tlePresence: ObserverEventBase & { version: 1; observerId: string; kind: 'sample'; report?: boolean };
   values: Record<string, unknown>;

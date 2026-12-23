@@ -3,7 +3,7 @@ import type { Db } from '../../db.ts';
 import {
   PresenceObserverError, assertObserverCounter, assertObserverId,
   type ObserverScope, type ObserverEvent, type ObserverAggregate, type ObserverAcceptance,
-  type ObserverActivation, type ObserverChallenge,
+  type CollectionFailure, type ObserverActivation, type ObserverChallenge,
 } from './types.ts';
 
 interface ObserverRow {
@@ -42,6 +42,7 @@ export class PresenceObservers {
   private readonly now: () => number;
   private readonly limits: Required<Omit<Options, 'now'>>;
   private readonly activity = new Map<string, number>();
+  private readonly failures = new Map<string, CollectionFailure>();
   constructor(db: Db, options: Options = {}) {
     this.db = db; this.now = options.now ?? Date.now;
     this.limits = { maxDevices: options.maxDevices ?? 10000, maxObservers: options.maxObservers ?? 10000,
@@ -60,6 +61,27 @@ export class PresenceObservers {
   private recordActivity(instanceId: string): void {
     const current = this.activityVersion(instanceId);
     this.activity.set(instanceId, current === Number.MAX_SAFE_INTEGER ? 0 : current + 1);
+  }
+
+  /** Never rejects: a malformed reason must not cost the collector its lease. */
+  private recordFailure(scope: ObserverScope, value: unknown): void {
+    if (value === undefined) return; // Flows deployed before this version send no reason.
+    const key = identity(scope).join('\0');
+    const { message, ageMs } = (value ?? {}) as { message?: unknown; ageMs?: unknown };
+    if (typeof message !== 'string' || message.trim() === '') { this.failures.delete(key); return; }
+    const age = typeof ageMs === 'number' && Number.isFinite(ageMs) ? Math.min(Math.max(ageMs, 0), 7 * 86400000) : 0;
+    // Collectors of deleted instances leave their last reason behind; starting over is cheaper than tracking them.
+    if (this.failures.size >= this.limits.maxObservers && !this.failures.has(key)) this.failures.clear();
+    const lastAt = Math.round(this.now() - age);
+    this.failures.set(key, { message: message.trim().slice(0, 400), lastAt, since: this.failures.get(key)?.since ?? lastAt });
+  }
+  /** Why reads of this device fail: the newest reason among its collectors that still hold a lease. */
+  failure(instanceId: string, nodeId: string): CollectionFailure | undefined {
+    if (this.failures.size === 0) return undefined;
+    const rows = this.db.prepare("SELECT observer_id FROM presence_observer WHERE instance_id=? AND node_id=? AND lifecycle='active' AND lease_expires_at>?")
+      .all(instanceId, nodeId, this.now()) as { observer_id: string }[];
+    return rows.map(row => this.failures.get([instanceId, nodeId, row.observer_id].join('\0')))
+      .filter(item => item !== undefined).sort((a, b) => b.lastAt - a.lastAt)[0];
   }
 
   private observer(scope: ObserverScope): ObserverRow | undefined {
@@ -160,6 +182,7 @@ export class PresenceObservers {
       if (updated.changes !== 1) throw conflict();
       this.db.prepare('UPDATE presence_observer_run SET activated_generation=? WHERE instance_id=? AND node_id=? AND observer_id=? AND run_nonce=?')
         .run(generation, ...key, input.runNonce);
+      this.failures.delete(key.join('\0')); // The replaced run's reason does not describe the new one.
       return this.activation(this.observer(scope)!);
     })();
     this.recordActivity(scope.instanceId);
@@ -181,6 +204,8 @@ export class PresenceObservers {
         if (value && typeof (value as { then?: unknown }).then === 'function') throw new Error('presence sample commit must be synchronous');
       }
       const online = event.kind === 'sample' || event.online;
+      // Data after an outage: the old reason is over now, not at the next renewal.
+      if (online && row.state === 'offline') this.failures.delete(key.join('\0'));
       this.db.prepare('UPDATE presence_observer SET last_sequence=?,state=? WHERE instance_id=? AND node_id=? AND observer_id=?')
         .run(event.sequence, online ? 'online' : 'offline', ...key);
       return { accepted: true, state: this.aggregate(scope.instanceId, scope.nodeId), freshData: event.kind === 'sample' };
@@ -189,7 +214,7 @@ export class PresenceObservers {
     return result;
   }
 
-  renew(scope: ObserverScope, input: { runNonce: string; generation: number }): ObserverActivation {
+  renew(scope: ObserverScope, input: { runNonce: string; generation: number; failure?: unknown }): ObserverActivation {
     const key = identity(scope); assertObserverId(input.runNonce); assertObserverCounter(input.generation);
     const result = this.db.transaction(() => {
       const row = this.observer(scope), run = this.run(scope, input.runNonce);
@@ -211,6 +236,7 @@ export class PresenceObservers {
       }
       return this.activation(this.observer(scope)!);
     })();
+    this.recordFailure(scope, input.failure);
     this.recordActivity(scope.instanceId);
     return result;
   }
@@ -253,6 +279,7 @@ export class PresenceObservers {
   private fence(scope: ObserverScope, lifecycle: 'stopped' | 'retired', expectedGeneration?: number): ObserverAggregate {
     const key = identity(scope), row = this.observer(scope);
     if (row && (expectedGeneration === undefined || row.revision === expectedGeneration) && row.lifecycle !== lifecycle) {
+      this.failures.delete(key.join('\0'));
       this.db.prepare("UPDATE presence_observer SET revision=?,current_run=NULL,last_sequence=0,state='offline',lifecycle=?,lease_expires_at=0 WHERE instance_id=? AND node_id=? AND observer_id=?")
         .run(next(row.revision), lifecycle, ...key);
     }

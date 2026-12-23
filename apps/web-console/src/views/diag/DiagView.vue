@@ -11,6 +11,7 @@
  * 这组固定的、每次进审计的诊断动作。
  */
 import { ref, computed, onMounted } from 'vue';
+import { useRoute } from 'vue-router';
 import {
   NButton, NCard, NInput, NInputNumber, NSelect, NSpin, NAlert, NTag, useMessage,
 } from 'naive-ui';
@@ -21,6 +22,7 @@ import { formatTime, locale, t } from '../../i18n/index.ts';
 import I18nText from '../../i18n/I18nText.ts';
 
 const message = useMessage();
+const route = useRoute();
 
 /** 一行一个目标。用多行文本而不是标签输入：现场常常是从配置里整段粘过来的 */
 const targetsText = ref('');
@@ -81,7 +83,8 @@ async function runProbe() {
 // ── 自动诊断（C3）────────────────────────────────────────
 
 const instanceOptions = ref<Array<{ label: string; value: string }>>([]);
-const diagnoseInstance = ref<string | null>(null);
+/** 从「现场设备」点进来时只看那台实例 */
+const diagnoseInstance = ref<string | null>(typeof route.query['instance'] === 'string' ? route.query['instance'] : null);
 const diagnosing = ref(false);
 const report = ref<DiagnosisReport | null>(null);
 const diagnoseError = ref('');

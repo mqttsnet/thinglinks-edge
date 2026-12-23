@@ -170,13 +170,14 @@ const FIELD_CLASSES = [
   { key: 'timeout', pattern: /ETIMEDOUT|ESOCKETTIMEDOUT|Timed out|timed out|_TIMEOUT:|RequestTimedOutError|Timeout|no response from server/ },
 ] as const;
 type FieldClass = (typeof FIELD_CLASSES)[number]['key'];
+const fieldClass = (value: string): FieldClass | undefined => FIELD_CLASSES.find((c) => c.pattern.test(value))?.key;
 const isProblemLine = (line: string) => /\[(error|warn)\]/.test(line);
 export function fieldErrors(log: string[] | null): Map<FieldClass, string[]> {
   const out = new Map<FieldClass, string[]>();
   for (const line of log ?? []) {
     if (!isProblemLine(line)) continue;
-    const hit = FIELD_CLASSES.find((c) => c.pattern.test(line));
-    if (hit) out.set(hit.key, [...(out.get(hit.key) ?? []), line]);
+    const hit = fieldClass(line);
+    if (hit) out.set(hit, [...(out.get(hit) ?? []), line]);
   }
   return out;
 }
@@ -189,15 +190,15 @@ const MODBUS_FAILING = /Modbus Failure On State activated/;
 type OfflineKind = 'stopped' | 'refused' | 'unreachable' | 'dns' | 'reachable' | 'log' | 'push' | 'failing' | 'idle' | 'unknown';
 /**
  * 一台离线设备属于哪种情况。先看采集节点在不在运行，再看地址通不通，最后才看日志：
- * 模板流程的采集错误不进实例日志，「日志里没有错误」不能说明流程没有采集。
+ * 模板流程的采集错误不进实例日志，「日志里没有错误」不能说明流程没有采集；流程直接上报的原因属于这台设备，优先于日志。
  */
-function offlineKind(device: OfflineDevice, top: FieldClass | undefined, modbusFailing: boolean): OfflineKind {
+function offlineKind(device: OfflineDevice, error: FieldClass | undefined, modbusFailing: boolean): OfflineKind {
   if (device.collector === 'stopped') return 'stopped';
   const outcome = device.probe?.outcome;
   if (outcome !== undefined && outcome !== 'reachable') return outcome;
   if (isPushDevice(device.protocol, device.address)) return 'push';
-  if (top !== undefined && (outcome === undefined || ANSWERED.has(top))) return 'log';
-  const collecting = device.collector === 'running' || top !== undefined || (modbusFailing && /^modbus/i.test(device.protocol));
+  if (error !== undefined && (outcome === undefined || ANSWERED.has(error))) return 'log';
+  const collecting = device.collector === 'running' || device.failure !== null || error !== undefined || (modbusFailing && /^modbus/i.test(device.protocol));
   if (outcome === 'reachable') return collecting ? 'reachable' : 'idle';
   return collecting ? 'failing' : 'unknown';
 }
@@ -862,10 +863,16 @@ export const RULES: readonly Rule<DiagnosisFacts>[] = [
           [text('在 OPC UA 服务器上把网关证书移到受信任列表，并核对安全策略和模式。', 'Move the gateway certificate to the trusted list on the OPC UA server and check the security policy and mode.')]],
       };
       const modbusLines = matching(i.log, MODBUS_FAILING).filter(isProblemLine);
-      const groups = new Map<OfflineKind, OfflineDevice[]>();
+      const groups = new Map<string, { kind: OfflineKind; error: FieldClass | undefined; reported: boolean; devices: OfflineDevice[] }>();
       for (const device of i.devices.offline) {
-        const kind = offlineKind(device, top, modbusLines.length > 0);
-        groups.set(kind, [...(groups.get(kind) ?? []), device]);
+        const own = device.failure === null ? undefined : fieldClass(device.failure);
+        const error = own ?? top;
+        const kind = offlineKind(device, error, modbusLines.length > 0);
+        const reported = own !== undefined;
+        const key = kind === 'log' ? `log ${error} ${reported}` : kind;
+        const group = groups.get(key) ?? { kind, error, reported, devices: [] };
+        group.devices.push(device);
+        groups.set(key, group);
       }
       const checkFlow = text('在编辑器里确认这些设备的采集流程和节点已启用，改动已部署。', 'Make sure the collecting flows and nodes for these devices are enabled and the changes are deployed in the editor.');
       const trialRead = text('用「协议试读」对一台离线设备做单点读取，会直接给出失败原因。', 'Use the protocol trial read on one offline device; it shows the reason for the failure.');
@@ -917,11 +924,12 @@ export const RULES: readonly Rule<DiagnosisFacts>[] = [
           steps: [text('先检查设备电源和网络，再用本页「连通性探测」或「协议试读」确认设备能不能连上。', 'Check the device power and network first, then use Connectivity probe on this page or the protocol trial read to see whether the device can be reached.'), checkFlow],
         },
       };
-      return [...groups].map(([kind, devices]) => {
-        const verdict: Verdict = kind === 'log' ? { confidence: 'medium', cause: causes[top!][0], steps: causes[top!][1] } : verdicts[kind];
+      return [...groups.values()].map(({ kind, error, reported, devices }) => {
+        const verdict: Verdict = kind === 'log' ? { confidence: reported ? 'high' : 'medium', cause: causes[error!][0], steps: causes[error!][1] } : verdicts[kind];
         const { confidence, suffix, cause, steps } = verdict;
         const n = devices.length;
         const probed = devices.filter((d) => d.probe !== null);
+        const failed = kind === 'stopped' ? [] : devices.filter((d) => d.failure !== null);
         const modbus = modbusLines.length > 0 && kind !== 'stopped' && kind !== 'push' && devices.some((d) => /^modbus/i.test(d.protocol));
         return finding({
           ruleId: 'field-devices-unreachable', category: 'field', severity: 'warning', confidence, scope: instanceScope(i),
@@ -936,7 +944,11 @@ export const RULES: readonly Rule<DiagnosisFacts>[] = [
             }] : []),
             ...(kind !== 'push' && kind !== 'stopped' && devices.every((d) => d.collector === 'running')
               ? [{ text: text('采集流程在运行，上报的状态是离线', 'The collecting flow is running and reports the devices as offline') }] : []),
-            ...(kind === 'log' ? ranked.slice(0, 2).map(([key, lines]) => ({ text: text(`${lines.length} 条采集错误（${key}）`, `${lines.length} collection errors (${key})`), excerpt: excerpt(lines, 2) })) : []),
+            ...(failed.length ? [{
+              text: text(`流程上报的最近一次采集错误（${failed.length} 台设备）`, `Latest collection error reported by the flow (devices: ${failed.length})`),
+              excerpt: failed.slice(0, 6).map((d) => `${d.nodeId} ${d.failure}`).join('\n'),
+            }] : []),
+            ...(kind === 'log' && !reported ? ranked.slice(0, 2).map(([key, lines]) => ({ text: text(`${lines.length} 条采集错误（${key}）`, `${lines.length} collection errors (${key})`), excerpt: excerpt(lines, 2) })) : []),
             ...(modbus ? [{ text: text(`${modbusLines.length} 条 Modbus 读取失败记录`, `Modbus read failures in the log: ${modbusLines.length}`), excerpt: excerpt(modbusLines, 1) }] : []),
           ],
           steps,

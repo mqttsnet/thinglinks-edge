@@ -213,3 +213,53 @@ test('persistent secure connection establishment rejection eventually marks comm
  assert.ok(f.sample(),'only a new valid decoded result restores communication');
  const quality=fixture(false,{protocol:'opcua-secure'});quality.activate();quality.sample();quality.run({_tlePresenceSource:true,error:{message:'Read failed: BadUserAccessDenied'}});quality.time(11000);assert.equal(quality.tick()![0],null);
 });
+
+const failed = (f: ReturnType<typeof fixture>, message: string, extra: Msg = {}) => f.run({ _tlePresenceFailure: true, error: { message, source: { id: 'input' } }, ...extra });
+/** Runs one tick and, when it renews, answers it. Returns the reason the renewal carried. */
+const renewal = (f: ReturnType<typeof fixture>, now: number) => {
+  f.time(now); const http = f.tick()?.[1]; if (!http) return undefined;
+  f.run({ ...http, statusCode: 200, payload: { observerId: 'remapped.observer', runNonce: 'fresh-runtime', generation: 1, nextSequence: 1, leaseExpiresAt: now + 60000 } });
+  return http.payload.failure as { message: string; ageMs: number } | null;
+};
+
+test('the reason of a failed read travels with the renewal only, soon after it settles', () => {
+  const f = fixture(); f.activate(); f.sample();
+  assert.equal(failed(f, 'Timed out'), null, '记录原因本身不产生任何输出');
+  assert.equal(renewal(f, 2000), undefined, '刚出错时先不急着报，可能马上恢复');
+  assert.deepEqual(renewal(f, 4000), { message: 'Timed out', ageMs: 3000 });
+  assert.equal(renewal(f, 7500), undefined, '同一个原因不反复提前续约');
+  f.status('offline'); f.time(20000); const tick = f.tick()!;
+  assert.deepEqual(Object.keys(tick[0]!.payload), ['__tlePresence']);
+  assert.equal(JSON.stringify(tick[0]).includes('Timed out'), false, '离线观察的格式不变');
+});
+
+test('recovery ends the reason; a block that keeps failing beside good readings stays visible', () => {
+  const f = fixture(); f.activate(); f.sample();
+  failed(f, 'Modbus exception 2'); f.sample();
+  assert.deepEqual(renewal(f, 4000), { message: 'Modbus exception 2', ageMs: 3000 });
+  f.time(11000); f.sample();
+  assert.equal(renewal(f, 11100), null, '一个失败窗口内没有再出错，读数恢复即清除');
+
+  const g = fixture(false, { protocol: 'tcp-client' }); g.activate(); g.sample();
+  g.run({ _tlePresenceSource: true, error: { code: 'ECONNREFUSED', message: 'connect ECONNREFUSED' } }); failed(g, 'connect ECONNREFUSED');
+  assert.equal(renewal(g, 4000)?.message, 'connect ECONNREFUSED');
+  g.run({ _tlePresenceSource: true, status: { text: 'connected', fill: 'green' } }); g.sample();
+  assert.equal(renewal(g, 7100), null);
+});
+
+test('the recorded reason is bounded plain text and keeps the error code and HTTP status', () => {
+  const f = fixture(); f.activate();
+  failed(f, `line\n\u0000two ${'x'.repeat(900)}`, {}); assert.equal(renewal(f, 5000)?.message.length, 300);
+  f.run({ _tlePresenceFailure: true, error: { message: 'read failed', code: 'ETIMEDOUT' } }); assert.equal(renewal(f, 9000)?.message, 'ETIMEDOUT: read failed');
+  failed(f, '设备接口未返回成功状态', { statusCode: 503 }); assert.equal(renewal(f, 13000)?.message, '设备接口未返回成功状态 (HTTP 503)');
+  failed(f, '设备接口未返回成功状态', { statusCode: 'EHOSTUNREACH' }); assert.equal(renewal(f, 17000)?.message, 'EHOSTUNREACH: 设备接口未返回成功状态');
+  assert.equal(f.run({ _tlePresenceFailure: true }), null);
+});
+
+test('"not ready" while the driver reconnects does not hide the error that broke the connection, until that is old', () => {
+  const f = fixture(false, { protocol: 'modbus' }); f.activate();
+  failed(f, 'Timed out'); f.time(3000); failed(f, 'READ_FAILED（Inject while node is not ready for input.）');
+  assert.deepEqual(renewal(f, 4000), { message: 'Timed out', ageMs: 3000 });
+  f.time(11000); failed(f, 'READ_FAILED（Inject while node is not ready for input.）');
+  assert.match(renewal(f, 11100)!.message, /not ready for input/);
+});

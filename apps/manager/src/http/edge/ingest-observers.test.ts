@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import { openDb } from '../../core/db.ts';
+import { PresenceObservers } from '../../core/edge/presence-observers/index.ts';
 import { registerIngest } from './ingest.ts';
 import { registerField } from './field.ts';
 import type { HttpContext } from '../context.ts';
@@ -13,8 +14,8 @@ function fixture() {
   const observed: { instanceId: string; nodeId: string; state: boolean | undefined; fresh: boolean }[] = [];
   const app = Fastify();
   const context = {
-    config: { basePath: '' }, db,
-    repo: { allIngestTokens: () => tokens, ingestToken: (id: string) => `token-${id}` },
+    config: { basePath: '' }, db, presenceObservers: new PresenceObservers(db),
+    repo: { allIngestTokens: () => tokens, ingestToken: (id: string) => `token-${id}`, list: () => [{ id: 'i' }], credentials: () => [{ password: 'editor-password-1' }] },
     guard: () => ({ username: 'a' }),
     visibleOnly: (_user: unknown, rows: unknown[]) => rows,
     presence: {
@@ -120,5 +121,27 @@ test('invalid or failed samples cannot consume sequence numbers or create online
     assert.equal(renewed.statusCode, 200);
     assert.equal(renewed.json().generation, run.generation);
     assert.equal(f.observed.at(-1)?.fresh, false, 'runtime lease renewal is not a new sample');
+  } finally { await f.close(); }
+});
+
+test('the field list explains why a device cannot be read, without credentials, until data returns', async () => {
+  const f = fixture();
+  try {
+    await f.send('devices', { nodeId: 'd', name: 'Device' });
+    const run = await f.activate('a', 'run-a');
+    const device = async () => (await f.app.inject('/api/field/devices')).json().devices[0];
+    const renew = (failure?: unknown) => f.send('observers/renew', { ...run, ...(failure === undefined ? {} : { failure }) });
+    assert.equal((await renew()).statusCode, 200);
+    assert.equal('failure' in await device(), false, '没有原因就不编一个');
+    assert.equal((await renew({ message: 'connect ECONNREFUSED opc.tcp://operator:plc-secret-9@192.0.2.10:4840 editor-password-1', ageMs: 0 })).statusCode, 200);
+    assert.equal((await f.send('uplink', f.event(run, 1))).statusCode, 202);
+    const failing = await device();
+    assert.equal(failing.presenceState, 'offline');
+    assert.equal(failing.failure.kind, 'refused');
+    assert.doesNotMatch(failing.failure.message, /plc-secret-9|editor-password-1/);
+    assert.match(failing.failure.message, /192\.0\.2\.10:4840/);
+    assert.ok(Date.parse(failing.failure.lastAt) <= Date.now());
+    assert.equal((await f.send('uplink', f.event(run, 2, { temperature: 25 }))).statusCode, 202);
+    assert.equal('failure' in await device(), false);
   } finally { await f.close(); }
 });

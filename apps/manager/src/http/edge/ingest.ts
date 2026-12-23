@@ -178,14 +178,14 @@ export function registerIngest(api: FastifyInstance, ctx: HttpContext): void {
     api.post(`${config.basePath}/api/edge/observers/${operation}`, async (req, reply) => {
       const instanceId = authed(req, reply);
       if (!instanceId) return;
-      const b = (req.body ?? {}) as { nodeId: string; observerId: string; runNonce: string; ticket: string; generation: number };
+      const b = (req.body ?? {}) as { nodeId: string; observerId: string; runNonce: string; ticket: string; generation: number; failure?: unknown };
       const scope = { instanceId, nodeId: b.nodeId, observerId: b.observerId };
       try {
         const result = operation === 'challenge'
           ? observers.challenge(scope, b.runNonce)
           : operation === 'activate'
             ? observers.activate(scope, { runNonce: b.runNonce, ticket: b.ticket })
-            : observers.renew(scope, { runNonce: b.runNonce, generation: b.generation });
+            : observers.renew(scope, { runNonce: b.runNonce, generation: b.generation, failure: b.failure });
         aggregate(instanceId, b.nodeId);
         return reply.send(result);
       } catch (e) {

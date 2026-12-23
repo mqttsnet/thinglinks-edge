@@ -15,11 +15,11 @@
  */
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { NSelect, NSpin, NEmpty, NTag, NButton, NAlert, NPagination, useMessage } from 'naive-ui';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { api, ApiError } from '../../api/client';
 import TrendChart from '../../components/TrendChart.vue';
 import FieldValue from './components/FieldValue.vue';
-import { fieldDeviceStatus } from './field-status';
+import { fieldDeviceFailure, fieldDeviceStatus } from './field-status';
 import { createFieldRefreshTask } from './field-refresh';
 import { fieldTagKey, fieldServiceLabel, fieldTagPage, fieldServiceOptions } from './field-tags';
 import type { TagHistory } from '../../api/types';
@@ -29,11 +29,12 @@ import type {
 import FieldHelp from '../../components/FieldHelp.vue';
 import RefreshButton from '../../components/RefreshButton.vue';
 import AcquisitionDialog from '../flows/components/AcquisitionDialog.vue';
-import { canOperate } from '../../api/permissions';
+import { can, canOperate } from '../../api/permissions';
 import { formatTime, t } from '../../i18n/index.ts';
 import I18nText from '../../i18n/I18nText.ts';
 
 const router = useRouter();
+const route = useRoute();
 const message = useMessage();
 const acquisitionDialog = ref<InstanceType<typeof AcquisitionDialog>>();
 
@@ -43,12 +44,21 @@ const refreshError = ref('');
 const instanceRefreshError = ref('');
 const instances = ref<Instance[]>([]);
 /** 空串 = 跨实例聚合。后端按登录者的授权逐条过滤，这里拿到多少就是他能看多少 */
-const scope = ref('');
+const scope = ref(typeof route.query['instance'] === 'string' ? route.query['instance'] : '');
 const summary = ref<FieldSummary | null>(null);
 const devices = ref<FieldDeviceRecord[]>([]);
 const instancesById = computed(() => new Map(instances.value.map((instance) => [instance.id, instance])));
 const deviceStatus = (device: FieldDeviceRecord) =>
   fieldDeviceStatus(device, instancesById.value.get(device.instanceId));
+/** 没有或一条；用数组是为了在模板里 v-for 取到非空值 */
+const deviceFailures = (device: FieldDeviceRecord) => {
+  const failure = fieldDeviceFailure(device, deviceStatus(device));
+  return failure ? [failure] : [];
+};
+/** 离线但没有原因：旧流程不上报，或者采集根本没有在运行 */
+const failureMissing = (device: FieldDeviceRecord) =>
+  device.presenceState === 'offline' && !device.failure && !deviceStatus(device).instanceUnavailable;
+const openDiagnosis = (device: FieldDeviceRecord) => router.push({ name: 'diag', query: { instance: device.instanceId } });
 const managedOnline = computed(() => devices.value.filter((device) => deviceStatus(device).online).length);
 
 const scopeOptions = computed(() => [
@@ -385,6 +395,7 @@ function qualityBad(q: string): boolean {
               <NTag v-if="deviceStatus(d).instanceUnavailable" size="tiny">
                 {{ deviceStatus(d).label }}
               </NTag>
+              <NTag v-for="f in deviceFailures(d)" :key="f.label" size="tiny" :type="f.severity" :bordered="false">{{ f.label }}</NTag>
               <span class="mono id">{{ d.nodeId }}</span>
               <NTag v-if="d.protocol" size="tiny" round>{{ d.protocol }}</NTag>
               <span v-if="d.address" class="mono addr">{{ d.address }}</span>
@@ -395,6 +406,16 @@ function qualityBad(q: string): boolean {
             <div v-if="expanded.has(keyOf(d))" class="tags">
               <NButton v-if="canOperate(d.instanceId)" size="small" type="primary" secondary style="margin-bottom:12px"
                 :disabled="deviceStatus(d).instanceUnavailable" @click="acquisitionDialog?.open(d.instanceId, d.nodeId)">{{ t('field.device.editAcquisition') }}</NButton>
+              <NAlert v-for="f in deviceFailures(d)" :key="f.label" :type="f.severity" :bordered="false" :title="f.label" class="failure">
+                <p>{{ f.advice }}</p>
+                <p class="failure-meta">{{ t('field.failure.last', { time: fmtAbs(f.lastAt) }) }}</p>
+                <p class="failure-meta">{{ t('field.failure.original') }} <code class="mono">{{ f.message }}</code></p>
+                <NButton v-if="can('diag:run')" size="tiny" @click="openDiagnosis(d)">{{ t('field.failure.diagnose') }}</NButton>
+              </NAlert>
+              <NAlert v-if="failureMissing(d)" type="default" :bordered="false" class="failure">
+                <p>{{ t('field.failure.missing') }}</p>
+                <NButton v-if="can('diag:run')" size="tiny" @click="openDiagnosis(d)">{{ t('field.failure.diagnose') }}</NButton>
+              </NAlert>
               <NAlert v-if="tagErrors.get(keyOf(d))" type="error" :bordered="false">{{ t('field.device.tagErrorKept', { error: tagErrors.get(keyOf(d)) ?? '' }) }}</NAlert>
               <NAlert v-if="deviceStatus(d).instanceUnavailable" type="default" :bordered="false" class="last-values-note">
                 {{ t('field.device.lastValuesNote', { status: deviceStatus(d).label }) }}
@@ -622,7 +643,9 @@ function qualityBad(q: string): boolean {
 .seen { margin-left: auto; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
 
 .tags { padding: 4px 0 14px 26px; }
-.last-values-note { margin-bottom: 10px; }
+.last-values-note, .failure { margin-bottom: 10px; }
+.failure p { margin: 0 0 6px; }
+.failure-meta { color: var(--text-2); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .service-selector { max-width: 420px; margin: 8px 0 12px; }
 .service-group td { color: var(--primary); font-weight: 600; background: var(--sidebar); }
 .tag-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0; }
