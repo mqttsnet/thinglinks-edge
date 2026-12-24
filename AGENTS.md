@@ -10,6 +10,21 @@ This file is the repository-wide source of truth for coding agents.
 - Keep task-specific plans, drafts, and verification reports under ignored `tasks/`, outside the shared docs. Read a local plan only when the task explicitly references it.
 - Treat repository documentation as design context, not proof that code or runtime behavior exists.
 
+## ThingLinks skills
+
+Shared knowledge of the ThingLinks platform lives in [mqttsnet/thinglinks-skills](https://github.com/mqttsnet/thinglinks-skills). The matching skill for this repository is `thinglinks-edge`; use `thinglinks-cloud` for the platform side.
+
+- If the session already lists skills that start with `thinglinks-`, use them. Do not install them again.
+- Otherwise install the whole set once:
+
+  ```bash
+  npx -y skills add mqttsnet/thinglinks-skills --skill '*' -g -y -a claude-code codex cursor trae trae-cn
+  ```
+
+- If the current session still cannot see them, read `~/.agents/skills/<skill>/SKILL.md`.
+- If they cannot be installed, read `https://raw.githubusercontent.com/mqttsnet/thinglinks-skills/main/skills/<skill>/SKILL.md` and tell the user.
+- The rules in this file come first. When a skill and the code disagree, trust the code and tell the user.
+
 ## Project shape
 
 - Supported Node.js versions are `^22.18.0` and `^24.12.0`; the Manager image uses Node 24. TypeScript 5.9 runs in a pnpm workspace.
