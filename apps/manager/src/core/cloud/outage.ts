@@ -14,6 +14,7 @@
  *
  * 记录由链路状态变化驱动，不轮询：`begin` 在掉线时调，`restore` 在连上时调，
  * `finish` 在积压清零时调。三者都幂等，重复调用不会串出多余记录。
+ * 什么时候调由 `OutageTracker` 决定：没有积压的断网不会触发补传，不能只等补传来结束记录。
  */
 import type { Db } from '../db.ts';
 
@@ -95,10 +96,16 @@ export class OutageLog {
   /**
    * 掉线。已有未结束记录时**不新开一条** —— 连接抖动会在几秒内
    * 掉线重连好几次，每次都开一条会把列表刷成噪音，真正那次长断网反而被淹掉。
+   *
+   * 上一次还在补传时又断了，算同一次断网：清掉恢复时刻，否则会显示成「断网 0 秒」。
    */
   begin(note = ''): OutageRecord {
     const existing = this.open();
-    if (existing) return existing;
+    if (existing) {
+      if (existing.status === 'ongoing') return existing;
+      this.#db.prepare("UPDATE cloud_outage SET restored_at = NULL, status = 'ongoing' WHERE id = ?").run(existing.id);
+      return this.#byId(existing.id)!;
+    }
     const at = this.#now();
     const info = this.#db.prepare(
       'INSERT INTO cloud_outage (started_at, status, note) VALUES (?, ?, ?)',
@@ -124,11 +131,11 @@ export class OutageLog {
    * 只在 restoring 状态下生效：还没恢复就说「补完了」是自相矛盾的，
    * 那种状态多半是调用方搞错了顺序，宁可不动也不要写出一条读不懂的记录。
    */
-  finish(): OutageRecord | undefined {
+  finish(drainedAt: string = this.#now()): OutageRecord | undefined {
     const cur = this.open();
     if (!cur || cur.status !== 'restoring') return cur;
     this.#db.prepare("UPDATE cloud_outage SET drained_at = ?, status = 'done' WHERE id = ?")
-      .run(this.#now(), cur.id);
+      .run(drainedAt, cur.id);
     return this.#byId(cur.id);
   }
 
@@ -185,5 +192,55 @@ export class OutageLog {
   #byId(id: number): OutageRecord | undefined {
     const r = this.#db.prepare('SELECT * FROM cloud_outage WHERE id = ?').get(id) as Row | undefined;
     return r ? toRecord(r) : undefined;
+  }
+}
+
+export interface OutageTrackerOptions {
+  log: OutageLog;
+  /** 当前积压条数 */
+  pending: () => Promise<number>;
+  onDone?: (record: OutageRecord) => void;
+  /** 恢复连接后等多久再核对积压，避免连接抖动时每次都结束一条 */
+  settleMs?: number;
+}
+
+/** 把连接状态和积压变化记成断网记录。 */
+export class OutageTracker {
+  readonly #o: OutageTrackerOptions;
+  #timer: NodeJS.Timeout | undefined;
+
+  constructor(options: OutageTrackerOptions) { this.#o = options; }
+
+  offline(): void {
+    this.stop();
+    this.#o.log.begin();
+  }
+
+  /** 完成后再开始补传：补传很快时，等补完再统计，峰值就成了 0 */
+  async online(): Promise<void> {
+    this.#o.log.restore();
+    this.stop();
+    this.#timer = setTimeout(() => { void this.check(); }, this.#o.settleMs ?? 10_000);
+    this.#timer.unref();
+    const pending = await this.#o.pending().catch(() => undefined);
+    if (pending !== undefined) this.#o.log.observePending(pending);
+  }
+
+  /** 核对积压：清零就结束这次断网。每轮补传之后，以及恢复连接一段时间后调用。 */
+  async check(): Promise<void> {
+    const current = this.#o.log.open();
+    if (current?.status !== 'restoring') return;
+    const pending = await this.#o.pending().catch(() => undefined);
+    if (pending === undefined) return;
+    this.#o.log.observePending(pending);
+    // 等待期间可能又断开了，finish 只结束仍在恢复中的记录
+    if (pending > 0) return;
+    const done = this.#o.log.finish(current.replayed === 0 && this.#o.log.open()?.replayed === 0 ? current.restoredAt! : undefined);
+    if (done?.status === 'done') this.#o.onDone?.(done);
+  }
+
+  stop(): void {
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timer = undefined;
   }
 }

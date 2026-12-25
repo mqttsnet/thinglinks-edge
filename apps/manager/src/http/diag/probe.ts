@@ -30,10 +30,6 @@ export function registerDiagProbe(api: FastifyInstance, ctx: HttpContext): void 
     // 没给目标就探当前配置的云 broker —— 现场十次里有九次问的就是这个
     const fallback = cloud?.status().brokerUrl;
     const targets = (raw.length > 0 ? raw : fallback ? [fallback] : []).slice(0, MAX_TARGETS);
-    if (targets.length === 0) {
-      return reply.code(400).send({ error: '未指定探测目标，且当前未配置云对接' });
-    }
-
     const probes = [];
     for (const t of targets) {
       try {
@@ -43,6 +39,9 @@ export function registerDiagProbe(api: FastifyInstance, ctx: HttpContext): void 
       }
     }
     const clock = await readClock(process.env['NTP_SERVER']?.trim() ?? '', timeoutMs);
+
+    // 没有配置云平台、也没有填地址：没有可探测的，不是请求有误，也没有发起连接
+    if (probes.length === 0) return reply.send({ probes, clock, note: '' });
 
     recordAudit(db, {
       actor: user.username, action: 'diag-probe', target: targets.join(' '),

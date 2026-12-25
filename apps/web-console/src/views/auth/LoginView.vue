@@ -8,7 +8,7 @@ import ProductLogo from '../../product/ProductLogo.vue';
 import ProductCopyright from '../../product/ProductCopyright.vue';
 import { useProduct } from '../../product/useProduct';
 import { loginDestination } from '../../auth/navigation';
-import { LOCALES, locale, setLocale, t } from '../../i18n/index.ts';
+import { LOCALES, locale, setLocale, t, serverText } from '../../i18n/index.ts';
 
 const router = useRouter();
 const route = useRoute();
@@ -164,7 +164,7 @@ async function submitChange() {
         <ProductLogo :size="52" />
         <div>
           <h1>{{ product?.name || t('common.console') }}</h1>
-          <span class="sub">{{ product?.tagline }}</span>
+          <span class="sub">{{ serverText(product?.tagline) }}</span>
         </div>
       </div>
 

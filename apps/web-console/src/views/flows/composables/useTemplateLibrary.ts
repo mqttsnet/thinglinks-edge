@@ -3,7 +3,7 @@ import { api, ApiError } from '../../../api/client';
 import { loadPermissions } from '../../../api/permissions';
 import type { FlowTemplate, Instance, ProtocolComponentStatus } from '../../../api/types';
 import { filterTemplates } from '../template-model';
-import { t } from '../../../i18n/index.ts';
+import { t, serverText } from '../../../i18n/index.ts';
 
 export function useTemplateLibrary() {
   const templates = ref<FlowTemplate[]>([]);
@@ -17,7 +17,7 @@ export function useTemplateLibrary() {
   const protocolOptions = computed(() => [...new Set([
     ...protocols.value.filter((protocol) => protocol.status === 'available').map((protocol) => protocol.id),
     ...templates.value.flatMap((template) => template.protocols ?? []),
-  ])].sort().map((id) => ({ label: protocols.value.find((protocol) => protocol.id === id)?.name ?? id, value: id })));
+  ])].sort().map((id) => ({ label: serverText(protocols.value.find((protocol) => protocol.id === id)?.name) ?? id, value: id })));
   async function refresh() {
     if (loading.value) return;
     loading.value = true; error.value = ''; instanceError.value = '';

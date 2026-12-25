@@ -10,7 +10,13 @@ export interface BackupJob {
   createdAt: string; actor: string; files: number; bytes: number;
   estimatedBytes?: number; completedAt?: string; error?: string; result?: BackupFileInfo;
 }
-export interface BackupJobStatus { current: BackupJob | null; latest: BackupJob | null }
+/** history：服务器上保留的全部成功备份，新的在前，第一份就是 latest */
+export interface BackupJobStatus { current: BackupJob | null; latest: BackupJob | null; history: BackupJob[] }
+export interface BackupJobsOptions {
+  dir: string; input: () => CreateBackupOptions; onComplete?: (job: BackupJob) => void;
+  /** 保留最近几份，默认只留一份 */
+  keep?: () => Promise<number>;
+}
 const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const active = (job: BackupJob | null) => Boolean(job && !['ready', 'failed'].includes(job.state));
 
@@ -21,17 +27,17 @@ export function backupErrorMessage(error: unknown): string {
   return /[\r\n]|\/Users\/|\/var\/|\/private\//.test(message) ? '备份失败，请检查数据目录和可用空间后重试' : message.slice(0, 300);
 }
 
-/** One task per Manager, retaining the last verified artifact until its replacement succeeds. */
+/** One task per Manager. Older verified artifacts are retired only after a newer one succeeds. */
 export class BackupJobs {
-  readonly #opts: { dir: string; input: () => CreateBackupOptions; onComplete?: (job: BackupJob) => void };
-  #status: BackupJobStatus = { current: null, latest: null };
+  readonly #opts: BackupJobsOptions;
+  #status: BackupJobStatus = { current: null, latest: null, history: [] };
   #initializing: Promise<void> | undefined;
   #running: Promise<void> | undefined;
   #busy = false;
   #closed = false;
   #abort: AbortController | undefined;
 
-  constructor(options: { dir: string; input: () => CreateBackupOptions; onComplete?: (job: BackupJob) => void }) { this.#opts = options; }
+  constructor(options: BackupJobsOptions) { this.#opts = options; }
   #path(id: string): string {
     if (!ID.test(id)) throw new Error('备份编号无效');
     return join(this.#opts.dir, `${id}.tle-backup`);
@@ -47,10 +53,13 @@ export class BackupJobs {
         try {
           const facts = await handle.stat(); if (!facts.isFile() || facts.size > 8 * 1024 * 1024) throw new Error('备份任务记录无效');
           const parsed = JSON.parse(await handle.readFile('utf8')) as BackupJobStatus;
-          for (const job of [parsed.current, parsed.latest]) {
+          // 旧版本的记录没有 history
+          const stored = Array.isArray(parsed.history) ? parsed.history : parsed.latest ? [parsed.latest] : [];
+          for (const job of [parsed.current, ...stored]) {
             if (job && (!ID.test(job.id) || !['preparing', 'snapshot', 'archiving', 'verifying', 'ready', 'failed'].includes(job.state))) throw new Error('备份任务记录无效');
           }
-          this.#status = { current: parsed.current ?? null, latest: parsed.latest?.state === 'ready' ? parsed.latest : null };
+          const history = stored.filter((job) => job.state === 'ready');
+          this.#status = { current: parsed.current ?? null, latest: history[0] ?? null, history };
         } finally { await handle.close(); }
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       if (active(this.#status.current)) {
@@ -76,6 +85,7 @@ export class BackupJobs {
     } finally { await rm(temp, { force: true }); }
   }
   async status(): Promise<BackupJobStatus> { await this.#initialize(); return structuredClone(this.#status); }
+  async busy(): Promise<boolean> { await this.#initialize(); return this.#busy || this.#closed; }
   async start(actor: string): Promise<BackupJob> {
     await this.#initialize();
     if (this.#closed) throw new Error('备份服务已关闭');
@@ -89,7 +99,7 @@ export class BackupJobs {
     return structuredClone(job);
   }
   async #run(job: BackupJob, signal: AbortSignal): Promise<void> {
-    const previous = this.#status.latest;
+    const previous = this.#status.history;
     try {
       const input = this.#opts.input(); const preview = await previewBackup(input);
       job.estimatedBytes = preview.bytes;
@@ -101,12 +111,13 @@ export class BackupJobs {
         onProgress: progress => { Object.assign(job, progress, { state: progress.phase }); } });
       const manifest = { ...result.manifest }; delete manifest.directories;
       Object.assign(job, { state: 'ready', completedAt: new Date().toISOString(), result: { ...result, manifest } });
-      this.#status.latest = job; await this.#persist();
-      // Only the prior artifact owned by this service is retired, after the new one is verified.
-      if (previous && previous.id !== job.id) await rm(this.#path(previous.id), { force: true }).catch(() => undefined);
+      const history = [job, ...previous], keep = Math.max(1, await (this.#opts.keep?.() ?? 1));
+      this.#status.latest = job; this.#status.history = history.slice(0, keep); await this.#persist();
+      // Only prior artifacts owned by this service are retired, after the new one is verified.
+      for (const old of history.slice(keep)) await rm(this.#path(old.id), { force: true }).catch(() => undefined);
     } catch (error) {
       Object.assign(job, { state: 'failed', completedAt: new Date().toISOString(), error: signal.aborted ? '服务停止，备份已中断，请重新生成' : backupErrorMessage(error) });
-      this.#status.latest = previous;
+      this.#status.latest = previous[0] ?? null; this.#status.history = previous;
       await rm(this.#path(job.id), { force: true }).catch(() => undefined);
       try { await this.#persist(); } catch { job.error = '备份失败，任务状态也未能写入磁盘；请检查空间和权限'; }
     } finally {
@@ -115,8 +126,8 @@ export class BackupJobs {
   }
   async download(id: string): Promise<ReturnType<Awaited<ReturnType<typeof open>>['createReadStream']>> {
     await this.#initialize();
-    const job = this.#status.latest;
-    if (!job || job.id !== id || job.state !== 'ready' || !job.result) throw new Error('该备份未完成校验或已被更新，请刷新');
+    const job = this.#status.history.find((item) => item.id === id);
+    if (!job?.result) throw new Error('该备份未完成校验或已被更新，请刷新');
     const handle = await open(this.#path(id), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const facts = await handle.stat();
     if (!facts.isFile() || facts.size !== job.result.archiveBytes) { await handle.close(); throw new Error('备份文件大小发生变化，请重新生成'); }

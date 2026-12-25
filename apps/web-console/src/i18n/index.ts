@@ -4,11 +4,12 @@
  * 偏好按浏览器保存（localStorage），不跟账号走：同一个人在现场平板和办公室电脑上
  * 往往要看不同的时区。网关时区由登录后的 `/api/me` 带回来。
  */
-import { computed, ref, watch } from 'vue';
+import { computed, ref, shallowRef, watch } from 'vue';
 import {
   DEFAULT_LOCALE, detectLocale, formatInstant, parseServerTime, resolveTimeZone, translate,
   type Dictionary, type Locale, type MessageKey, type Params, type TimeStyle, type TimeZonePreference,
 } from './core.ts';
+import { createServerText } from './server-text.ts';
 import zhCN, { type Messages } from './locales/zh-CN/index.ts';
 import enUS from './locales/en-US/index.ts';
 
@@ -61,6 +62,26 @@ export function formatTime(raw: string | number | Date | null | undefined, style
 /** 数字按当前语言分组（12,345 / 12,345） */
 export function formatNumber(value: number, options?: Intl.NumberFormatOptions): string {
   return value.toLocaleString(locale.value, options);
+}
+
+const serverTexts = shallowRef<(text: string) => string>();
+let loadingServerTexts: Promise<void> | undefined;
+/** 译文体积较大，只在英文界面加载；加载失败时后端文字保持中文，下次切换再试 */
+export function loadServerTexts(): Promise<void> {
+  if (locale.value !== 'en-US') return Promise.resolve();
+  loadingServerTexts ??= import('./locales/en-US/server/index.ts')
+    .then((module) => { serverTexts.value = createServerText(module.default); })
+    .catch(() => { loadingServerTexts = undefined; });
+  return loadingServerTexts;
+}
+watch(locale, () => { void loadServerTexts(); });
+
+/** 后端返回的文字（模板说明、诊断结论、错误提示）按当前语言显示。用户自己填的内容不要传进来 */
+export function serverText(text: string): string;
+export function serverText(text: string | null | undefined): string | undefined;
+export function serverText(text: string | null | undefined): string | undefined {
+  if (!text || locale.value !== 'en-US') return text ?? undefined;
+  return serverTexts.value?.(text) ?? text;
 }
 
 export const isDefaultLocale = computed(() => locale.value === DEFAULT_LOCALE);

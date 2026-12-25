@@ -693,6 +693,14 @@ export interface EndpointProbe {
   summary: string;
 }
 
+/** 登记子设备的结果 */
+export interface CloudDeviceRegistration {
+  state: 'created' | 'exists';
+  /** 平台上实际绑定的产品 */
+  productIdentification: string;
+  productMatched: boolean;
+}
+
 export interface DiagProbeResponse {
   probes: EndpointProbe[];
   clock: ClockResult;

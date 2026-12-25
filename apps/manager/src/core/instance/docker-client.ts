@@ -459,6 +459,18 @@ export class DockerClient {
     await this.attachManager(instanceId, signal);
   }
 
+  /** 让 Manager 退出一个实例网络，不碰实例容器；重新接入用 reconnectManager */
+  async releaseManager(instanceId: string): Promise<void> {
+    const network = await this.assertOwnedNetwork(instanceId);
+    await this.detachManager(this.docker.getNetwork(network.Id), instanceId);
+  }
+
+  /** 是不是 Docker Desktop（macOS、Windows）；查不到按不是处理 */
+  async isDockerDesktop(): Promise<boolean> {
+    const info = await this.docker.info().catch(() => undefined) as { OperatingSystem?: string } | undefined;
+    return info?.OperatingSystem === 'Docker Desktop';
+  }
+
   /** 实例镜像仓库名，供上层拼完整镜像名 */
   get imageRepo(): string {
     return this.opts.imageRepo;

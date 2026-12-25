@@ -2,7 +2,7 @@ import type { TemplateRecipe } from '../types.ts';
 import { buildModbusPointPlan } from '../modbus-point-plan.ts';
 import { modbusPointAcquisitionScript, modbusPointReadDurationMs, MODBUS_POINT_INITIALIZE, MODBUS_POINT_FINALIZE } from '../modbus-point-acquisition.ts';
 import { modbusPointTransformScript } from '../modbus-point-transform.ts';
-import { modbusFraming, modbusFramingField, modbusTcpType } from '../modbus-framing.ts';
+import { MODBUS_SERIAL_DEFAULTS, modbusFraming, modbusFramingField, modbusTcpType } from '../modbus-framing.ts';
 import { binaryTypes, functionNode, host, hostField, identityFields, injectNode, integer, intervalField, notes, pipeline, pointsOf, pointTable, portField, requirements } from './common.ts';
 
 const points = pointTable({ sourceLabel: '绝对协议地址（从 0 开始）', sourceDefault: '0', types: [...binaryTypes, 'boolean'] });
@@ -48,7 +48,7 @@ export const modbusPointsRecipe: TemplateRecipe = {
     const plan = buildModbusPointPlan(pointsOf(p), { unitId, interval: Number(p.interval), serviceCode: p.serviceCode });
     const tcpType = modbusTcpType(modbusFraming(p.framing), [unitId, ...plan.groups.map(group => group.unitId)]);
     const flows = pipeline(p, 'Modbus-TCP 点表采集', 'modbus-tcp', `${remote}:${port}`, [
-      { id: 'connection', z: 'tab', type: 'modbus-client', name: 'Modbus 点表连接', clienttype: 'tcp',
+      { id: 'connection', z: 'tab', type: 'modbus-client', name: 'Modbus 点表连接', clienttype: 'tcp', ...MODBUS_SERIAL_DEFAULTS,
         bufferCommands: false, stateLogEnabled: false, queueLogEnabled: false, failureLogEnabled: true,
         tcpHost: remote, tcpPort: port, tcpType, unit_id: unitId, commandDelay: 10,
         clientTimeout, reconnectOnTimeout: true, reconnectTimeout, parallelUnitIdsAllowed: false },

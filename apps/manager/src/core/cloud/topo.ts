@@ -28,6 +28,8 @@ export interface SubDeviceInfo {
   description?: string;
   manufacturerId?: string;
   model?: string;
+  /** 子设备的产品。早期版本的平台不认这个字段，会沿用网关的产品 */
+  productIdentification?: string;
 }
 
 /**
@@ -108,6 +110,7 @@ export function buildAddPayload(gatewayId: string, devices: SubDeviceInfo[]): To
       ...(d.description === undefined ? {} : { description: d.description }),
       ...(d.manufacturerId === undefined ? {} : { manufacturerId: d.manufacturerId }),
       ...(d.model === undefined ? {} : { model: d.model }),
+      ...(d.productIdentification === undefined ? {} : { productIdentification: d.productIdentification }),
     })),
   };
 }

@@ -19,7 +19,7 @@ class FakeClient extends EventEmitter {
   ended = false;
   subscribed: string[] = [];
 
-  subscribe(topics: string[]): void { this.subscribed.push(...topics); }
+  subscribe(topics: string[], _options?: unknown, acknowledged?: () => void): void { this.subscribed.push(...topics); acknowledged?.(); }
   async publishAsync(topic: string, payload: string): Promise<void> {
     if (this.ended) throw new Error('客户端已关闭');
     this.published.push({ topic, payload });

@@ -9,7 +9,9 @@ class Client extends EventEmitter {
         topic: string;
         payload: string;
     }[] = [];
-    subscribe() { }
+    acks: Array<() => void> = [];
+    holdAcks = false;
+    subscribe(_topics: unknown, _options: unknown, acknowledged?: () => void) { if (this.holdAcks) this.acks.push(acknowledged!); else acknowledged?.(); }
     async publishAsync(topic: string, payload: string) { this.sent.push({ topic, payload }); }
     async endAsync() { }
 }
@@ -155,4 +157,45 @@ test('a connection closed before CONNACK fails the attempt instead of waiting si
   refused.emit('error', new Error('connect ECONNREFUSED 10.0.0.9:1883'));
   refused.emit('close');
   await assert.rejects(failing, /ECONNREFUSED/, '先到的错误优先，随后的 close 不覆盖它');
+});
+
+test('刚连上时先等订阅得到确认再发请求，否则收不到应答；请求取消后不再发出', async () => {
+  const client = new Client(); client.holdAcks = true;
+  const gateway = new CloudGateway({ brokerUrl: 'mqtt://test', credentials: { clientId: 'gateway@1', deviceIdentification: 'gateway', username: 'u', password: 'p' }, cipher, connectFn: () => client as never, requestTimeoutMs: 100 });
+  const connected = gateway.connect(); client.emit('connect'); await connected;
+  try {
+    const cancelled = new AbortController();
+    const dropped = assert.rejects(gateway.querySubDevices(['a'], cancelled.signal), /取消/);
+    const pending = gateway.querySubDevices(['d']);
+    await new Promise((resolve) => { setImmediate(resolve); });
+    assert.equal(client.sent.length, 0);
+    cancelled.abort(); await dropped;
+    client.acks[0]!();
+    await new Promise((resolve) => { setImmediate(resolve); });
+    assert.equal(client.sent.length, 1);
+    const { mid } = parseEnvelopeFull(client.sent[0]!.payload, cipher).head;
+    client.emit('message', gateway.topics.topoQueryResponse, Buffer.from(serializeEnvelope(buildEnvelope({ statusCode: 0, data: [] }, cipher, { mid }))));
+    assert.deepEqual(await pending, { statusCode: 0, data: [] });
+  } finally { await gateway.close(); }
+});
+
+test('查询没有收到应答时用同一个 mid 重发，收到后停止；登记不会重发', async () => {
+  const client = new Client();
+  const gateway = new CloudGateway({ brokerUrl: 'mqtt://test', credentials: { clientId: 'gateway@1', deviceIdentification: 'gateway', username: 'u', password: 'p' }, cipher, connectFn: () => client as never, requestTimeoutMs: 200, resendMs: 20 });
+  const connected = gateway.connect(); client.emit('connect'); await connected;
+  const mids = () => client.sent.map((item) => parseEnvelopeFull(item.payload, cipher).head.mid);
+  const wait = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
+  try {
+    const query = gateway.querySubDevices(['d']);
+    await wait(50);
+    assert.ok(client.sent.length >= 2, String(client.sent.length));
+    assert.equal(new Set(mids()).size, 1);
+    client.emit('message', gateway.topics.topoQueryResponse, Buffer.from(serializeEnvelope(buildEnvelope({ statusCode: 0, data: [] }, cipher, { mid: mids()[0]! }))));
+    await query;
+    const sent = client.sent.length;
+    await wait(50);
+    assert.equal(client.sent.length, sent);
+    await assert.rejects(gateway.registerSubDevices([{ nodeId: 'd', name: 'd' }]), /超时/);
+    assert.equal(client.sent.length, sent + 1);
+  } finally { await gateway.close(); }
 });

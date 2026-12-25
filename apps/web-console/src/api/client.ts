@@ -9,7 +9,7 @@ import type {
   SessionUser, LoginResult, SetupState, SettingsView, SystemSettings, TotpStatus, TotpSetup, Instance, InstanceHealth, HostStats, HealthSummary, CreateInstanceBody,
   MetricsRange, MetricsSeries, VersionInfo, ImageOption,
   ImageUpgradeResult, TagHistory, NpmSource, NodeSearchHit,
-  CloudConfigView, CloudConfigInput, CloudStatus, CloudTenantView, CloudPresenceDiagnostic, SpoolMetrics,
+  CloudDeviceRegistration, CloudConfigView, CloudConfigInput, CloudStatus, CloudTenantView, CloudPresenceDiagnostic, SpoolMetrics,
   ReplayProgress, OutageRecord,
   UserRecord, GrantRecord, MyPermissions, BackupInspect, Role, GrantLevel,
   FieldDeviceRecord, FieldTagRecord, FieldSummary, ProbeResult,
@@ -24,7 +24,7 @@ import type {
 import { filenameFrom } from './filename';
 import { fieldQuery } from './field-query';
 import type { ProductMetadata, ProductReleaseResult } from '../product/types';
-import { t } from '../i18n/index.ts';
+import { t, serverText } from '../i18n/index.ts';
 
 /**
  * 控制台挂载前缀，由 Manager 在 index.html 里注入。
@@ -72,7 +72,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 
   if (!res.ok) {
     const message = isJson && payload && typeof payload === 'object' && 'error' in payload
-      ? String((payload as { error: unknown }).error)
+      ? serverText(String((payload as { error: unknown }).error))
       : t('common.http.requestFailed', { status: res.status });
     throw new ApiError(res.status, message, payload);
   }
@@ -441,6 +441,10 @@ export const api = {
   commands: (instanceId: string, nodeId: string) => request<{ commands: EdgeCommandRecord[] }>(
     `/api/commands${qs({ instanceId, nodeId, limit: '20' })}`),
 
+  /** 在平台把现场设备登记成这台网关的子设备 */
+  registerCloudDevice: (input: { instanceId: string; nodeId: string; name: string; productIdentification: string; model: string }) =>
+    request<CloudDeviceRegistration>('/api/cloud/devices', { method: 'POST', body: JSON.stringify(input) }),
+
   queryCloudModel: (body: CloudModelQuery) => request<CloudModelQueryResult>('/api/cloud/model/query', {
     method: 'POST', body: JSON.stringify(body),
   }),
@@ -523,9 +527,9 @@ export const api = {
     request<{ enabled: boolean; hits: NodeSearchHit[]; reason?: string }>(
       `/api/nodes/search?q=${encodeURIComponent(q)}`),
 
-  /** 某个包的可选版本；local 是本地库已有的那些（离线也装得上） */
+  /** 某个包的可选版本；local 是本地库已有的那些（离线也装得上），recommended 是内置模板使用的版本 */
   nodeVersions: (module: string) =>
-    request<{ versions: { version: string; date: string }[]; local: string[] }>(
+    request<{ versions: { version: string; date: string }[]; local: string[]; recommended?: string; error?: string }>(
       `/api/nodes/versions?module=${encodeURIComponent(module)}`),
 
   nodeCatalog: () => request<{ entries: CatalogEntry[] }>('/api/nodes/catalog'),

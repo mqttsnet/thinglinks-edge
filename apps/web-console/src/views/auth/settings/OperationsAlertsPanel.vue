@@ -10,7 +10,7 @@ import { ApiError } from '../../../api/client';
 import { can, loadPermissions } from '../../../api/permissions';
 import { createSettingsDraft } from './draft-state';
 import { useUnsavedGuard } from './useUnsavedGuard';
-import { formatTime, t, type Key } from '../../../i18n/index.ts';
+import { formatTime, t, type Key, serverText } from '../../../i18n/index.ts';
 
 const draft = createSettingsDraft<AlertConfig>();
 const form = draft.value;
@@ -238,9 +238,9 @@ onBeforeUnmount(() => {
             <NTag size="small" :type="event.delivery==='pending'?'warning':'default'">{{ t(delivery[event.delivery]) }}</NTag>
             <span class="hint">{{ format(event.occurredAt) }}</span>
           </div>
-          <p>{{ event.message }}</p>
+          <p>{{ serverText(event.message) }}</p>
           <p class="hint">{{ t('settings.alerts.events.source', { source: event.source, id: event.id }) }}</p>
-          <NAlert v-if="event.lastError" type="warning" :bordered="false">{{ event.lastError }}</NAlert>
+          <NAlert v-if="event.lastError" type="warning" :bordered="false">{{ serverText(event.lastError) }}</NAlert>
         </div>
         <NSpace v-if="events.nextCursor" justify="center">
           <NButton :loading="eventsLoading" @click="refreshEvents(true)">{{ t('settings.alerts.events.loadOlder') }}</NButton>

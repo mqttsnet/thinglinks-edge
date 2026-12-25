@@ -6,7 +6,7 @@ import { useProduct } from '../../product/useProduct';
 import ProductLogo from '../../product/ProductLogo.vue';
 import GithubIcon from '../../product/GithubIcon.vue';
 import ReleaseHistoryDialog from '../../product/ReleaseHistoryDialog.vue';
-import { t } from '../../i18n/index.ts';
+import { t, serverText } from '../../i18n/index.ts';
 
 const { product, error, loadProduct } = useProduct();
 const version = ref('');
@@ -27,7 +27,7 @@ onMounted(async () => {
     <div class="product-hero">
       <ProductLogo :size="96" />
       <h3>{{ product?.name || t('about.productLoading') }}</h3>
-      <p class="description">{{ product?.description }}</p>
+      <p class="description">{{ serverText(product?.description) }}</p>
       <div class="version-actions">
         <span class="version">{{ version ? `v${version}` : versionError ? t('about.versionUnavailable') : t('about.versionLoading') }}</span>
         <NButton round @click="history = true">{{ t('about.releaseHistory') }}</NButton>
@@ -37,7 +37,7 @@ onMounted(async () => {
     </div>
     <div v-if="product" class="info-links">
       <a v-if="product.communityUrl" :href="product.communityUrl" target="_blank" rel="noopener noreferrer" class="info-link">
-        <svg class="link-symbol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9" /><ellipse cx="12" cy="12" rx="4" ry="9" /><path d="M3 12h18" /></svg><div><h3>{{ product.communityName }}</h3><p>{{ t('about.communityDescription') }}</p></div><span aria-hidden="true">↗</span>
+        <svg class="link-symbol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9" /><ellipse cx="12" cy="12" rx="4" ry="9" /><path d="M3 12h18" /></svg><div><h3>{{ serverText(product.communityName) }}</h3><p>{{ t('about.communityDescription') }}</p></div><span aria-hidden="true">↗</span>
       </a>
       <a v-if="product.repositoryUrl" :href="product.repositoryUrl" target="_blank" rel="noopener noreferrer" class="info-link">
         <GithubIcon class="link-symbol" /><div><h3>{{ t('about.repository') }}</h3><p>{{ product.githubRepository }}</p></div><span aria-hidden="true">↗</span>

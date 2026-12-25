@@ -59,10 +59,15 @@ export interface GatewayOptions {
   /** 同上，仅测试注入用 */
   connectTimeoutMs?: number;
   /** 请求-响应等待上限，默认 15 秒 */
+  /** 可以重复的查询，多久没有应答就重发 */
+  resendMs?: number;
   requestTimeoutMs?: number;
   /** 注入用，测试时替换 mqtt.connect */
   connectFn?: (url: string, opts: IClientOptions) => MqttClient;
 }
+
+/** 等 broker 确认订阅的上限 */
+const SUBSCRIBE_WAIT_MS = 5_000;
 
 export type GatewayState = 'offline' | 'connecting' | 'online';
 
@@ -97,6 +102,8 @@ export interface DownlinkCommand {
 export class CloudGateway {
   readonly topics: ReturnType<typeof topicsFor>;
   #client: MqttClient | undefined;
+  /** 应答主题的订阅还没有得到确认时有值 */
+  #subscribing: Promise<void> | undefined;
   #state: GatewayState = 'offline';
   #o: GatewayOptions;
   #handlers = new Set<(cmd: DownlinkCommand) => void>();
@@ -158,14 +165,19 @@ export class CloudGateway {
     this.#client = client;
 
     client.on('connect', () => {
-      this.#setState('online');
       // 响应 topic 必须在连上时就订阅：请求发出后再订阅会漏掉先到的响应
+      let acknowledge!: () => void;
+      const subscribing = new Promise<void>((resolve) => { acknowledge = resolve; });
+      this.#subscribing = subscribing;
       client.subscribe(
         [this.topics.command, this.topics.topoAddResponse,
          this.topics.topoUpdateResponse, this.topics.topoDeleteResponse, this.topics.topoQueryResponse,
          this.topics.modelQueryResponse],
         { qos: this.#o.qos ?? 1 },
+        // 被拒绝也放行：由请求自己的超时来报错
+        () => { if (this.#subscribing === subscribing) this.#subscribing = undefined; acknowledge(); },
       );
+      this.#setState('online');
     });
     client.on('reconnect', () => this.#setState('connecting'));
     client.on('close', () => this.#setState('offline'));
@@ -224,16 +236,33 @@ export class CloudGateway {
     for (const fn of this.#handlers) fn({ topic, mid: head.mid, gatewayId: this.#o.credentials.deviceIdentification, body });
   }
 
+  /** 等应答主题的订阅得到确认；一直没有确认也会放行，由请求自己的超时来报错 */
+  async #untilSubscribed(subscribing: Promise<void>, signal?: AbortSignal): Promise<void> {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const timer = setTimeout(release, SUBSCRIBE_WAIT_MS);
+    signal?.addEventListener('abort', release, { once: true });
+    try { await Promise.race([subscribing, released]); } finally { clearTimeout(timer); signal?.removeEventListener('abort', release); }
+  }
+
   /**
    * 发一条请求并等对应响应。
    *
    * 靠 `mid` 关联 —— 云侧 `buildResponse(src, ...)` 沿用源 mid。
    * 超时必须报错而不是静默挂着：注册失败要能被上层看见并重试。
+   *
+   * `idempotent`：只读的查询，没有应答时用同一个 mid 重发。重新连接后的几秒内，broker 集群的其他节点
+   * 可能还不知道这个会话的订阅，云端已经回复但送不到。
    */
-  async #request<T>(topic: string, payload: unknown, opts: { signal?: AbortSignal | undefined; ephemeral?: boolean } = {}): Promise<T> {
+  async #request<T>(topic: string, payload: unknown, opts: { signal?: AbortSignal | undefined; ephemeral?: boolean; idempotent?: boolean } = {}): Promise<T> {
     const client = this.#client;
     if (!client || this.#state !== 'online') {
       throw new Error(`网关未连接（当前 ${this.#state}），请求未发出`);
+    }
+    // 刚连上时订阅还没有得到确认，这时发出去的请求收不到应答
+    if (this.#subscribing) {
+      await this.#untilSubscribed(this.#subscribing, opts.signal);
+      if (this.#client !== client || this.#state !== 'online') throw new Error('云连接已变更，请求未发出');
     }
     if (opts.signal?.aborted) throw new Error('请求已取消');
     if (this.#pending.size >= 64) throw new Error('云端请求队列已满');
@@ -242,6 +271,14 @@ export class CloudGateway {
     const envelope = buildEnvelope(payload, this.#o.cipher, { mid });
     const timeoutMs = this.#o.requestTimeoutMs ?? 15_000;
 
+    // Presence is retried by its coordinator after rechecking live evidence and ownership. QoS1's
+    // outgoing store would replay an obsolete ONLINE even after this request's waiter timed out.
+    const publish = () => client.publishAsync(topic, serializeEnvelope(envelope), { qos: opts.ephemeral ? 0 : (this.#o.qos ?? 1) });
+    let resend: NodeJS.Timeout | undefined;
+    if (opts.idempotent) {
+      resend = setInterval(() => { if (this.#client === client && this.#state === 'online') void publish().catch(() => undefined); }, this.#o.resendMs ?? 2_500);
+      resend.unref();
+    }
     const waited = new Promise<T>((resolve, reject) => {
       const cancel = () => {
         const pending = this.#pending.get(key);
@@ -252,14 +289,12 @@ export class CloudGateway {
         this.#pending.delete(key); cleanup();
         reject(new Error(`请求超时（${timeoutMs}ms）：${topic} mid=${mid}`));
       }, timeoutMs);
-      const cleanup = () => { clearTimeout(timer); opts.signal?.removeEventListener('abort', cancel); };
+      const cleanup = () => { clearTimeout(timer); clearInterval(resend); opts.signal?.removeEventListener('abort', cancel); };
       this.#pending.set(key, { topic: `${topic}Response`, resolve: resolve as (v: unknown) => void, reject, timer, cleanup });
       opts.signal?.addEventListener('abort', cancel, { once: true });
     });
 
-    // Presence is retried by its coordinator after rechecking live evidence and ownership. QoS1's
-    // outgoing store would replay an obsolete ONLINE even after this request's waiter timed out.
-    void client.publishAsync(topic, serializeEnvelope(envelope), { qos: opts.ephemeral ? 0 : (this.#o.qos ?? 1) }).catch((error: unknown) => {
+    void publish().catch((error: unknown) => {
       const pending = this.#pending.get(key);
       this.#pending.delete(key);
       if (pending) { pending.cleanup(); pending.reject(error as Error); }
@@ -301,7 +336,7 @@ export class CloudGateway {
 
   /** Ownership verification uses the official query topic and explicit candidate IDs. */
   querySubDevices(deviceIds: string[], signal?: AbortSignal): Promise<unknown> {
-    return this.#request(this.topics.topoQuery, buildQueryPayload(deviceIds), { signal, ephemeral: true });
+    return this.#request(this.topics.topoQuery, buildQueryPayload(deviceIds), { signal, ephemeral: true, idempotent: true });
   }
 
   /** 上报子设备在线状态 */
@@ -322,7 +357,7 @@ export class CloudGateway {
    */
   fetchModel(req: ModelQueryRequest = {}): Promise<{ model: ProductModel; versionNo?: string; pages: number }> {
     return fetchModel(
-      (r) => this.#request<ModelQueryResponse>(this.topics.modelQuery, r),
+      (r) => this.#request<ModelQueryResponse>(this.topics.modelQuery, r, { idempotent: true }),
       req,
     );
   }

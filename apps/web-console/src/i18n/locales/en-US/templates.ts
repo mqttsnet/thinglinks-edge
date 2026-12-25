@@ -8,6 +8,10 @@ const templates: SameShape<typeof zh> = {
     semicolon: '; ',
     counts: 'Nodes: {nodes} · Flow tabs: {tabs}',
     selectRunningInstance: 'Select a running instance',
+    discardTitle: 'Discard your changes?',
+    discardContent: 'What you entered in this dialog will be lost.',
+    discardConfirm: 'Discard and close',
+    keepEditing: 'Keep editing',
   },
   category: {
     industrial: 'Industrial acquisition',
@@ -144,6 +148,15 @@ const templates: SameShape<typeof zh> = {
     installFailed: 'Install failed. Check the approved list and the package repository.',
     copyFailed: 'Failed to save the copy. Check the parameters.',
   },
+  register: {
+    action: 'Register this device on the platform',
+    hint: 'Creates it as a sub-device of this gateway. A device that is already registered is only checked, not created again.',
+    needFields: 'Select the target instance and enter the sub-device ID and product ID to register the device here, without creating it on the platform first.',
+    failed: 'Registration failed. Try again.',
+    created: '{device} is now registered on the platform',
+    exists: '{device} is already registered under this gateway and can be used',
+    productMismatch: 'On the platform it is bound to product {actual}, not {expected}. Change the product of the device on the platform, or use the thing model of {actual}; otherwise the data will not match.',
+  },
   dependencies: {
     title: 'Instance components',
     recheck: 'Check again',
@@ -164,7 +177,8 @@ const templates: SameShape<typeof zh> = {
     partiallyLoaded: 'Not fully loaded',
     needsSetup: 'Needs setup',
     install: 'Install {version}',
-    policyHint: 'Installation uses the node policy of the current instance. If the package repository, version approval, or loading has problems, fix them in {link} and check again.',
+    approve: 'Approve',
+    policyHint: 'Installation uses the node policy of the current instance. If the package repository, version approval, or loading has problems, approve and apply it in {link} (new tab), then come back and check again. What you entered here is kept.',
     nodesLink: 'Node management',
   },
   params: {

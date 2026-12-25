@@ -82,6 +82,16 @@ test('trusted configured copies restore saved values over schema defaults withou
   assert.equal(((copy.parameterValues!.points) as {property:string}[])[0]!.property, 'pressure');
 });
 
+test('新部署时示例点位的属性留空，只有保存过的属性会带出来', async () => {
+  const { templateParameters } = await import('./template-model.ts');
+  const points = { key: 'points', label: '点表', type: 'table' as const, default: [{ source: '40001', property: 'temperature', scale: 1 }] };
+  const builtin = template({ id: 'builtin:modbus-tcp', origin: 'builtin', parameters: [points] });
+  assert.deepEqual(templateParameters(builtin), { points: [{ source: '40001', property: '', scale: 1 }] });
+  assert.equal((builtin.parameters![0]!.default as { property: string }[])[0]!.property, 'temperature', '目录里的示例不变');
+  const copy = template({ origin: 'custom', derivedFrom: { templateId: 'builtin:modbus-tcp', revision: '1.0.0' }, parameters: [points], parameterValues: { points: [{ source: '1', property: 'level' }] } });
+  assert.deepEqual(templateParameters(copy), { points: [{ source: '1', property: 'level' }] });
+});
+
 test('legacy snapshots and untrusted custom schema cannot invent editable parameters or request rerender', async () => {
   const { configurableTemplate, templateParameters, templateApplyOptions, sourceBuiltinId } = await import('./template-model.ts');
   const legacy = template({ origin: 'custom', derivedFrom: { templateId: 'builtin:tcp', revision: '1.0.0' } });

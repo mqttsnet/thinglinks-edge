@@ -3,7 +3,7 @@ import { computed } from 'vue';
 import FieldHelp from '../../components/FieldHelp.vue';
 import type { DashboardAlerts, DashboardSection } from '../../api/dashboard-types';
 import { available, sectionNotice, time } from './format';
-import { t } from '../../i18n/index.ts';
+import { t, serverText } from '../../i18n/index.ts';
 const props = defineProps<{ section: DashboardSection<DashboardAlerts> }>();
 const data = computed(() => available(props.section));
 </script>
@@ -21,7 +21,7 @@ const data = computed(() => available(props.section));
       <ol v-else class="event-list">
         <li v-for="event in data.recent" :key="event.id">
           <div><span class="phase" :class="event.phase">{{ t(`dashboard.events.phase.${event.phase}`) }}</span><span>{{ t(`dashboard.events.delivery.${event.delivery}`) }}</span></div>
-          <p>{{ event.message }}</p><time :datetime="event.occurredAt">{{ time(event.occurredAt) }}</time>
+          <p>{{ serverText(event.message) }}</p><time :datetime="event.occurredAt">{{ time(event.occurredAt) }}</time>
         </li>
       </ol>
       <p v-if="data.lastSampleAt" class="dashboard-note">{{ t('dashboard.events.lastSample', { time: time(data.lastSampleAt) }) }}</p>

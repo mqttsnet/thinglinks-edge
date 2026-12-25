@@ -4,11 +4,13 @@ import { RouterLink } from 'vue-router';
 import { NAlert, NButton, NCheckbox, NForm, NFormItem, NInput, NModal, NSelect, NSpace, NTag } from 'naive-ui';
 import { can, canOperate } from '../../../api/permissions';
 import type { FlowTemplate, Instance } from '../../../api/types';
-import { configurableCopy, configurableTemplate, deploymentFeedback, sourceBuiltinId } from '../template-model';
+import { configurableCopy, configurableTemplate, deploymentFeedback, sourceBuiltinId, templateDescription, templateName } from '../template-model';
 import { useTemplateDeployment } from '../composables/useTemplateDeployment';
+import { useDialogCloseGuard } from '../composables/useDialogCloseGuard';
 import TemplateDependencies from './TemplateDependencies.vue';
 import TemplateParameters from './TemplateParameters.vue';
 import CloudModelAssist from './CloudModelAssist.vue';
+import RegisterDevice from './RegisterDevice.vue';
 import CommandHistory from './CommandHistory.vue';
 import { useCloudModel } from '../composables/useCloudModel';
 import { availabilityFields, unavailableParameterIssues, snapshotControlWarnings } from '../parameter-availability';
@@ -24,7 +26,7 @@ import { templateTrialSupported } from '../protocols/shared/sample-model';
 import type { SampleProtocol } from '../../../api/types';
 import ParameterFields from './ParameterFields.vue';
 import { ONBOARDING_STEPS, onboardingEnabled, onboardingFields, onboardingGroups, protocolReaderReady, trialPanelVisible, type OnboardingStep } from '../onboarding-model';
-import { t } from '../../../i18n/index.ts';
+import { t, serverText } from '../../../i18n/index.ts';
 const props = defineProps<{ instances: Instance[]; catalogue: FlowTemplate[] }>();
 const emit = defineEmits<{ saved: []; deployed: [note: string] }>();
 const { target, visible, modalSession, instanceId, mode, configurationSource, parameters, parametersEditable, effectiveParameters, preview, previewing, applying, copying, installing,
@@ -66,7 +68,12 @@ const sampleParameters = computed(() => sampleProtocol.value === 'opcua' ? { ...
 // 模板试读与部署用同一组组件（如 SNMP 组件），S7 另需 s7 control 节点
 const sampleReady = computed(() => readerReady.value && (sampleProtocol.value !== 's7' || Boolean(inventory.value?.ok && inventory.value.modules.some(module => module.types.includes('s7 control')))));
 const readerReady = computed(() => protocolReaderReady(target.value, inventory.value));
-function onShow(show: boolean) { if (!diagnosticActive.value) modalSession.value.onUpdateShow(show); }
+const closeGuard = useDialogCloseGuard(() => parameters.value, () => modalSession.value.onUpdateShow(false));
+function onShow(show: boolean) {
+  if (diagnosticActive.value) return;
+  if (show) modalSession.value.onUpdateShow(true);
+  else closeGuard.requestClose();
+}
 const feedback = computed(() => preview.value ? deploymentFeedback(preview.value, deploymentEligible.value, applying.value) : null);
 const replaceConfirmed = ref(false);
 watch([preview, mode, instanceId], () => { replaceConfirmed.value = false; });
@@ -83,14 +90,14 @@ function stepLabel(number: number): string {
   const item = ONBOARDING_STEPS.find((entry) => entry.number === number);
   return item ? t(item.label) : '';
 }
-defineExpose({ open: (template: FlowTemplate) => open(template) });
+defineExpose({ open: (template: FlowTemplate) => { open(template); closeGuard.markSaved(); } });
 </script>
 
 <template>
-  <NModal :key="modalSession.id" :show="visible" :on-update-show="onShow" preset="card" :title="target?.name ?? t('templates.deploy.title')" class="edge-template-deploy-dialog"
+  <NModal :key="modalSession.id" :show="visible" :on-update-show="onShow" preset="card" :title="target ? templateName(target) : t('templates.deploy.title')" class="edge-template-deploy-dialog"
     :mask-closable="!formBusy" :close-on-esc="!formBusy" :closable="!formBusy">
     <template v-if="target">
-      <p class="description">{{ target.description }}</p>
+      <p class="description">{{ templateDescription(target) }}</p>
       <nav v-if="wizard" class="wizard-steps" :aria-label="t('templates.deploy.stepsAria')">
         <NButton v-for="item in ONBOARDING_STEPS" :key="item.number" :type="step === item.number ? 'primary' : 'default'"
           :secondary="step !== item.number" :disabled="formBusy" :aria-current="step === item.number ? 'step' : undefined"
@@ -106,7 +113,7 @@ defineExpose({ open: (template: FlowTemplate) => open(template) });
       </NForm>
       <NAlert v-if="!readyOptions" v-show="!wizard || step === 1 || step === 4" type="info" :bordered="false" class="notice">
         {{ t('templates.deploy.noInstances') }}
-        <RouterLink v-if="!formBusy" to="/instances">{{ t('templates.deploy.goInstances') }}</RouterLink>
+        <RouterLink v-if="!formBusy" to="/instances" target="_blank">{{ t('templates.deploy.goInstances') }}</RouterLink>
       </NAlert>
       <TemplateDependencies v-if="instanceId" v-show="!wizard || step === 1" :requirements="target.requirements ?? []" :readiness="readiness" :inventory="inventory"
         :loading="checkingComponents" :error="readinessError" :can-install="canInstall" :installing="installing"
@@ -128,15 +135,16 @@ defineExpose({ open: (template: FlowTemplate) => open(template) });
       <details v-if="(modbus || sparseModbus || otherProtocol) && target.notes?.length" class="template-notes">
         <summary>{{ t('templates.deploy.notesSummary') }}</summary>
         <NAlert type="info" :bordered="false" class="notice">
-          <ul class="notes"><li v-for="note in target.notes" :key="note">{{ note }}</li></ul>
+          <ul class="notes"><li v-for="note in target.notes" :key="note">{{ serverText(note) }}</li></ul>
         </NAlert>
       </details>
       <NAlert v-else-if="target.notes?.length" type="info" :bordered="false" class="notice">
-        <ul class="notes"><li v-for="note in target.notes" :key="note">{{ note }}</li></ul>
+        <ul class="notes"><li v-for="note in target.notes" :key="note">{{ serverText(note) }}</li></ul>
       </NAlert>
       <TemplateParameters v-if="parametersEditable && target.parameters?.length" :fields="displayFields" :visible-groups="wizard ? onboardingGroups(step) : undefined" :point-hint="wizard && step === 2 ? t('templates.deploy.pointHint') : undefined" v-model:values="parameters" :disabled="formBusy"
         :options-for="cloudModel.optionsFor">
         <template #cloud-assist>
+          <RegisterDevice :instance-id="instanceId" :values="parameters" :protocol="target.protocols?.[0] ?? ''" :disabled="formBusy" />
           <CloudModelAssist :result="cloudModel.result.value" :loading="cloudModel.loading.value" :error="cloudModel.error.value"
             :stale="cloudModel.stale.value" :allowed="cloudModel.allowed.value" :has-identity="cloudModel.hasIdentity.value"
             :disabled="formBusy" :issues="cloudModel.issues.value" @query="cloudModel.query" />
@@ -196,13 +204,13 @@ defineExpose({ open: (template: FlowTemplate) => open(template) });
           <NTag size="small">{{ t('templates.common.counts', { nodes: preview.nodeCount, tabs: preview.tabCount }) }}</NTag>
         </NSpace>
         <NAlert :type="feedback?.type ?? 'info'" :bordered="false" class="notice">
-          {{ applying ? feedback?.text : t('templates.deploy.feedbackNote', { status: feedback?.text ?? '', note: preview.note }) }}
-          <ul v-if="preview.dependencyIssues?.length" class="notes"><li v-for="issue in preview.dependencyIssues" :key="issue">{{ issue }}</li></ul>
+          {{ applying ? feedback?.text : t('templates.deploy.feedbackNote', { status: feedback?.text ?? '', note: serverText(preview.note) }) }}
+          <ul v-if="preview.dependencyIssues?.length" class="notes"><li v-for="issue in preview.dependencyIssues" :key="issue">{{ serverText(issue) }}</li></ul>
           <p v-if="mode === 'append' && preview.mode !== 'append'">{{ t('templates.deploy.appendUnconfirmed') }}</p>
           <p v-if="!preview.compat.checked">{{ t('templates.deploy.compatUnchecked') }}</p>
           <p v-if="preview.compat.missing.length">{{ t('templates.deploy.missingTypes', { types: preview.compat.missing.join(t('common.listSeparator')) }) }}</p>
         </NAlert>
-        <NAlert v-if="preview.warnings.length" type="warning" :bordered="false" class="notice">{{ t('templates.deploy.credentialWarning', { warnings: preview.warnings.join(t('templates.common.semicolon')) }) }}</NAlert>
+        <NAlert v-if="preview.warnings.length" type="warning" :bordered="false" class="notice">{{ t('templates.deploy.credentialWarning', { warnings: preview.warnings.map(serverText).join(t('templates.common.semicolon')) }) }}</NAlert>
         <NAlert v-if="mode === 'replace'" type="warning" :bordered="false" class="notice">
           {{ t('templates.deploy.replaceWarning') }}
           <NCheckbox v-model:checked="replaceConfirmed" :disabled="formBusy">{{ t('templates.deploy.replaceConfirm') }}</NCheckbox>

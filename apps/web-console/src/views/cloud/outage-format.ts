@@ -6,7 +6,7 @@
  * 只是显示的内容是错的 —— 正是该被单测钉住的那类逻辑。
  */
 import type { OutageRecord, ReplayProgress } from '../../api/types.ts';
-import { t, type Key } from '../../i18n/index.ts';
+import { t, type Key, serverText } from '../../i18n/index.ts';
 
 /** 秒转人读时长。**不省略单位**：现场看「3」不知道是 3 秒还是 3 分钟 */
 export function humanDuration(sec: number | null): string {
@@ -70,7 +70,7 @@ const REPLAY_REASONS: Record<string, Key> = {
 export function replayReason(r: Pick<ReplayProgress, 'reason' | 'reasonCode'>): string {
   const code = r.reasonCode;
   if (code && Object.hasOwn(REPLAY_REASONS, code)) return t(REPLAY_REASONS[code]!);
-  return r.reason;
+  return serverText(r.reason);
 }
 
 /**

@@ -63,6 +63,7 @@ const routes: RouteRecordRaw[] = [
       },
 
       { path: 'instances/:id/logs', name: 'logs', component: () => import('./views/instance/LogsView.vue') },
+      { path: ':pathMatch(.*)*', name: 'not-found', component: () => import('./views/NotFoundView.vue') },
     ],
   },
 ];

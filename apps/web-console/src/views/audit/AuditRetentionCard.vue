@@ -6,7 +6,7 @@ import { ApiError } from '../../api/client';
 import RefreshButton from '../../components/RefreshButton.vue';
 import { createSettingsDraft } from '../auth/settings/draft-state';
 import { useUnsavedGuard } from '../auth/settings/useUnsavedGuard';
-import { formatTime, t } from '../../i18n/index.ts';
+import { formatTime, t, serverText } from '../../i18n/index.ts';
 const draft = createSettingsDraft<AuditPolicy>(), form = draft.value;
 const current = ref<AuditPolicy | null>(null), loading = ref(false), saving = ref(false), confirm = ref(false), error = ref('');
 const maintenance = ref<{ lastRunAt: string | null; removed: number; error: string } | null>(null);
@@ -38,7 +38,7 @@ onMounted(() => { void refresh(); });onBeforeUnmount(() => draft.dispose());
     <NAlert v-if="error" type="error" :bordered="false" class="notice">{{ error }}</NAlert>
     <NAlert v-if="draft.conflict.value" type="warning" :bordered="false" class="notice">{{ t('audit.retention.conflict') }}</NAlert>
     <NAlert v-else-if="draft.dirty.value" type="info" :bordered="false" class="notice">{{ t('audit.retention.dirty') }}</NAlert>
-    <NAlert v-if="maintenance?.error" type="warning" :bordered="false" class="notice">{{ maintenance.error }}</NAlert>
+    <NAlert v-if="maintenance?.error" type="warning" :bordered="false" class="notice">{{ serverText(maintenance.error) }}</NAlert>
     <p v-if="maintenance?.lastRunAt" class="hint">{{ t('audit.retention.lastRun', { time: formatTime(maintenance.lastRunAt), count: maintenance.removed }) }}</p>
     <NForm v-if="form&&current" label-placement="top" :disabled="saving">
       <NFormItem :label="t('audit.retention.autoCleanup')"><NSwitch :value="form.enabled" :aria-label="t('audit.retention.autoCleanup')" @update:value="update('enabled',$event)" /></NFormItem>

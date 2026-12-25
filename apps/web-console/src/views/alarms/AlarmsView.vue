@@ -20,7 +20,7 @@ import {
   type RuleKind, type RuleOperator, type Severity, type WebhookSettings,
 } from '../../api/alarms-api';
 import FieldHelp from '../../components/FieldHelp.vue';
-import { formatTime, t, type Key } from '../../i18n/index.ts';
+import { formatTime, t, type Key, serverText } from '../../i18n/index.ts';
 import { formatFieldValue } from '../edge/field-value.ts';
 import {
   DETECTORS, KINDS, OPERATORS, SENSITIVITIES, SEVERITIES, SUPPRESS_MINUTES, alarmDisplay, emptyRule, formOf, generateSecret, learningState, pointPath,
@@ -315,7 +315,7 @@ async function submitEnable() {
   try {
     const result = await alarmsApi.enableAnomaly(body);
     if (result.created.length) message.success(t('alarms.enable.result', { created: result.created.length, skipped: result.skipped.length }));
-    else message.warning(t('alarms.enable.nothing', { reasons: [...new Set(result.skipped.map((s) => s.reason))].join('；') || '—' }));
+    else message.warning(t('alarms.enable.nothing', { reasons: [...new Set(result.skipped.map((s) => serverText(s.reason)))].join(t('common.listSeparator')) || '—' }));
     showEnable.value = false;
     await loadActive();
   } catch (e) { failed(e); } finally { enabling.value = false; }
@@ -399,7 +399,7 @@ async function testHook() {
               <tr>
                 <th>{{ t('alarms.active.state') }}</th><th>{{ t('alarms.active.severity') }}</th><th>{{ t('alarms.active.rule') }}</th>
                 <th>{{ t('alarms.active.instance') }}</th><th>{{ t('alarms.active.point') }}</th><th>{{ t('alarms.active.value') }}</th>
-                <th>{{ t('alarms.active.since') }}</th><th />
+                <th>{{ t('alarms.active.since') }}</th><th class="ops" />
               </tr>
             </thead>
             <tbody>
@@ -460,7 +460,7 @@ async function testHook() {
                   <small v-if="e.anomaly">{{ lookup(DETECTOR_KEYS, e.anomaly.detector) }}<template v-if="e.anomaly.expected"> · {{ t('alarms.learning.expected', { range: rangeText(e.anomaly.expected) }) }}</template></small>
                 </td>
                 <td>{{ e.actor || '—' }}</td>
-                <td :title="e.lastError">{{ lookup(DELIVERY_KEYS, e.webhook) }}</td>
+                <td :title="serverText(e.lastError)">{{ lookup(DELIVERY_KEYS, e.webhook) }}</td>
               </tr>
             </tbody>
           </table>
@@ -484,7 +484,7 @@ async function testHook() {
               <tr>
                 <th>{{ t('alarms.rules.name') }}</th><th>{{ t('alarms.rules.point') }}</th><th>{{ t('alarms.rules.condition') }}</th>
                 <th>{{ t('alarms.rules.timing') }}</th><th>{{ t('alarms.rules.severity') }}</th><th>{{ t('alarms.rules.enabled') }}</th>
-                <th>{{ t('alarms.rules.updated') }}</th><th />
+                <th>{{ t('alarms.rules.updated') }}</th><th class="ops" />
               </tr>
             </thead>
             <tbody>
@@ -519,7 +519,7 @@ async function testHook() {
           <span>{{ t('alarms.webhook.pending', { count: webhook.pending }) }}</span>
           <span>{{ t('alarms.webhook.failed', { count: webhook.failed }) }}</span>
           <span v-if="webhook.lastDeliveredAt">{{ t('alarms.webhook.lastDelivered', { time: formatTime(webhook.lastDeliveredAt) }) }}</span>
-          <span v-if="webhook.lastError" class="err">{{ t('alarms.webhook.lastError', { error: webhook.lastError }) }}</span>
+          <span v-if="webhook.lastError" class="err">{{ t('alarms.webhook.lastError', { error: serverText(webhook.lastError) }) }}</span>
         </div>
         <NForm v-if="webhook" label-placement="top" size="small" class="hook-form" @submit.prevent="saveHook">
           <NFormItem :label="t('alarms.webhook.enabled')"><NSwitch v-model:value="hook.enabled" /></NFormItem>
@@ -750,7 +750,9 @@ thead th { font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); whit
 tr.off td { color: var(--muted); }
 .nm { font-weight: 600; }
 td small { display: block; margin-top: 4px; font-size: var(--fs-xs); color: var(--muted); }
-.ops { text-align: right; white-space: nowrap; }
+/* 表格比窗口宽时横向滚动，操作列固定在右侧，不用滚动也能点到 */
+.ops { position: sticky; right: 0; z-index: 1; text-align: right; white-space: nowrap; background: var(--surface); box-shadow: -8px 0 8px -8px rgba(0, 0, 0, .18); }
+td :deep(.n-tag) { white-space: nowrap; }
 .ops :deep(.n-button) { margin-left: 6px; }
 .sev { margin-left: 4px; }
 .more { display: flex; justify-content: center; margin-top: 14px; }

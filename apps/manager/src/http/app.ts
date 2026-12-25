@@ -33,6 +33,7 @@ import { registerField } from './edge/field.ts';
 import { registerBackup } from './archive/backup.ts';
 import { registerCloud } from './cloud/config.ts';
 import { registerCloudModel } from './cloud/model.ts';
+import { registerCloudDevices } from './cloud/devices.ts';
 import { registerCloudPresence } from './cloud/presence.ts';
 import { registerEdgeCommands } from './edge/commands.ts';
 import { registerDiag } from './diag/index.ts';
@@ -151,6 +152,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     registerBackup(api, ctx);
     registerCloud(api, ctx);
     registerCloudModel(api, ctx);
+    registerCloudDevices(api, ctx);
     registerCloudPresence(api, ctx);
     if (deps.commandBridge) registerEdgeCommands(api, ctx, deps.commandBridge);
     if (deps.protocolDiagnostics) { registerProtocolDiagnostics(api, ctx); registerEdgeProtocolDiagnostics(api, ctx); }

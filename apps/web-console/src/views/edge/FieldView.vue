@@ -21,6 +21,7 @@ import TrendChart from '../../components/TrendChart.vue';
 import FieldValue from './components/FieldValue.vue';
 import { fieldDeviceFailure, fieldDeviceStatus } from './field-status';
 import { createFieldRefreshTask } from './field-refresh';
+import { formatFieldValue } from './field-value';
 import { fieldTagKey, fieldServiceLabel, fieldTagPage, fieldServiceOptions } from './field-tags';
 import type { TagHistory } from '../../api/types';
 import type {
@@ -30,7 +31,7 @@ import FieldHelp from '../../components/FieldHelp.vue';
 import RefreshButton from '../../components/RefreshButton.vue';
 import AcquisitionDialog from '../flows/components/AcquisitionDialog.vue';
 import { can, canOperate } from '../../api/permissions';
-import { formatTime, t } from '../../i18n/index.ts';
+import { formatTime, t, serverText } from '../../i18n/index.ts';
 import I18nText from '../../i18n/I18nText.ts';
 
 const router = useRouter();
@@ -236,7 +237,7 @@ async function runProbe() {
   try {
     const r = await api.southbound(scope.value);
     probe.value = r;
-    if (r.reason) probeNote.value = r.reason;
+    if (r.reason) probeNote.value = serverText(r.reason);
   } catch (e) {
     probe.value = null;
     probeNote.value = e instanceof ApiError ? e.message : t('field.probe.failed');
@@ -282,6 +283,9 @@ async function toggleTrend(tag: FieldTagRecord, force = false): Promise<void> {
     if (generation === historyGeneration) histBusy.value = false;
   }
 }
+
+/** 趋势读数和列表里的当前值写法一致，保留原来的小数 */
+const formatTrendValue = (value: number) => formatFieldValue(value).display;
 
 /** TrendChart 要的是等长的时间戳与数值数组；非数值点位画不出趋势，一律给 null 断线 */
 const trendData = computed(() => {
@@ -409,7 +413,7 @@ function qualityBad(q: string): boolean {
               <NAlert v-for="f in deviceFailures(d)" :key="f.label" :type="f.severity" :bordered="false" :title="f.label" class="failure">
                 <p>{{ f.advice }}</p>
                 <p class="failure-meta">{{ t('field.failure.last', { time: fmtAbs(f.lastAt) }) }}</p>
-                <p class="failure-meta">{{ t('field.failure.original') }} <code class="mono">{{ f.message }}</code></p>
+                <p class="failure-meta">{{ t('field.failure.original') }} <code class="mono">{{ serverText(f.message) }}</code></p>
                 <NButton v-if="can('diag:run')" size="tiny" @click="openDiagnosis(d)">{{ t('field.failure.diagnose') }}</NButton>
               </NAlert>
               <NAlert v-if="failureMissing(d)" type="default" :bordered="false" class="failure">
@@ -477,11 +481,11 @@ function qualityBad(q: string): boolean {
                         <NSpin :show="histBusy" size="small">
                           <!-- 未启用要说清是配置关掉的，不是采集坏了 -->
                           <NAlert v-if="hist && !hist.enabled" type="default" :bordered="false">
-                            {{ hist.reason ?? t('field.trend.disabled') }}
+                            {{ serverText(hist.reason) ?? t('field.trend.disabled') }}
                           </NAlert>
                           <template v-else-if="hist">
                             <TrendChart :timestamps="trendData.timestamps" :series="trendData.series"
-                                        :unit="tag.unit" :height="150"
+                                        :unit="tag.unit" :height="150" :format-value="formatTrendValue"
                                         :empty-text="t('field.trend.empty')" />
                             <p class="hint">
                               {{ t('field.trend.samples', { count: hist.points.length }) }}

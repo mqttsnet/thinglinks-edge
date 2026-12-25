@@ -145,7 +145,7 @@ export function registerFlows(api: FastifyInstance, ctx: HttpContext): void {
             if (!template?.parameterValues || !ctx.repo?.key) return reply.code(400).send({ error: '当前模板没有可登记的采集参数档案' });
             const assigned = prepared.flowsToDeploy.slice(-flows.length);
             prepared.flowsToDeploy = [...prepared.flowsToDeploy.slice(0, -flows.length), ...attachAcquisition(id, ctx.repo.key, template, assigned)];
-            prepared.note += '已登记可单独维护的采集配置，部署后可在现场设备中更新。';
+            prepared.note = `${prepared.note}。已登记可单独维护的采集配置，部署后可在现场设备中更新`;
           }
           const { flowsToDeploy: _flows, previousFlows: _previous, ...preview } = prepared;
           if (dryRun) return reply.send({ dryRun: true, ...preview, modelChecked });
