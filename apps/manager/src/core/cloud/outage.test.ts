@@ -163,12 +163,12 @@ const settled = () => new Promise<void>((resolve) => { setTimeout(resolve, 30); 
 
 test('没有积压的断网，恢复后自己结束，补传耗时为 0', async () => {
   const { tracker, log, c, done } = tracked(async () => 0);
-  tracker.offline(); c.advance(4); tracker.online(); c.advance(10);
+  tracker.offline(); c.advance(4); void tracker.online(); c.advance(10);
   await settled();
   assert.equal(log.open(), undefined, '不能一直显示补传中');
   assert.deepEqual(done.map((record) => [record.outageSec, record.recoverySec, record.peakPending]), [[4, 0, 0]]);
 
-  tracker.offline(); c.advance(7); tracker.online();
+  tracker.offline(); c.advance(7); void tracker.online();
   await settled();
   assert.deepEqual(log.recent().map((record) => record.outageSec), [7, 4], '下一次断网是新的一条');
 });
@@ -176,10 +176,10 @@ test('没有积压的断网，恢复后自己结束，补传耗时为 0', async 
 test('有积压时等补传清零才结束，补传耗时按实际计算', async () => {
   let pending = 30;
   const { tracker, log, c, done } = tracked(async () => pending);
-  tracker.offline(); c.advance(60); tracker.online();
+  tracker.offline(); c.advance(60); await tracker.online();
+  assert.equal(log.open()?.peakPending, 30, '补传开始前就记下积压');
   await settled();
   assert.equal(log.open()?.status, 'restoring');
-  assert.equal(log.open()?.peakPending, 30);
   c.advance(20); pending = 0; log.bump('replayed', 30);
   await tracker.check();
   assert.deepEqual(done.map((record) => [record.outageSec, record.recoverySec, record.replayed]), [[60, 20, 30]]);
@@ -187,13 +187,13 @@ test('有积压时等补传清零才结束，补传耗时按实际计算', async
 
 test('抖动时不会每次都结束一条；读不到积压时保持原状', async () => {
   const { tracker, log } = tracked(async () => 0);
-  tracker.offline(); tracker.online(); tracker.offline();
+  tracker.offline(); void tracker.online(); tracker.offline();
   await settled();
   assert.equal(log.open()?.status, 'ongoing');
   assert.equal(log.recent().length, 1);
 
   const broken = tracked(async () => { throw new Error('disk'); });
-  broken.tracker.offline(); broken.tracker.online();
+  broken.tracker.offline(); await broken.tracker.online();
   await settled();
   assert.equal(broken.log.open()?.status, 'restoring');
 });

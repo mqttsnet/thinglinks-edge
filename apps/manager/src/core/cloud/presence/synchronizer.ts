@@ -43,7 +43,8 @@ interface Options {
   cloud: PresenceCloud;
   listInstances(signal: AbortSignal): Promise<{ id: string; running: boolean; state?: string }[]>;
   now?: () => number;
-  onError?: (message: string) => void;
+  /** repeated：和上一次相同，用来避免重复打日志 */
+  onError?: (message: string, repeated: boolean) => void;
   /** 之前报过的错误已经全部恢复 */
   onRecovered?: () => void;
   /** Polling only detects actual container stop/removal; it is not a device-silence timeout. */
@@ -348,8 +349,9 @@ export class PresenceSynchronizer {
   }
   #error(message: string, scope: 'device' | 'round' | 'limit' = 'limit'): void {
     if (scope !== 'limit') this.#roundFailed = true;
-    if (message !== this.#lastError) this.#o.onError?.(message);
+    const repeated = message === this.#lastError;
     this.#lastError = message; this.#errorScope = scope;
+    this.#o.onError?.(message, repeated);
   }
   /** 整轮或达到上限的错误与每台设备都有关，个别设备的错误只显示在那台设备上。 */
   #sharedError(): string { return this.#errorScope === 'device' ? '' : this.#lastError; }

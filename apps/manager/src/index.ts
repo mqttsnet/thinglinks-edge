@@ -861,8 +861,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<{ 
        * 恢复后没有任何新数据能带动补传。
        */
       if (state === 'online') {
-        outageTracker.online();
-        void drainerRef?.trigger('link-online');
+        void outageTracker.online().then(() => drainerRef?.trigger('link-online'));
       }
       /*
        * 掉线即开一条记录。`begin` 自己会去重 —— 连接抖动会在几秒内
@@ -910,7 +909,7 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<{ 
   const commandBridge = new CommandBridge({ db, cloud, identities: deviceIdentities });
   const presence = new PresenceSynchronizer({
     db, cloud, identities: deviceIdentities, listInstances: signal => service.list(signal),
-    onError: message => { cloud.recordPresenceError(message); console.warn(`[presence] ${message}`); },
+    onError: (message, repeated) => { cloud.recordPresenceError(message); if (!repeated) console.warn(`[presence] ${message}`); },
     onRecovered: () => { cloud.clearPresenceError(); console.log('[presence] 子设备状态同步已恢复'); },
   });
   const observerRuntime = new PresenceObserverRuntime({

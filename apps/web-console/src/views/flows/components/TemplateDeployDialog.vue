@@ -6,9 +6,11 @@ import { can, canOperate } from '../../../api/permissions';
 import type { FlowTemplate, Instance } from '../../../api/types';
 import { configurableCopy, configurableTemplate, deploymentFeedback, sourceBuiltinId } from '../template-model';
 import { useTemplateDeployment } from '../composables/useTemplateDeployment';
+import { useDialogCloseGuard } from '../composables/useDialogCloseGuard';
 import TemplateDependencies from './TemplateDependencies.vue';
 import TemplateParameters from './TemplateParameters.vue';
 import CloudModelAssist from './CloudModelAssist.vue';
+import RegisterDevice from './RegisterDevice.vue';
 import CommandHistory from './CommandHistory.vue';
 import { useCloudModel } from '../composables/useCloudModel';
 import { availabilityFields, unavailableParameterIssues, snapshotControlWarnings } from '../parameter-availability';
@@ -66,7 +68,12 @@ const sampleParameters = computed(() => sampleProtocol.value === 'opcua' ? { ...
 // 模板试读与部署用同一组组件（如 SNMP 组件），S7 另需 s7 control 节点
 const sampleReady = computed(() => readerReady.value && (sampleProtocol.value !== 's7' || Boolean(inventory.value?.ok && inventory.value.modules.some(module => module.types.includes('s7 control')))));
 const readerReady = computed(() => protocolReaderReady(target.value, inventory.value));
-function onShow(show: boolean) { if (!diagnosticActive.value) modalSession.value.onUpdateShow(show); }
+const closeGuard = useDialogCloseGuard(() => parameters.value, () => modalSession.value.onUpdateShow(false));
+function onShow(show: boolean) {
+  if (diagnosticActive.value) return;
+  if (show) modalSession.value.onUpdateShow(true);
+  else closeGuard.requestClose();
+}
 const feedback = computed(() => preview.value ? deploymentFeedback(preview.value, deploymentEligible.value, applying.value) : null);
 const replaceConfirmed = ref(false);
 watch([preview, mode, instanceId], () => { replaceConfirmed.value = false; });
@@ -83,7 +90,7 @@ function stepLabel(number: number): string {
   const item = ONBOARDING_STEPS.find((entry) => entry.number === number);
   return item ? t(item.label) : '';
 }
-defineExpose({ open: (template: FlowTemplate) => open(template) });
+defineExpose({ open: (template: FlowTemplate) => { open(template); closeGuard.markSaved(); } });
 </script>
 
 <template>
@@ -106,7 +113,7 @@ defineExpose({ open: (template: FlowTemplate) => open(template) });
       </NForm>
       <NAlert v-if="!readyOptions" v-show="!wizard || step === 1 || step === 4" type="info" :bordered="false" class="notice">
         {{ t('templates.deploy.noInstances') }}
-        <RouterLink v-if="!formBusy" to="/instances">{{ t('templates.deploy.goInstances') }}</RouterLink>
+        <RouterLink v-if="!formBusy" to="/instances" target="_blank">{{ t('templates.deploy.goInstances') }}</RouterLink>
       </NAlert>
       <TemplateDependencies v-if="instanceId" v-show="!wizard || step === 1" :requirements="target.requirements ?? []" :readiness="readiness" :inventory="inventory"
         :loading="checkingComponents" :error="readinessError" :can-install="canInstall" :installing="installing"
@@ -137,6 +144,7 @@ defineExpose({ open: (template: FlowTemplate) => open(template) });
       <TemplateParameters v-if="parametersEditable && target.parameters?.length" :fields="displayFields" :visible-groups="wizard ? onboardingGroups(step) : undefined" :point-hint="wizard && step === 2 ? t('templates.deploy.pointHint') : undefined" v-model:values="parameters" :disabled="formBusy"
         :options-for="cloudModel.optionsFor">
         <template #cloud-assist>
+          <RegisterDevice :instance-id="instanceId" :values="parameters" :protocol="target.protocols?.[0] ?? ''" :disabled="formBusy" />
           <CloudModelAssist :result="cloudModel.result.value" :loading="cloudModel.loading.value" :error="cloudModel.error.value"
             :stale="cloudModel.stale.value" :allowed="cloudModel.allowed.value" :has-identity="cloudModel.hasIdentity.value"
             :disabled="formBusy" :issues="cloudModel.issues.value" @query="cloudModel.query" />

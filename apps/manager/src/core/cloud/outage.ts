@@ -216,11 +216,14 @@ export class OutageTracker {
     this.#o.log.begin();
   }
 
-  online(): void {
+  /** 完成后再开始补传：补传很快时，等补完再统计，峰值就成了 0 */
+  async online(): Promise<void> {
     this.#o.log.restore();
     this.stop();
     this.#timer = setTimeout(() => { void this.check(); }, this.#o.settleMs ?? 10_000);
     this.#timer.unref();
+    const pending = await this.#o.pending().catch(() => undefined);
+    if (pending !== undefined) this.#o.log.observePending(pending);
   }
 
   /** 核对积压：清零就结束这次断网。每轮补传之后，以及恢复连接一段时间后调用。 */
