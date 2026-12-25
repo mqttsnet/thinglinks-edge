@@ -86,6 +86,8 @@ export function configurableTemplate(template: FlowTemplate): boolean {
 export function templateParameters(template: FlowTemplate): Record<string, unknown> {
   if (!configurableTemplate(template)) return {};
   const values = initialParameters(template.parameters);
+  // 目录里的示例点位带着示例属性。部署时留空，否则试读结果会显示用户没填过的属性，忘记改还会部署上去
+  if (Array.isArray(values['points'])) values['points'] = values['points'].map((point: Record<string, unknown>) => ({ ...point, property: '' }));
   for (const field of template.parameters ?? []) {
     const saved = template.parameterValues?.[field.key];
     if (saved !== undefined) values[field.key] = JSON.parse(JSON.stringify(saved));

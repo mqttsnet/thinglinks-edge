@@ -15,7 +15,9 @@
 import type { FastifyInstance } from 'fastify';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { recordAudit } from '../../core/db.ts';
-import { NodePolicyError } from '../../core/nodes/policy.ts';
+import { assertModuleName, NodePolicyError } from '../../core/nodes/policy.ts';
+import { pickApprovedVersion } from '../../core/nodes/version-range.ts';
+import { PROTOCOL_ARCHIVE_PINS } from '../../core/protocols/catalog.ts';
 import { closureReport, NodeStoreChangedError, type NodeStore } from '../../core/nodes/store.ts';
 import { inventoryOf, inventoryBatch } from '../../core/nodes/inventory.ts';
 import { installModule, AdminApiError } from '../../core/flows/admin-client.ts';
@@ -177,9 +179,8 @@ export function registerNodeCatalog(
       const wantDownload = (req.body as { download?: unknown } | undefined)?.download === true;
       if (wantDownload && upstream?.enabled) {
         try {
-          const vs = await upstream.versions(entry.module);
-          const pick = vs[0]?.version;
-          if (!pick) throw new Error('源里没有可用版本');
+          const published = await upstream.versions(entry.module);
+          const pick = pickApprovedVersion(published.map((item) => item.version), entry.version);
           if (!store.has(entry.module, pick)) {
             const body = await upstream.tarball(entry.module, pick);
             if (!body) throw new Error(`源里没有 ${entry.module}@${pick}`);
@@ -299,14 +300,21 @@ export function registerNodeCatalog(
     if (!guard(req, reply, { csrf: false, need: 'node:view' })) return;
     const module = String((req.query as { module?: string }).module ?? '').trim();
     if (!module) return reply.code(400).send({ error: '缺少 module' });
-    if (!upstream?.enabled) return reply.send({ versions: [], local: store.versions(module) });
+    try { assertModuleName(module); } catch (e) { return fail(reply, e); }
+    const known = {
+      // 库里已有的版本要标出来：那些是离线也装得上的
+      local: store.versions(module),
+      // 内置模板用的版本，批准时默认选它
+      recommended: PROTOCOL_ARCHIVE_PINS.find((pin) => pin.module === module)?.version,
+    };
+    if (!upstream?.enabled) return reply.send({ versions: [], ...known });
     try {
-      return reply.send({
-        versions: await upstream.versions(module),
-        // 库里已有的版本要标出来：那些是离线也装得上的
-        local: store.versions(module),
-      });
-    } catch (e) { return fail(reply, e); }
+      return reply.send({ versions: await upstream.versions(module), ...known });
+    } catch (e) {
+      if (!(e instanceof NodePolicyError)) throw e;
+      // 源连不上时，本地库里的版本照样能批准
+      return reply.send({ versions: [], ...known, error: e.message });
+    }
   });
 
   // ── 离线包库 ──────────────────────────────────────

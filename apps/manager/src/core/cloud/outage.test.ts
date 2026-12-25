@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../db.ts';
-import { OutageLog } from './outage.ts';
+import { OutageLog, OutageTracker, type OutageRecord } from './outage.ts';
 
 /** 可控时钟：要构造确定的时长，不能靠真实时间 */
 function clock(startIso: string) {
@@ -140,4 +140,60 @@ test('limit 有上下界，不会被传个巨大值拖垮', () => {
   const { log } = fresh();
   assert.doesNotThrow(() => log.recent(0));
   assert.doesNotThrow(() => log.recent(100000));
+});
+
+test('补传时又断开，算同一次断网，时长从第一次断开算起', () => {
+  const { log, c } = fresh();
+  const first = log.begin();
+  c.advance(60); log.restore();
+  c.advance(5);
+  const again = log.begin();
+  assert.equal(again.id, first.id);
+  assert.equal(again.status, 'ongoing');
+  c.advance(35); log.restore();
+  assert.equal(log.finish()?.outageSec, 100);
+});
+
+function tracked(pending: () => Promise<number>) {
+  const f = fresh(), done: OutageRecord[] = [];
+  const tracker = new OutageTracker({ log: f.log, pending, onDone: (record) => { done.push(record); }, settleMs: 5 });
+  return { ...f, tracker, done };
+}
+const settled = () => new Promise<void>((resolve) => { setTimeout(resolve, 30); });
+
+test('没有积压的断网，恢复后自己结束，补传耗时为 0', async () => {
+  const { tracker, log, c, done } = tracked(async () => 0);
+  tracker.offline(); c.advance(4); tracker.online(); c.advance(10);
+  await settled();
+  assert.equal(log.open(), undefined, '不能一直显示补传中');
+  assert.deepEqual(done.map((record) => [record.outageSec, record.recoverySec, record.peakPending]), [[4, 0, 0]]);
+
+  tracker.offline(); c.advance(7); tracker.online();
+  await settled();
+  assert.deepEqual(log.recent().map((record) => record.outageSec), [7, 4], '下一次断网是新的一条');
+});
+
+test('有积压时等补传清零才结束，补传耗时按实际计算', async () => {
+  let pending = 30;
+  const { tracker, log, c, done } = tracked(async () => pending);
+  tracker.offline(); c.advance(60); tracker.online();
+  await settled();
+  assert.equal(log.open()?.status, 'restoring');
+  assert.equal(log.open()?.peakPending, 30);
+  c.advance(20); pending = 0; log.bump('replayed', 30);
+  await tracker.check();
+  assert.deepEqual(done.map((record) => [record.outageSec, record.recoverySec, record.replayed]), [[60, 20, 30]]);
+});
+
+test('抖动时不会每次都结束一条；读不到积压时保持原状', async () => {
+  const { tracker, log } = tracked(async () => 0);
+  tracker.offline(); tracker.online(); tracker.offline();
+  await settled();
+  assert.equal(log.open()?.status, 'ongoing');
+  assert.equal(log.recent().length, 1);
+
+  const broken = tracked(async () => { throw new Error('disk'); });
+  broken.tracker.offline(); broken.tracker.online();
+  await settled();
+  assert.equal(broken.log.open()?.status, 'restoring');
 });

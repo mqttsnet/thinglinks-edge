@@ -152,8 +152,10 @@ export async function collectFacts(source: FactSource, options: CollectOptions):
   const migrations = (await tryGet('migrations', gaps, failed('读不到节点迁移记录', 'Could not read node migrations'), source.migrations)) ?? [];
 
   const instances = await Promise.all(chosen.map(async (view): Promise<InstanceFacts> => {
-    const health = await tryGet(`health:${view.id}`, gaps, failed(`实例 ${view.id} 健康探测失败`, `Health probe failed for instance ${view.id}`), () => source.health(view.id));
-    const raw = await tryGet(`logs:${view.id}`, gaps, failed(`读不到实例 ${view.id} 的日志`, `Could not read logs of instance ${view.id}`), () => source.logs(view.id, LOG_TAIL));
+    // 容器已经不在，健康探测和日志只会等到超时
+    const missing = view.state === 'missing';
+    const health = missing ? null : await tryGet(`health:${view.id}`, gaps, failed(`实例 ${view.id} 健康探测失败`, `Health probe failed for instance ${view.id}`), () => source.health(view.id));
+    const raw = missing ? null : await tryGet(`logs:${view.id}`, gaps, failed(`读不到实例 ${view.id} 的日志`, `Could not read logs of instance ${view.id}`), () => source.logs(view.id, LOG_TAIL));
     const log = raw === null ? null : source.redact(raw).split('\n').map((l) => l.trimEnd()).filter((l) => l !== '');
     const devices = (await tryGet(`devices:${view.id}`, gaps, failed(`读不到实例 ${view.id} 的设备状态`, `Could not read devices of instance ${view.id}`), () => source.devices(view.id))) ?? [];
     const migration = migrations.find((m) => m.instanceId === view.id && MANUAL_MIGRATION.has(m.phase));

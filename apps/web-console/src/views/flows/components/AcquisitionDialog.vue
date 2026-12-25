@@ -8,6 +8,7 @@ import { createPreviewGate } from '../template-model';
 import TemplateParameters from './TemplateParameters.vue';
 import CloudModelAssist from './CloudModelAssist.vue';
 import { useCloudModel } from '../composables/useCloudModel';
+import { useDialogCloseGuard } from '../composables/useDialogCloseGuard';
 import { sourceBuiltinId } from '../template-model';
 import ModbusPointEditor from '../protocols/modbus/ModbusPointEditor.vue';
 import SparsePointImport from '../protocols/modbus/SparsePointImport.vue';
@@ -36,13 +37,14 @@ const eligible = computed(() => allowed.value && !busy.value && canApplyAcquisit
 function invalidate() { gate.invalidate(); preview.value = null; checking.value = false; }
 watch([values, action, selected], invalidate, { deep: true, flush: 'sync' });
 watch(visible, show => { if (!show) { invalidate(); loadGate.invalidate(); } });
+const closeGuard = useDialogCloseGuard(() => values.value, () => { visible.value = false; });
 const text = (e: unknown) => e instanceof Error ? e.message : t('templates.acquisition.failed');
 async function select(id: string) {
-  selected.value = id; detail.value = null; error.value = ''; values.value = {}; cloudModel.reset();
+  selected.value = id; detail.value = null; error.value = ''; values.value = {}; cloudModel.reset(); closeGuard.markSaved();
   const ticket = loadGate.begin(); loading.value = true;
   try {
     const result = await acquisitionApi.detail(instance.value, id);
-    if (loadGate.current(ticket)) { detail.value = result.acquisition; values.value = structuredClone(result.acquisition.parameters); }
+    if (loadGate.current(ticket)) { detail.value = result.acquisition; values.value = structuredClone(result.acquisition.parameters); closeGuard.markSaved(); }
   } catch (e) { if (loadGate.current(ticket)) error.value = text(e); }
   finally { if (loadGate.current(ticket)) loading.value = false; }
 }
@@ -59,7 +61,7 @@ async function refresh() {
 }
 function open(instanceId: string, device: string) {
   if (applying.value) return;
-  instance.value = instanceId; nodeId.value = device; action.value = 'update'; visible.value = true; void refresh();
+  instance.value = instanceId; nodeId.value = device; action.value = 'update'; values.value = {}; closeGuard.markSaved(); visible.value = true; void refresh();
 }
 async function check() {
   if (!allowed.value || busy.value || action.value === 'update' && cloudModel.issues.value.length) return;
@@ -86,7 +88,7 @@ defineExpose({ open });
 </script>
 
 <template>
-  <NModal :show="visible" @update:show="show => { if (!busy) visible = show; }" preset="card"
+  <NModal :show="visible" @update:show="show => { if (!busy && !show) closeGuard.requestClose(); }" preset="card"
     :title="t('templates.acquisition.title', { device: nodeId })" class="acquisition-dialog" :closable="!busy" :mask-closable="!busy" :close-on-esc="!busy">
     <NSpace justify="space-between" align="center"><span class="muted">{{ t('templates.acquisition.instance', { instance }) }}</span>
       <NButton size="small" :disabled="busy" @click="refresh">{{ t('templates.acquisition.reload') }}</NButton></NSpace>

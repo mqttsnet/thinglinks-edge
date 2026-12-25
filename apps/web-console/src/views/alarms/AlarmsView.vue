@@ -399,7 +399,7 @@ async function testHook() {
               <tr>
                 <th>{{ t('alarms.active.state') }}</th><th>{{ t('alarms.active.severity') }}</th><th>{{ t('alarms.active.rule') }}</th>
                 <th>{{ t('alarms.active.instance') }}</th><th>{{ t('alarms.active.point') }}</th><th>{{ t('alarms.active.value') }}</th>
-                <th>{{ t('alarms.active.since') }}</th><th />
+                <th>{{ t('alarms.active.since') }}</th><th class="ops" />
               </tr>
             </thead>
             <tbody>
@@ -484,7 +484,7 @@ async function testHook() {
               <tr>
                 <th>{{ t('alarms.rules.name') }}</th><th>{{ t('alarms.rules.point') }}</th><th>{{ t('alarms.rules.condition') }}</th>
                 <th>{{ t('alarms.rules.timing') }}</th><th>{{ t('alarms.rules.severity') }}</th><th>{{ t('alarms.rules.enabled') }}</th>
-                <th>{{ t('alarms.rules.updated') }}</th><th />
+                <th>{{ t('alarms.rules.updated') }}</th><th class="ops" />
               </tr>
             </thead>
             <tbody>
@@ -750,7 +750,9 @@ thead th { font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); whit
 tr.off td { color: var(--muted); }
 .nm { font-weight: 600; }
 td small { display: block; margin-top: 4px; font-size: var(--fs-xs); color: var(--muted); }
-.ops { text-align: right; white-space: nowrap; }
+/* 表格比窗口宽时横向滚动，操作列固定在右侧，不用滚动也能点到 */
+.ops { position: sticky; right: 0; z-index: 1; text-align: right; white-space: nowrap; background: var(--surface); box-shadow: -8px 0 8px -8px rgba(0, 0, 0, .18); }
+td :deep(.n-tag) { white-space: nowrap; }
 .ops :deep(.n-button) { margin-left: 6px; }
 .sev { margin-left: 4px; }
 .more { display: flex; justify-content: center; margin-top: 14px; }

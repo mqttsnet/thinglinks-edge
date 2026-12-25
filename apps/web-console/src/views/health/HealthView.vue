@@ -431,7 +431,7 @@ const shares = computed(() => {
           border-top: 1px solid var(--border); padding-top: 11px; }
 .lname { font-size: var(--fs-xs); text-transform: uppercase; color: var(--muted); margin-bottom: 5px; }
 .r { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-sm); padding: 1px 0; }
-.lb { color: var(--muted); }
+.lb { color: var(--muted); white-space: nowrap; }
 .ok { color: var(--success); } .bad { color: var(--error); } .warn { color: var(--warning); }
 .err { margin-top: 10px; font-size: var(--fs-xs); color: var(--error); word-break: break-all; line-height: 1.5; }
 /* 元素选择器一律加类名限定：裸 code{} 会顺着插槽跑进 tooltip 的传送门，见 12 号文 5.1 */

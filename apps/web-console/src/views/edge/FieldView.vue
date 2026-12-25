@@ -21,6 +21,7 @@ import TrendChart from '../../components/TrendChart.vue';
 import FieldValue from './components/FieldValue.vue';
 import { fieldDeviceFailure, fieldDeviceStatus } from './field-status';
 import { createFieldRefreshTask } from './field-refresh';
+import { formatFieldValue } from './field-value';
 import { fieldTagKey, fieldServiceLabel, fieldTagPage, fieldServiceOptions } from './field-tags';
 import type { TagHistory } from '../../api/types';
 import type {
@@ -283,6 +284,9 @@ async function toggleTrend(tag: FieldTagRecord, force = false): Promise<void> {
   }
 }
 
+/** 趋势读数和列表里的当前值写法一致，保留原来的小数 */
+const formatTrendValue = (value: number) => formatFieldValue(value).display;
+
 /** TrendChart 要的是等长的时间戳与数值数组；非数值点位画不出趋势，一律给 null 断线 */
 const trendData = computed(() => {
   const pts = hist.value?.points ?? [];
@@ -481,7 +485,7 @@ function qualityBad(q: string): boolean {
                           </NAlert>
                           <template v-else-if="hist">
                             <TrendChart :timestamps="trendData.timestamps" :series="trendData.series"
-                                        :unit="tag.unit" :height="150"
+                                        :unit="tag.unit" :height="150" :format-value="formatTrendValue"
                                         :empty-text="t('field.trend.empty')" />
                             <p class="hint">
                               {{ t('field.trend.samples', { count: hist.points.length }) }}

@@ -168,3 +168,19 @@ test('RTU over TCP rejects broadcast and reserved station numbers instead of wai
   }
   assert.throws(() => renderBuiltinTemplate(modbusRecipe.id, input({ framing: 'rtu' })));
 });
+
+test('生成的 Modbus 连接带有编辑器要求的串口字段，节点不会显示配置无效', () => {
+  const client = build({}).find(node => node.type === 'modbus-client')!;
+  for (const key of ['serialPort', 'serialType', 'serialBaudrate', 'serialDatabits', 'serialStopbits', 'serialParity']) {
+    assert.ok(client[key] !== undefined && client[key] !== '', key);
+  }
+  assert.equal(client['clienttype'], 'tcp');
+});
+
+test('现场设备用填写的名称显示，没有填写时用设备标识，设备标识不变', () => {
+  const device = (values: Record<string, unknown>) => build(values).find(node => node.type === 'tl-device')!;
+  const named = device({ deviceName: '一号电表' });
+  assert.equal(named['name'], '一号电表');
+  assert.equal(named['deviceId'], device({})['deviceId']);
+  assert.equal(device({})['name'], device({})['deviceId']);
+});

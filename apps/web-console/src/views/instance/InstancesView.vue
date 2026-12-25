@@ -14,6 +14,7 @@ import { createRefreshTask } from '../../api/refresh-task';
 import EditorAccessDialog from './EditorAccessDialog.vue';
 import DeviceHttpBindingsDialog from './DeviceHttpBindingsDialog.vue';
 import { editorEntryProps } from './editor-entry';
+import { compareImageTags, defaultUpgradeTag, sortImageTags } from './image-versions';
 import { can, canOperate, loadPermissions } from '../../api/permissions';
 import { t } from '../../i18n/index.ts';
 import I18nText from '../../i18n/I18nText.ts';
@@ -248,7 +249,7 @@ async function upgradeImage(inst: Instance) {
     message.error(t('instances.upgrade.listFailed'));
     return;
   }
-  const options = images
+  const options = sortImageTags(images)
     .filter((i) => i.tag !== inst.imageTag)
     .map((i) => ({
       label: i.present ? i.tag : t('instances.upgrade.imageMissing', { tag: i.tag }),
@@ -264,7 +265,8 @@ async function upgradeImage(inst: Instance) {
     return;
   }
 
-  const picked = ref(options.find((o) => !o.disabled)?.value ?? '');
+  const picked = ref(defaultUpgradeTag(images, inst.imageTag));
+  const downgrade = () => picked.value !== null && compareImageTags(picked.value, inst.imageTag) < 0;
   dialog.warning({
     title: t('instances.upgrade.title', { id: inst.id }),
     content: () => h('div', { style: 'display:flex;flex-direction:column;gap:10px' }, [
@@ -273,9 +275,10 @@ async function upgradeImage(inst: Instance) {
         h('code', { class: 'mono' }, inst.imageTag),
       ]),
       h(NSelect, {
-        value: picked.value, options,
+        value: picked.value, options, placeholder: t('instances.upgrade.noNewer'),
         'onUpdate:value': (v: string) => { picked.value = v; },
       }),
+      ...(downgrade() ? [h(NAlert, { type: 'error', bordered: false }, () => t('instances.upgrade.downgrade', { from: inst.imageTag, to: picked.value ?? '' }))] : []),
       h('div', { style: 'font-size:12px;line-height:1.7' }, [
         h('div', null, t('instances.upgrade.keeps')),
         h('div', null, t('instances.upgrade.restarts')),
@@ -285,7 +288,7 @@ async function upgradeImage(inst: Instance) {
     ]),
     positiveText: t('instances.upgrade.confirm'), negativeText: t('common.cancel'),
     onPositiveClick: async () => {
-      if (!picked.value) return;
+      if (!picked.value) { message.warning(t('instances.upgrade.pickFirst')); return false; }
       try {
         const r = await api.upgradeInstanceImage(inst.id, picked.value);
         message.success(t('instances.upgrade.upgraded', { from: r.from, to: r.to }));

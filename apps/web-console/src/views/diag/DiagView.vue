@@ -33,9 +33,8 @@ const probeError = ref('');
 /**
  * 「没目标可探」不是错误。
  *
- * 页面一打开就自动探一次云 broker，但这台还没配云的话后端会回 400。
- * 那时候用户什么都没做错，弹红色报错会让页面看起来是坏的 ——
- * 这种情况要走中性空状态，把「该做什么」说出来。
+ * 页面一打开就自动探一次云 broker，这台还没配云时没有目标。
+ * 这种情况走中性空状态，把「该做什么」说出来。
  */
 const nothingToProbe = ref(false);
 
@@ -66,15 +65,12 @@ async function runProbe() {
   probeError.value = '';
   nothingToProbe.value = false;
   try {
-    result.value = await api.diagProbe(targets.value, timeoutMs.value);
+    const response = await api.diagProbe(targets.value, timeoutMs.value);
+    nothingToProbe.value = response.probes.length === 0;
+    result.value = nothingToProbe.value ? null : response;
   } catch (e) {
     result.value = null;
-    // 后端在「没给目标且没配云」时回 400。这是空状态，不是故障
-    if (e instanceof ApiError && e.status === 400 && targets.value.length === 0) {
-      nothingToProbe.value = true;
-    } else {
-      probeError.value = e instanceof ApiError ? e.message : t('diag.probe.failed');
-    }
+    probeError.value = e instanceof ApiError ? e.message : t('diag.probe.failed');
   } finally {
     probing.value = false;
   }

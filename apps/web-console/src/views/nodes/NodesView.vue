@@ -22,6 +22,7 @@ import {
   NButton, NCard, NModal, NForm, NFormItem, NInput, NSelect, NSpin, NAlert, NTag, NSpace,
   NPopconfirm, NEmpty, NCheckbox, NRadioGroup, NRadioButton, useMessage,
 } from 'naive-ui';
+import { useRoute } from 'vue-router';
 import { api, ApiError } from '../../api/client';
 import type {
   StorePackage, InstanceInventory, InventoryItem, NodeCompliance,
@@ -35,11 +36,13 @@ import { localTime } from '../../api/datetime';
 import FieldHelp from '../../components/FieldHelp.vue';
 import RefreshButton from '../../components/RefreshButton.vue';
 import { createNodePageData } from './node-page-data';
+import { defaultVersion, versionChoices, type KnownVersions } from './approve-versions';
 import type { NodeSection } from './node-page-data';
 import { formatTime, t, type Key } from '../../i18n/index.ts';
 import I18nText from '../../i18n/I18nText.ts';
 
 const message = useMessage();
+const route = useRoute();
 
 type Section = NodeSection;
 const SECTIONS: Section[] = ['platform', 'catalog', 'store', 'inventory', 'sources'];
@@ -200,43 +203,55 @@ async function runSearch() {
   } finally { searching.value = false; }
 }
 
-/** 选中某个搜索结果 → 拉它的版本列表 */
-const versionList = ref<Array<{ version: string; date: string }>>([]);
+/** 包名确定后拉它的版本列表：搜索结果、已装或本地库的条目、手工填写的包名都走这里 */
+const knownVersions = ref<KnownVersions>({ versions: [], local: [] });
 const versionsBusy = ref(false);
 const versionsErr = ref('');
-const localVersions = ref<string[]>([]);
-const versionOptions = computed(() => versionList.value.map((v) => ({
+let versionsFor = '';
+const versionOptions = computed(() => versionChoices(knownVersions.value).map((v) => ({
   // 库里已有的标出来 —— 那些是离线也装得上的
-  label: localVersions.value.includes(v.version)
-    ? t('nodes.inLocalLibrary', { name: v.version })
-    : `${v.version}${v.date ? ` · ${v.date.slice(0, 10)}` : ''}`,
+  label: [
+    v.local ? t('nodes.inLocalLibrary', { name: v.version }) : `${v.version}${v.date ? ` · ${v.date.slice(0, 10)}` : ''}`,
+    v.recommended ? t('nodes.approve.usedByTemplates') : '',
+  ].filter(Boolean).join(' · '),
   value: v.version,
 })));
-async function pickHit(hit: NodeSearchHit) {
-  approveForm.value.module = hit.name;
-  approveForm.value.version = null;
-  versionList.value = [];
+async function loadVersions(module: string, wanted?: string) {
+  versionsFor = module;
+  approveForm.value.version = wanted ?? null;
+  knownVersions.value = { versions: [], local: [] };
   versionsErr.value = '';
+  if (!module) { versionsBusy.value = false; return; }
   versionsBusy.value = true;
   try {
-    const r = await api.nodeVersions(hit.name);
-    localVersions.value = r.local;
-    versionList.value = r.versions.slice(0, 60);
-    if (versionList.value.length === 0) {
-      versionsErr.value = t('nodes.approve.versionsEmpty');
-    }
+    const r = await api.nodeVersions(module);
+    if (versionsFor !== module) return;
+    knownVersions.value = r;
+    approveForm.value.version ??= defaultVersion(r);
+    if (r.error) versionsErr.value = t('nodes.approve.versionsFailed', { message: r.error });
+    else if (versionOptions.value.length === 0) versionsErr.value = t('nodes.approve.versionsEmpty');
   } catch (e) {
     /*
      * **不要吞掉**。第一版这里是 `catch {}`，结果版本拉不到时下拉就是空的，
      * 界面一个字都不说 —— 现场只会以为功能坏了。取不到版本确实不影响批准，
      * 但必须让人知道发生了什么、以及还能怎么办。
      */
+    if (versionsFor !== module) return;
     versionsErr.value = t('nodes.approve.versionsFailed', {
       message: e instanceof ApiError ? e.message : t('nodes.approve.versionsFetchFailed'),
     });
   } finally {
-    versionsBusy.value = false;
+    if (versionsFor === module) versionsBusy.value = false;
   }
+}
+function pickHit(hit: NodeSearchHit) {
+  approveForm.value.module = hit.name;
+  void loadVersions(hit.name);
+}
+/** 手工填完包名（失去焦点或回车）再查，不在每次按键时请求 */
+function onModuleEntered() {
+  const module = approveForm.value.module.trim();
+  if (module !== versionsFor) void loadVersions(module);
 }
 
 // ── 装到实例 ────────────────────────────────────────────
@@ -303,14 +318,12 @@ const approveForm = ref<{ module: string; version: string | null; note: string }
   { module: '', version: null, note: '' },
 );
 
-function openApprove(prefill = '') {
-  approveForm.value = { module: prefill, version: '', note: '' };
+function openApprove(prefill = '', version?: string) {
+  approveForm.value = { module: prefill, version: null, note: '' };
   approveErr.value = '';
   searchQ.value = '';
   searchHits.value = [];
-  versionList.value = [];
-  localVersions.value = [];
-  versionsErr.value = '';
+  void loadVersions(prefill, version);
   showApprove.value = true;
 }
 
@@ -521,7 +534,9 @@ const totalUnapproved = computed(() =>
 
 watch(section, () => { void refresh(); });
 onMounted(() => {
-  void loadPermissions();
+  // 从模板部署窗口过来时直接打开批准对话框
+  const wanted = route.query['approve'];
+  void loadPermissions().then(() => { if (typeof wanted === 'string' && wanted && manage.value) openApprove(wanted); });
   void refresh();
 });
 onUnmounted(() => {
@@ -698,10 +713,12 @@ onUnmounted(() => {
             </div>
             <NPopconfirm v-if="manage" @positive-click="revoke(e.module)">
               <template #trigger><NButton size="tiny" secondary type="error">{{ t('nodes.catalog.revoke') }}</NButton></template>
-              {{ t('nodes.catalog.revokeConfirm', { module: e.module }) }}<br>
-              <I18nText k="nodes.catalog.revokeNote">
-                <template #kept><b>{{ t('nodes.catalog.revokeKept') }}</b></template>
-              </I18nText>
+              <div class="confirm">
+                <p>{{ t('nodes.catalog.revokeConfirm', { module: e.module }) }}</p>
+                <I18nText k="nodes.catalog.revokeNote" tag="p">
+                  <template #kept><b>{{ t('nodes.catalog.revokeKept') }}</b></template>
+                </I18nText>
+              </div>
             </NPopconfirm>
           </div>
 
@@ -792,7 +809,7 @@ onUnmounted(() => {
             </div>
             <NSpace :size="8">
               <NButton v-if="manage && p.isNodeRedNode && !p.approved" size="tiny" secondary
-                       @click="openApprove(p.module)">{{ t('nodes.store.approve') }}</NButton>
+                       @click="openApprove(p.module, p.latest)">{{ t('nodes.store.approve') }}</NButton>
               <NPopconfirm v-if="manage" @positive-click="removePackage(p, p.latest)">
                 <template #trigger>
                   <NButton size="tiny" secondary type="error">{{ t('nodes.store.deleteVersion', { version: p.latest }) }}</NButton>
@@ -883,7 +900,7 @@ onUnmounted(() => {
               <span v-if="m.source" class="off">{{ t('nodes.inventory.source', { source: t(INVENTORY_SOURCE[m.source]) }) }}</span>
               <span v-if="m.health" class="off">{{ t('nodes.inventory.load', { health: t(INVENTORY_HEALTH[m.health]) }) }}</span>
               <NButton v-if="manage && m.compliance === 'unapproved'" size="tiny" secondary
-                       @click="openApprove(m.module)">{{ t('nodes.inventory.approve') }}</NButton>
+                       @click="openApprove(m.module, m.version)">{{ t('nodes.inventory.approve') }}</NButton>
               <span v-if="!m.enabled" class="off">{{ t('nodes.inventory.someDisabled') }}</span>
             </div>
           </div>
@@ -1064,7 +1081,7 @@ onUnmounted(() => {
               <p>{{ t('nodes.approve.nameHelpPick') }}</p>
             </FieldHelp>
           </template>
-          <NInput v-model:value="approveForm.module" placeholder="node-red-contrib-modbus" />
+          <NInput v-model:value="approveForm.module" placeholder="node-red-contrib-modbus" @change="onModuleEntered" />
         </NFormItem>
 
         <NFormItem>
@@ -1105,6 +1122,9 @@ onUnmounted(() => {
                   :autosize="{ minRows: 2, maxRows: 4 }" :placeholder="t('nodes.approve.notePlaceholder')" />
         </NFormItem>
 
+        <NAlert v-if="approveForm.module.trim() && !approveForm.version && !versionsBusy" type="warning" :bordered="false" style="margin-bottom:12px">
+          {{ t('nodes.approve.anyVersionWarning') }}
+        </NAlert>
         <NAlert v-if="approveErr" type="error" :bordered="false">{{ approveErr }}</NAlert>
       </NForm>
       <template #footer>
@@ -1172,6 +1192,8 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.confirm { max-width: 360px; }
+.confirm p { margin: 0 0 6px; }
 .page { display: flex; flex-direction: column; gap: 18px; }
 .bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 h2 { margin: 0 0 4px; font-size: var(--fs-xl); }

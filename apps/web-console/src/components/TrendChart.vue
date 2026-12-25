@@ -36,6 +36,9 @@ const props = withDefaults(defineProps<{
   compact?: boolean;
   /** 没数据时的说明。要说清原因，不要写「暂无数据」 */
   emptyText?: string;
+  /** 读数的写法，不影响坐标轴。点位数值要和列表里一致，不能按量级取整 */
+  // eslint-disable-next-line no-unused-vars, vue/require-default-prop -- 类型里的参数名；不传时按量级取整
+  formatValue?: (value: number) => string;
 }>(), { unit: '', height: 210, compact: false, emptyText: '' });
 
 const uid = useId().replace(/[^\w-]/g, '');
@@ -92,6 +95,11 @@ function fmt(v: number): string {
   const abs = Math.abs(v);
   const d = abs >= 100 ? 0 : abs >= 10 ? 1 : 2;
   return `${Number(v.toFixed(d))}${props.unit ? ` ${props.unit}` : ''}`;
+}
+
+/** 悬停和图例上的读数 */
+function readout(v: number): string {
+  return props.formatValue ? `${props.formatValue(v)}${props.unit ? ` ${props.unit}` : ''}` : fmt(v);
 }
 
 /** 窗口不到一小时就精确到秒，否则只到分钟 —— 刻度写得比数据还细是误导 */
@@ -190,7 +198,7 @@ const hoverRows = computed(() => {
     return {
       key: s.key, name: s.name, color: s.color,
       // 没数据就明说「无数据」，不要显示 0
-      text: typeof v === 'number' && Number.isFinite(v) ? fmt(v) : t('common.chart.noData'),
+      text: typeof v === 'number' && Number.isFinite(v) ? readout(v) : t('common.chart.noData'),
     };
   });
 });
@@ -207,7 +215,7 @@ const tipStyle = computed(() => {
 function lastValue(s: TrendSeries): string {
   for (let i = s.values.length - 1; i >= 0; i -= 1) {
     const v = s.values[i];
-    if (typeof v === 'number' && Number.isFinite(v)) return fmt(v);
+    if (typeof v === 'number' && Number.isFinite(v)) return readout(v);
   }
   return t('common.chart.noData');
 }

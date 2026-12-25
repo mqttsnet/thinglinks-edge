@@ -30,7 +30,7 @@ const TRIAL_TEMPLATES = ['builtin:mc', 'builtin:fins', 'builtin:enip', 'builtin:
 export function templateTrialSupported(templateId: string): boolean { return TRIAL_TEMPLATES.includes(templateId); }
 export function templateTrialListens(templateId: string): boolean { return LISTEN_TEMPLATES.includes(templateId); }
 /** 第三步（云端映射）的字段：试读不上云，不发送；之后填写或修改它们也不会让试读结果过期 */
-const CLOUD_MAPPING = new Set(['nodeId', 'serviceCode', 'productIdentification', 'versionNo', 'downlinkEnabled', 'commands']);
+const CLOUD_MAPPING = new Set(['nodeId', 'deviceName', 'serviceCode', 'productIdentification', 'versionNo', 'downlinkEnabled', 'commands']);
 /** 模板试读发送读取用到的模板参数（不含云端映射）；整张点表一次读完，结果按点位序号对回各行 */
 export function templateSampleRequest(templateId: string, values: Record<string, unknown>): Record<string, unknown> {
   const parameters: Record<string, unknown> = Object.fromEntries(Object.entries(values).filter(([key]) => !CLOUD_MAPPING.has(key)));

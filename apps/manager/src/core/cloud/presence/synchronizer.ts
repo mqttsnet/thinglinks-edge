@@ -34,6 +34,8 @@ interface Device {
   confirmedObserved: number;
   sourcesDirty: boolean;
   offlineBlocked: boolean;
+  /** 这台设备还没解决的同步错误，同步成功后清空 */
+  error: string;
 }
 interface Snapshot { id: string; device: Device; revision: number; status: PresenceState; observed: number }
 interface Options {
@@ -42,6 +44,8 @@ interface Options {
   listInstances(signal: AbortSignal): Promise<{ id: string; running: boolean; state?: string }[]>;
   now?: () => number;
   onError?: (message: string) => void;
+  /** 之前报过的错误已经全部恢复 */
+  onRecovered?: () => void;
   /** Polling only detects actual container stop/removal; it is not a device-silence timeout. */
   intervalMs?: number;
   instanceTimeoutMs?: number;
@@ -69,6 +73,10 @@ export class PresenceSynchronizer {
   #round: Promise<void> | undefined;
   #abort: AbortController | undefined;
   #lastError = '';
+  /** device：个别设备，等待重试；round：整轮没做成；limit：达到上限，不会自己恢复 */
+  #errorScope: 'device' | 'round' | 'limit' = 'limit';
+  #roundFailed = false;
+  #roundChecked = false;
 
   readonly #identities: DeviceIdentities;
   constructor(options: Options) {
@@ -139,7 +147,9 @@ export class PresenceSynchronizer {
     if (this.#closed) return Promise.resolve();
     if (this.#round) return this.#round;
     this.#abort = new AbortController();
-    this.#round = this.#run(this.#abort.signal).catch(() => { this.#error('子设备状态同步未完成，等待下一轮重试'); }).finally(() => { this.#round = undefined; this.#abort = undefined; });
+    this.#roundFailed = false; this.#roundChecked = false;
+    this.#round = this.#run(this.#abort.signal).catch(() => { this.#error('子设备状态同步未完成，等待下一轮重试', 'round'); })
+      .finally(() => { this.#settle(); this.#round = undefined; this.#abort = undefined; });
     return this.#round;
   }
 
@@ -171,7 +181,7 @@ export class PresenceSynchronizer {
         confirmedStatus: device.confirmed ?? null,
         confirmedAt: device.confirmedAt ? new Date(device.confirmedAt).toISOString() : null,
         failures: device.failures, nextAttemptAt: device.nextAttemptAt ? new Date(device.nextAttemptAt).toISOString() : null,
-        observed: device.observed, sourceConflict: device.offlineBlocked, sources, lastError: this.#lastError });
+        observed: device.observed, sourceConflict: device.offlineBlocked, sources, lastError: device.error || this.#sharedError() });
     }
     for (const row of rows) {
       const current = byDevice.get(row.device_id);
@@ -179,13 +189,13 @@ export class PresenceSynchronizer {
       byDevice.set(row.device_id, { deviceId: row.device_id, desiredStatus: null,
         confirmedStatus: row.confirmed_status, confirmedAt: null, failures: 0, nextAttemptAt: null,
         observed: 0, sourceConflict: row.source_conflict === 1,
-        sources: [{ instanceId: row.instance_id, state: null, activity: 0 }], lastError: this.#lastError });
+        sources: [{ instanceId: row.instance_id, state: null, activity: 0 }], lastError: this.#sharedError() });
     }
     return [...byDevice.values()].sort((a, b) => a.deviceId.localeCompare(b.deviceId));
   }
 
   #newDevice(): Device {
-    return { sources: new Map(), revision: 0, confirmed: undefined, confirmedAt: 0, nextAttemptAt: 0, failures: 0, observed: 0, confirmedObserved: 0, sourcesDirty: false, offlineBlocked: false };
+    return { sources: new Map(), revision: 0, confirmed: undefined, confirmedAt: 0, nextAttemptAt: 0, failures: 0, observed: 0, confirmedObserved: 0, sourcesDirty: false, offlineBlocked: false, error: '' };
   }
 
   #selectGateway(): void {
@@ -216,7 +226,7 @@ export class PresenceSynchronizer {
       [...device.sources.values()].map(source => [source, source.activity] as const)));
     let instances: { id: string; running: boolean; state?: string }[];
     try { instances = await withDeadline(current => this.#o.listInstances(current), signal, this.#o.instanceTimeoutMs ?? 3_000); }
-    catch { this.#error('无法核对实例运行状态，本轮不推送子设备状态'); return false; }
+    catch { this.#error('无法核对实例运行状态，本轮不推送子设备状态', 'round'); return false; }
     if (this.#closed || epoch !== this.#epoch) return false;
     // A paused process retains its run; collector lease expiry handles a prolonged pause.
     const running = new Set(instances.filter(instance => instance.running || instance.state === 'paused').map(instance => instance.id));
@@ -239,6 +249,7 @@ export class PresenceSynchronizer {
     this.#selectGateway();
     const epoch = this.#epoch;
     if (!this.#gatewayId || !(await this.#reconcileInstances(epoch, signal)) || this.#o.cloud.status().state !== 'online') return;
+    this.#roundChecked = true;
     const now = this.#now();
     const candidates: Snapshot[] = [];
     for (const [id, device] of this.#devices) {
@@ -264,7 +275,7 @@ export class PresenceSynchronizer {
         || (item.status === 'ONLINE' && item.observed > item.device.confirmedObserved && now - item.device.confirmedAt >= REFRESH_MS);
       // Source ownership needs persistence even when an old OFFLINE needs no Cloud status refresh.
       for (const item of valid.filter(item => !needsStatusUpdate(item))) {
-        if (this.#persist(gatewayId, item) === 'stored') item.device.sourcesDirty = false;
+        if (this.#persist(gatewayId, item) === 'stored') { item.device.sourcesDirty = false; item.device.error = ''; }
         else this.#backoff([item], '子设备状态来源达到上限；保持待核对并退避重试');
       }
       valid = valid.filter(needsStatusUpdate);
@@ -289,7 +300,7 @@ export class PresenceSynchronizer {
         item.device.confirmed = item.status; item.device.confirmedAt = now;
         item.device.confirmedObserved = item.observed;
         item.device.sourcesDirty = retained !== 'stored';
-        if (retained === 'stored') { item.device.failures = 0; item.device.nextAttemptAt = 0; }
+        if (retained === 'stored') { item.device.failures = 0; item.device.nextAttemptAt = 0; item.device.error = ''; }
         else this.#backoff([item], '子设备状态来源达到上限；保持待核对并退避重试');
       }
     } catch {
@@ -331,11 +342,23 @@ export class PresenceSynchronizer {
     for (const item of items) {
       item.device.failures = Math.min(item.device.failures + 1, 7);
       item.device.nextAttemptAt = this.#now() + Math.min(300_000, 5_000 * 2 ** (item.device.failures - 1));
+      item.device.error = message;
     }
-    this.#error(message);
+    this.#error(message, 'device');
   }
-  #error(message: string): void {
+  #error(message: string, scope: 'device' | 'round' | 'limit' = 'limit'): void {
+    if (scope !== 'limit') this.#roundFailed = true;
     if (message !== this.#lastError) this.#o.onError?.(message);
-    this.#lastError = message;
+    this.#lastError = message; this.#errorScope = scope;
+  }
+  /** 整轮或达到上限的错误与每台设备都有关，个别设备的错误只显示在那台设备上。 */
+  #sharedError(): string { return this.#errorScope === 'device' ? '' : this.#lastError; }
+
+  /** 一轮核对完、没有新错误、也没有设备等着重试时，之前的错误已经恢复，不能继续显示。 */
+  #settle(): void {
+    if (!this.#lastError || this.#errorScope === 'limit' || this.#roundFailed || !this.#roundChecked) return;
+    if ([...this.#devices.values()].some(device => device.error !== '')) return;
+    this.#lastError = '';
+    this.#o.onRecovered?.();
   }
 }

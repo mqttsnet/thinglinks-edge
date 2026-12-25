@@ -111,10 +111,10 @@ the same encryption identity. Other Node-RED versions still need their correspon
 To upgrade, explicitly select the new `MANAGER_IMAGE`, then run `docker compose pull && docker compose up -d`. Pre-upgrade checks, the automatic database snapshot and rollback steps are in the [upgrade guide](docs/guides/upgrade.md) (Chinese).
 Existing Node-RED instances are independent containers and are not automatically restarted with Manager.
 
-If you lose administrator access, use the existing host-side recovery tool:
+If you lose administrator access, reset the password on the host. The command prints a one-time password, unlocks the account and removes its two-step verification:
 
 ```bash
-node apps/manager/scripts/reset-admin.mjs admin
+docker compose exec manager node dist/index.js reset-admin admin
 ```
 
 <details>

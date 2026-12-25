@@ -1118,6 +1118,9 @@ h4.sec {
 .num.bad { color: var(--error); }
 .hint { font-size: var(--fs-xs); color: var(--muted); line-height: 1.7; margin: 0; }
 .hint.sec { margin-top: 18px; }
+.presence-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: var(--fs-sm); }
+.presence-row:last-child { border-bottom: none; }
+.presence-row .error-text { flex-basis: 100%; color: var(--error); font-size: var(--fs-xs); }
 .corruption-details { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 10px; font-size: var(--fs-xs); }
 .recovery-guide { margin-top: 12px; }
 .recovery-guide summary { width: fit-content; padding: 4px 10px; border: 1px solid currentColor;

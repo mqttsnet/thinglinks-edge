@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { RouterLink } from 'vue-router';
 import { NAlert, NButton, NTag } from 'naive-ui';
+import { can } from '../../../api/permissions';
 import type { InstanceInventory, InstanceProtocolStatus, TemplateRequirement } from '../../../api/types';
 import { t } from '../../../i18n/index.ts';
 import I18nText from '../../../i18n/I18nText.ts';
@@ -46,12 +47,14 @@ const rows = computed(() => props.requirements.map((requirement) => {
       <NTag v-if="row.loaded" size="small" type="success">{{ t('templates.dependencies.loaded') }}</NTag>
       <template v-else>
         <NTag size="small" type="warning">{{ t(row.status?.installation === 'version-mismatch' ? 'templates.dependencies.versionMismatch' : row.status?.installation === 'installed' ? 'templates.dependencies.partiallyLoaded' : 'templates.dependencies.needsSetup') }}</NTag>
+        <RouterLink v-if="can('node:manage') && row.status?.approval === 'missing'" class="approve"
+          :to="{ name: 'nodes', query: { approve: row.requirement.module } }" target="_blank">{{ t('templates.dependencies.approve') }}</RouterLink>
         <NButton v-if="canInstall && row.status" size="tiny" :loading="installing === row.requirement.module"
           :disabled="disabled || loading || !row.status || row.status.approval === 'missing'"
           @click="emit('install', row.requirement)">{{ t('templates.dependencies.install', { version: row.requirement.version }) }}</NButton>
       </template>
     </div>
-    <p class="hint"><I18nText k="templates.dependencies.policyHint"><template #link><RouterLink to="/nodes">{{ t('templates.dependencies.nodesLink') }}</RouterLink></template></I18nText></p>
+    <p class="hint"><I18nText k="templates.dependencies.policyHint"><template #link><RouterLink to="/nodes" target="_blank">{{ t('templates.dependencies.nodesLink') }}</RouterLink></template></I18nText></p>
   </section>
 </template>
 

@@ -8,6 +8,8 @@ const shell: SameShape<typeof zh> = {
     save: 'Save',
     back: 'Back',
     gotIt: 'Got it',
+    pageNotFound: 'Page not found. Check the address.',
+    goDashboard: 'Go to dashboard',
     done: 'Done',
     console: 'Console',
     unknownTime: 'Unknown time',

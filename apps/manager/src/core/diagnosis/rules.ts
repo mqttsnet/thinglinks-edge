@@ -771,6 +771,18 @@ export const RULES: readonly Rule<DiagnosisFacts>[] = [
     }),
   },
   {
+    id: 'instance-container-missing',
+    explains: ['field-devices-unreachable'],
+    evaluate: (f) => f.instances.filter((i) => i.state === 'missing').map((i) => finding({
+      ruleId: 'instance-container-missing', category: 'instance', severity: 'critical', confidence: 'high', scope: instanceScope(i),
+      title: text('实例的容器不存在', 'The instance container does not exist'),
+      cause: text('容器被手工删除，或者刚从备份恢复。流程和数据目录还在，它的设备都没有在采集。', 'The container was removed manually, or the gateway was just restored from a backup. Flows and data are still there, but none of its devices are collected.'),
+      evidence: [{ text: text('Docker 里没有这个实例的容器', 'Docker has no container for this instance') }],
+      steps: [text('在实例页点“启动”，会按记录重新创建容器。', 'Select Start on the instance page; the container is recreated from the instance record.')],
+      docs: GUIDE,
+    })),
+  },
+  {
     id: 'instance-down',
     explains: ['field-devices-unreachable'],
     evaluate: (f) => f.instances.flatMap((i) => {

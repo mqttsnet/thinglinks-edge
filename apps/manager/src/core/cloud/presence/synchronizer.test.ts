@@ -18,14 +18,15 @@ function fixture(db = openDb(':memory:')) {
   const queries: string[][] = [];
   const updates: { deviceId: string; status: string }[][] = [];
   const errors: string[] = [];
+  let recovered = 0;
   const cloud: PresenceCloud = {
     status: () => state,
     onStateChange: fn => { listeners.add(fn); return () => { listeners.delete(fn); }; },
     querySubDevices: async ids => { queries.push(ids); return { statusCode: 0, data: ids.map(id => queryItem(id, state.deviceIdentification)) }; },
     updateSubDeviceStatus: async statuses => { updates.push(statuses); return result(statuses.map(x => x.deviceId)); },
   };
-  const sync = new PresenceSynchronizer({ db, cloud, listInstances: async () => instances, now: () => now, onError: e => { errors.push(e); }, intervalMs: 5 });
-  return { db, sync, cloud, queries, updates, errors, state, listeners,
+  const sync = new PresenceSynchronizer({ db, cloud, listInstances: async () => instances, now: () => now, onError: e => { errors.push(e); }, onRecovered: () => { recovered++; }, intervalMs: 5 });
+  return { recovered: () => recovered, db, sync, cloud, queries, updates, errors, state, listeners,
     time: (value: number) => { now = value; }, instances: (value: typeof instances) => { instances = value; },
     change: (gateway: string, connected = true) => { state.deviceIdentification = gateway; state.state = connected ? 'online' : 'offline'; for (const fn of listeners) fn(); },
   };
@@ -400,5 +401,25 @@ test('an instance cannot change the Cloud status of a device code owned by anoth
     f.sync.observeOffline('j', 'pump'); await f.sync.runOnce();
     assert.equal(f.updates.length, before, '别的实例报离线不应发出状态更新');
     assert.equal((f.db.prepare("SELECT COUNT(*) AS n FROM cloud_presence WHERE instance_id='j' AND device_id='pump'").get() as { n: number }).n, 0);
+  } finally { await f.sync.close(); f.db.close(); }
+});
+
+test('同步恢复后不再显示旧的错误；一台设备的错误不会显示在其他设备上', async () => {
+  const f = fixture();
+  f.db.prepare("INSERT INTO device_identity(node_id,instance_id,source,granted_by) VALUES('ok','i','admin','fixture')").run();
+  const lastErrors = () => Object.fromEntries(f.sync.diagnostics().map(item => [item.deviceId, item.lastError]));
+  try {
+    const update = f.cloud.updateSubDeviceStatus;
+    f.cloud.updateSubDeviceStatus = async statuses => ({ statusCode: 0, data: statuses.map(x => ({ deviceId: x.deviceId, statusCode: x.deviceId === 'd' ? 1 : 0 })) });
+    f.sync.observeUplink('i', 'd'); f.sync.observeUplink('i', 'ok'); await f.sync.runOnce();
+    assert.match(lastErrors()['d']!, /尚未确认同步/);
+    assert.equal(lastErrors()['ok'], '');
+    await f.sync.runOnce();
+    assert.equal(f.recovered(), 0, '还在等待重试，不算恢复');
+
+    f.cloud.updateSubDeviceStatus = update;
+    f.time(60_000); f.sync.observeUplink('i', 'd'); await f.sync.runOnce();
+    assert.deepEqual(lastErrors(), { d: '', ok: '' });
+    assert.equal(f.recovered(), 1);
   } finally { await f.sync.close(); f.db.close(); }
 });

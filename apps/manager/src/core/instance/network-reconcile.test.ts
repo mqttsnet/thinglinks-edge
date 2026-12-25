@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { reconcileInstanceNetworks } from './network-reconcile.ts';
+import { reconcileInstanceNetworks, releaseInstanceNetworks } from './network-reconcile.ts';
 
 test('超时会 abort 挂起恢复，且不阻塞健康实例', async () => {
   const events: string[] = [];
@@ -36,4 +36,17 @@ test('超时会 abort 挂起恢复，且不阻塞健康实例', async () => {
   assert.equal(aborted, true, '超时时必须 abort 挂起请求');
   await new Promise((resolve) => setTimeout(resolve, 70));
   assert.equal(lateMutation, false, 'abort 后不得发生迟到的网络变更');
+});
+
+test('只有 Docker Desktop 上停止前退出实例网络，个别失败不影响其他实例', async () => {
+  const released: string[] = [];
+  const docker = (desktop: boolean) => ({
+    isDockerDesktop: async () => desktop,
+    releaseManager: async (id: string) => { if (id === 'broken') throw new Error('no such network'); released.push(id); },
+  });
+  assert.deepEqual(await releaseInstanceNetworks(['a', 'b'], docker(false), 50), []);
+  assert.deepEqual(released, []);
+  assert.deepEqual(await releaseInstanceNetworks(['a', 'broken', 'b'], docker(true), 50),
+    [{ id: 'a', ok: true }, { id: 'broken', ok: false, error: 'no such network' }, { id: 'b', ok: true }]);
+  assert.deepEqual(released, ['a', 'b']);
 });

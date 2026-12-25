@@ -12,6 +12,8 @@ function operation(req: FastifyRequest, base: string) {
   if (path.startsWith('/api/edge/') || path === '/api/mcp' || path === '/api/session/activity' || path === '/api/cloud/model/query' || path === '/api/backup/inspect') return null;
   const editor = /^\/red\/([A-Za-z0-9._-]+)\/(.*)$/.exec(path);
   if (editor && (editor[2] === 'api' || editor[2]!.startsWith('api/'))) return null;
+  // 编辑器会自动保存个人界面偏好（网格、侧边栏宽度等），不改变实例和流程
+  if (editor?.[2] === 'settings/user') return null;
   if (!editor && !path.startsWith('/api/')) return null;
   const params = req.params as Record<string, unknown> | undefined;
   const safe = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9@._/-]{1,128}$/.test(value) ? value : '';
