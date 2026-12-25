@@ -41,3 +41,19 @@ export async function reconcileInstanceNetworks(
 ): Promise<NetworkReconcileResult[]> {
   return Promise.all(ids.map((id) => reconcileOne(id, reconnect, timeoutMs)));
 }
+
+/**
+ * 在 Docker Desktop 上，Manager 停止前先退出全部实例网络，启动时再由 reconcileInstanceNetworks 接回。
+ *
+ * Docker Desktop 在容器启动时选一个网络里的地址做主机端口转发，不看网关优先级，以后也不重新选。
+ * 选中实例网络时，删除那个实例会让控制台端口一直不通，只有重启 Manager 才恢复。重启前退出实例网络，
+ * 就只剩主网络可选。Linux 上的 Docker 不经过这层转发，不需要处理。
+ */
+export async function releaseInstanceNetworks(
+  ids: readonly string[],
+  docker: { isDockerDesktop(): Promise<boolean>; releaseManager(instanceId: string): Promise<void> },
+  timeoutMs: number,
+): Promise<NetworkReconcileResult[]> {
+  if (ids.length === 0 || !await docker.isDockerDesktop()) return [];
+  return reconcileInstanceNetworks(ids, (id) => docker.releaseManager(id), timeoutMs);
+}

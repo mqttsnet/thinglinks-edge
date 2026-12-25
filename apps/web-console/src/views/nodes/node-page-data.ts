@@ -1,7 +1,7 @@
 import { reactive, shallowRef } from 'vue';
 import type { api } from '../../api/client';
 import type { PlatformNodeMigration } from '../../api/types';
-import { t } from '../../i18n/index.ts';
+import { t, serverText } from '../../i18n/index.ts';
 
 export type NodeSection = 'platform' | 'catalog' | 'store' | 'inventory' | 'sources';
 export type NodePageApi = Pick<typeof api,
@@ -123,7 +123,7 @@ export function createNodePageData(api: NodePageApi) {
     if (!inventory.state.loaded) return { available: false, reason: t('nodes.data.inventoryPending') };
     const item = inventory.data.value.instances.find((entry) => entry.instanceId === instanceId);
     if (!item) return { available: false, reason: t('nodes.data.inventoryMissing') };
-    if (!item.ok) return { available: false, reason: t('nodes.data.inventoryItemFailed', { reason: item.reason || t('nodes.data.noReason') }) };
+    if (!item.ok) return { available: false, reason: t('nodes.data.inventoryItemFailed', { reason: serverText(item.reason) || t('nodes.data.noReason') }) };
     return { available: true, reason: '' };
   }
   function migrationReady(instanceId: string) {

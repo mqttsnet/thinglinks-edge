@@ -1,15 +1,16 @@
 import type { FlowTemplate, TemplateParameter } from '../../api/types.ts';
-import { isBuiltin, parameterEditingAllowed, type TemplateConfigurationSource } from './template-model.ts';
+import { isBuiltin, localizedFields, parameterEditingAllowed, type TemplateConfigurationSource } from './template-model.ts';
+import { serverText } from '../../i18n/index.ts';
 
 /** Restrictions come from the current builtin catalogue, never from editable category/protocol tags. */
 export function availabilityFields(template: FlowTemplate, catalogue: FlowTemplate[]): TemplateParameter[] {
   const sourceId = isBuiltin(template) ? template.id : template.derivedFrom?.templateId;
   const source = catalogue.find(item => item.id === sourceId && isBuiltin(item));
   const reasons = new Map(source?.parameters?.map(field => [field.key, field.disabledReason]));
-  return (template.parameters ?? []).map(field => {
+  return localizedFields((template.parameters ?? []).map(field => {
     const reason = reasons.get(field.key) ?? field.disabledReason;
     return reason ? { ...field, disabledReason: reason } : field;
-  });
+  }));
 }
 export function parameterDisabled(field: TemplateParameter, value: unknown, busy: boolean): boolean {
   if (busy) return true;
@@ -31,5 +32,5 @@ export function snapshotControlWarnings(
     && item.origin !== 'custom' && isBuiltin(item));
   const control = current?.parameters?.find(field => field.key === 'downlinkEnabled' && field.type === 'boolean');
   if (!control?.disabledReason || template.parameterValues?.downlinkEnabled === false) return [];
-  return [control.disabledReason];
+  return [serverText(control.disabledReason)];
 }

@@ -6,6 +6,10 @@ const templates = {
     semicolon: '；',
     counts: '{nodes} 个节点 · {tabs} 张流程图',
     selectRunningInstance: '选择运行中的实例',
+    discardTitle: '放弃填写的内容？',
+    discardContent: '关闭后，这个窗口里填写的内容会丢失。',
+    discardConfirm: '放弃并关闭',
+    keepEditing: '继续填写',
   },
   category: {
     industrial: '工业采集',
@@ -142,6 +146,15 @@ const templates = {
     installFailed: '安装失败，请检查批准清单与包库',
     copyFailed: '保存副本失败，请检查参数',
   },
+  register: {
+    action: '在平台登记此设备',
+    hint: '在平台上创建为这台网关的子设备；已经登记过的只核对，不会重复创建。',
+    needFields: '选好目标实例，填写子设备标识和产品标识后，可以直接在平台登记，不用先到平台创建。',
+    failed: '登记失败，请重试',
+    created: '已在平台登记 {device}',
+    exists: '{device} 已经登记在这台网关下，可以直接使用',
+    productMismatch: '它在平台上绑定的产品是 {actual}，不是这里填写的 {expected}。请在平台修改设备的产品，或者改用 {actual} 的物模型，否则数据对不上。',
+  },
   dependencies: {
     title: '实例组件',
     recheck: '重新检查',
@@ -162,7 +175,8 @@ const templates = {
     partiallyLoaded: '未完整加载',
     needsSetup: '需要准备',
     install: '安装 {version}',
-    policyHint: '安装使用当前实例的节点策略。包库、版本批准或加载有问题时，到 {link} 处理后重新检查。',
+    approve: '去批准',
+    policyHint: '安装使用当前实例的节点策略。包库、版本批准或加载有问题时，到 {link}（新标签页）批准并下发，再回来重新检查，这里填写的内容不会丢失。',
     nodesLink: '节点管理',
   },
   params: {

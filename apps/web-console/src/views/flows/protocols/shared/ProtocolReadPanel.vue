@@ -8,7 +8,7 @@ import { createSamplePlan, type SamplePlanState } from './sample-plan';
 import { protocolSampleRequest, sampleBatches, samplePoints, sampleValues, templateSampleRequest, templateTrialListens } from './sample-model';
 import { createReadAll, type ReadAllProgress } from './read-all';
 import { checkPoint, decodeRegisters, registerWords, type Confidence, type PointHint } from './plausibility';
-import { t, type Key } from '../../../../i18n/index.ts';
+import { t, type Key, serverText } from '../../../../i18n/index.ts';
 /** templateId 仅用于 protocol 为 template（原生模板试读）时 */
 const props = defineProps<{ protocol: SampleProtocol; instanceId: string; values: Record<string, unknown>; canRead: boolean; ready: boolean; disabled?: boolean; templateId?: string }>();
 const emit = defineEmits<{ activeChange: [active: boolean]; verifiedChange: [verified: boolean] }>();
@@ -144,7 +144,7 @@ function cancel() { readAll.stop(); void session.cancel(); }
     <NAlert v-if="progress.error" type="warning" :bordered="false" class="notice">{{ progress.error }}</NAlert>
     <NAlert v-if="progress.stopped" type="info" :bordered="false" class="notice">{{ t('protocols.readPanel.stopped') }}</NAlert>
     <NAlert v-if="task" :type="task.state === 'succeeded' ? 'success' : 'warning'" :bordered="false" class="notice" :title="t(labels[task.state])">
-      {{ task.protocol }} · {{ task.error?.message || (task.result ? `${task.result.durationMs} ms` : t(listens ? 'protocols.readPanel.waitingDevice' : 'protocols.readPanel.waitingResult')) }}
+      {{ task.protocol }} · {{ serverText(task.error?.message) || (task.result ? `${task.result.durationMs} ms` : t(listens ? 'protocols.readPanel.waitingDevice' : 'protocols.readPanel.waitingResult')) }}
       <p>{{ task.cleanup === 'done' ? t('protocols.read.cleanedUp') : t('protocols.readPanel.cleanupPending') }}</p></NAlert>
     <NAlert v-if="stale" type="warning" :bordered="false" class="notice">{{ t('protocols.readPanel.stale') }}</NAlert>
     <template v-if="rows.length">
@@ -155,7 +155,7 @@ function cancel() { readAll.stop(); void session.cancel(); }
         <th>{{ t('protocols.common.column.convertedValue') }}</th><th>{{ t('protocols.readPanel.column.check') }}</th><th>{{ t('protocols.readPanel.column.confidence') }}</th></tr></thead>
         <tbody><tr v-for="(row, index) in rows" :key="index">
           <td>{{ row.source }}</td><td>{{ row.serviceCode ? `${row.serviceCode} / ` : '' }}{{ row.property }}</td><td>{{ row.raw ?? '—' }}</td>
-          <td :class="{ problem: row.error }">{{ row.error || row.value }}</td>
+          <td :class="{ problem: row.error }">{{ serverText(row.error) || row.value }}</td>
           <td><span v-for="(hint, hintIndex) in row.hints" :key="hintIndex" class="check" :class="{ problem: hint.kind !== 'agrees' }">{{ hintText(hint, row.words) }}</span></td>
           <td><NTag size="small" :bordered="false" :type="confidenceTag[row.confidence]">{{ t(`protocols.readPanel.confidence.${row.confidence}`) }}</NTag></td>
         </tr></tbody></NTable></div>

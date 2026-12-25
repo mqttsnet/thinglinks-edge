@@ -16,7 +16,7 @@
 在空目录中从镜像取出配套文件：
 
 ```bash
-docker run --rm --pull=always --entrypoint cat mqttsnet/thinglinks-edge:1.0.4 /app/docker-compose.yml > docker-compose.yml
+docker run --rm --pull=always --entrypoint cat mqttsnet/thinglinks-edge:1.0.5 /app/docker-compose.yml > docker-compose.yml
 ```
 
 版本号以 [Docker Hub](https://hub.docker.com/r/mqttsnet/thinglinks-edge/tags) 上已有的为准：仓库 `main` 分支先更新、镜像随后发布，中间这段时间

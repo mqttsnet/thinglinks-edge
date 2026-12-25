@@ -32,6 +32,15 @@ export function modbusFraming(value: unknown): ModbusFraming {
   return framing;
 }
 
+/**
+ * modbus-client 的串口字段在 TCP 方式下用不到，但编辑器把它们设为必填；留空时节点带红色三角，看起来像配置有误。
+ * 取值和 5.60.2 新建节点时的默认值相同。
+ */
+export const MODBUS_SERIAL_DEFAULTS = {
+  serialPort: '/dev/ttyUSB', serialType: 'RTU-BUFFERD', serialBaudrate: 9600, serialDatabits: 8, serialStopbits: 1,
+  serialParity: 'none', serialConnectionDelay: 100, serialAsciiResponseStartDelimiter: '0x3A',
+} as const;
+
 /** An RTU frame addresses one serial slave: 0 is broadcast and never answered, 248–255 are reserved. */
 export function modbusTcpType(framing: ModbusFraming, unitIds: Iterable<number>): string {
   if (framing === 'rtu-over-tcp') {

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { BACKUP_CONTENT_TYPE } from '../../core/archive/backup.ts';
 import { previewBackup } from '../../core/archive/backup-file.ts';
 import { BackupJobs, backupErrorMessage } from '../../core/archive/backup-jobs.ts';
+import { BackupSchedule } from '../../core/archive/backup-schedule.ts';
 import { BACKUP_SCOPE } from '../../core/archive/backup-scope.ts';
 import { recordAudit } from '../../core/db.ts';
 import type { HttpContext } from '../context.ts';
@@ -12,11 +13,14 @@ export function registerBackup(api: FastifyInstance, ctx: HttpContext): void {
   const input = () => ({ db, key: repo.key, instanceDataRoot: config.instanceDataRoot,
     instances: repo.list().map(i => ({ id: i.id, name: i.name, imageTag: i.imageTag })),
     schemaVersion: (db.prepare('SELECT version FROM schema_version LIMIT 1').get() as { version: number }).version });
-  const jobs = new BackupJobs({ dir: join(config.dataDir, 'backups'), input,
+  const dir = join(config.dataDir, 'backups');
+  const schedule: BackupSchedule = new BackupSchedule({ dir, jobs: () => jobs });
+  const jobs: BackupJobs = new BackupJobs({ dir, input, keep: () => schedule.keep(),
     onComplete: job => recordAudit(db, { actor: job.actor, action: 'backup', target: job.id,
       detail: job.state === 'ready' ? `认证校验通过，${job.result?.archiveBytes} 字节，SHA256=${job.result?.sha256}` : job.error ?? '备份未完成',
       result: job.state === 'ready' ? 'ok' : 'fail' }) });
-  api.addHook('onClose', async () => { await jobs.close(); });
+  api.addHook('onReady', async () => { schedule.start(); });
+  api.addHook('onClose', async () => { schedule.stop(); await jobs.close(); });
   let inspecting: ReturnType<typeof previewBackup> | undefined;
   const inspect = () => {
     if (!inspecting) inspecting = previewBackup(input()).finally(() => { inspecting = undefined; });
@@ -39,8 +43,13 @@ export function registerBackup(api: FastifyInstance, ctx: HttpContext): void {
   api.get(`${config.basePath}/api/backup/status`, async (req, reply) => {
     if (!guard(req, reply, { csrf: false, need: 'backup:run' })) return;
     reply.header('cache-control', 'no-store');
-    try { return reply.send({ ...await jobs.status(), scope: BACKUP_SCOPE }); }
+    try { return reply.send({ ...await jobs.status(), schedule: await schedule.get(), scope: BACKUP_SCOPE }); }
     catch (error) { return failure(reply, error); }
+  });
+  api.put(`${config.basePath}/api/backup/schedule`, async (req, reply) => {
+    if (!guard(req, reply, { csrf: true, need: 'backup:run' })) return;
+    try { return reply.header('cache-control', 'no-store').send(await schedule.save(req.body)); }
+    catch (error) { return reply.code(400).send({ error: backupErrorMessage(error) }); }
   });
   api.post(`${config.basePath}/api/backup/jobs`, async (req, reply) => {
     const user = guard(req, reply, { csrf: true, need: 'backup:run' });

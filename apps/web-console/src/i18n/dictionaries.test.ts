@@ -30,16 +30,12 @@ const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) 
 const zh = flatten(zhCN as unknown as Dictionary);
 const en = flatten(enUS as unknown as Dictionary);
 
-/**
- * 英文里有意保留中文的条目：引用的是服务端模板目录里的中文名称，英文用户要靠它找到模板。
- */
-const EN_KEEPS_CJK = new Set(['protocols.review.opcuaCompat']);
 /** 中文量词（个、台、次、批）在英文里没有对应词，以 Unit 结尾的键允许为空。 */
 const mayBeEmpty = (key: string) => /Unit$/.test(key);
 
 test('英文词典每条都有译文、没有残留中文', () => {
   const problems = [...en]
-    .filter(([k, v]) => (v.trim() === '' && !mayBeEmpty(k)) || (CJK.test(v) && !EN_KEEPS_CJK.has(k)))
+    .filter(([k, v]) => (v.trim() === '' && !mayBeEmpty(k)) || CJK.test(v))
     .map(([k, v]) => `${k}: ${JSON.stringify(v)}`);
   assert.deepEqual(problems, []);
 });

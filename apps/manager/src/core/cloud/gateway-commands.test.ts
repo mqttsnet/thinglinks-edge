@@ -9,7 +9,7 @@ import { CommandBridge } from './commands/bridge.ts';
 test('raw Cloud Long MID crosses MQTT dispatch, SQLite dedup, lease completion and exact numeric MQTT receipt',async()=>{
   class Client extends EventEmitter {
     sent:string[]=[];
-    subscribe() {}
+    subscribe(_topics: unknown, _options: unknown, acknowledged?: () => void) { acknowledged?.(); }
     async publishAsync(_topic:string,payload:string){this.sent.push(payload);}
     async endAsync() {}
   }
@@ -45,7 +45,7 @@ test('raw Cloud Long MID crosses MQTT dispatch, SQLite dedup, lease completion a
 test('a Pro cloud command body (CommandIssueRequestParam) crosses MQTT and its receipt carries the cloud commandIdentification',async()=>{
   class Client extends EventEmitter {
     sent:string[]=[];
-    subscribe() {}
+    subscribe(_topics: unknown, _options: unknown, acknowledged?: () => void) { acknowledged?.(); }
     async publishAsync(_topic:string,payload:string){this.sent.push(payload);}
     async endAsync() {}
   }

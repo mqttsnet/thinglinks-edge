@@ -81,7 +81,7 @@ const protocols: SameShape<typeof zh> = {
     tcpClient: 'After connecting, the flow waits for the device to send data. If the device expects a query frame first, add a request node in Node-RED; this template does not guess vendor query commands.',
     httpPoll: 'GET JSON endpoint; request timeout {timeout} ms. A round is skipped while the previous request is still running, to avoid a request backlog.',
     opcuaNodeId: 'For each point, enter the server’s actual NodeId (such as ns=2;s=Temperature), not the variable’s display name. Data types must match the server.',
-    opcuaCompat: 'The compatibility template defaults to anonymous access without a secure channel. If certificates or a security policy are required, choose the “OPC-UA 安全采集与控制” (secure acquisition and control) template and check component support.',
+    opcuaCompat: 'The compatibility template defaults to anonymous access without a secure channel. If certificates or a security policy are required, choose the “OPC-UA secure acquisition and control” template and check component support.',
     opcuaSecure: 'First check the security policy, mode, application URI, and certificate trust. Certificate paths refer to files inside the instance. Configure the username and password in the connection node.',
     s7Rack: 'Rack {rack} / Slot {slot}. Check against the PLC manual; values are not changed automatically based on the model.',
     s7Address: 'For example, DB1,REAL0 is a REAL starting at byte 0 in DB1. Enter absolute addresses and check the data block access mode and PUT/GET permission.',

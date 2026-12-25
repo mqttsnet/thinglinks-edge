@@ -22,7 +22,7 @@ import { isTlsScheme, type TlsMode } from './tls.ts';
 import type { ModelQueryRequest, ProductModel } from './model-client.ts';
 import type { CloudConfig } from './config-repo.ts';
 import { assertClientTenant, PlatformTenantError, validateTenantId } from './platform-tenant.ts';
-import type { SubDeviceStatus } from './topo.ts';
+import type { SubDeviceInfo, SubDeviceStatus } from './topo.ts';
 
 /** 对外的连接状态。比 GatewayState 多两档，用来区分「没配」和「配了但关着」 */
 export type CloudState = GatewayState | 'unconfigured' | 'disabled';
@@ -64,6 +64,8 @@ export interface CloudRuntimeOptions {
   operationalPublishTimeoutMs?: number;
 }
 
+
+const PRESENCE_ERROR = '子设备状态：';
 export class CloudRuntime {
   #tenantId: string | null = null;
   #connectionRevision = 0;
@@ -258,6 +260,12 @@ export class CloudRuntime {
     return response;
   }
 
+  /** 登记一台子设备。成功返回 null，被平台拒绝时返回平台给的原因 */
+  async registerSubDevice(device: SubDeviceInfo, expectedGatewayId: string): Promise<{ statusDesc: string } | null> {
+    const result = await this.#presenceGateway(expectedGatewayId).registerSubDevices([device]);
+    return result.failed[0] ?? null;
+  }
+
   async updateSubDeviceStatus(statuses: { deviceId: string; status: SubDeviceStatus }[], expectedGatewayId: string, signal?: AbortSignal): Promise<unknown> {
     const gateway = this.#presenceGateway(expectedGatewayId);
     const response = await gateway.updateSubDeviceStatus(statuses, signal);
@@ -266,7 +274,14 @@ export class CloudRuntime {
   }
 
   /** Surfaces background synchronization failures through the existing Cloud diagnostics. */
-  recordPresenceError(message: string): void { this.#recordError(`子设备状态：${message}`); }
+  recordPresenceError(message: string): void { this.#recordError(`${PRESENCE_ERROR}${message}`); }
+
+  /** 子设备状态恢复后清除它留下的错误；其他来源的错误不动。 */
+  clearPresenceError(): void {
+    if (!this.#lastError.startsWith(PRESENCE_ERROR)) return;
+    this.#lastError = '';
+    this.#lastErrorAt = null;
+  }
 
   #presenceGateway(expectedGatewayId: string): CloudGateway {
     if (!this.#gateway || this.#config?.deviceIdentification !== expectedGatewayId) throw new Error('子设备归属网关与当前云连接不一致');

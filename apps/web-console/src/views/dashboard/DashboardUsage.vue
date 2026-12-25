@@ -4,7 +4,7 @@ import type { DashboardSnapshot } from '../../api/dashboard-types';
 import FieldHelp from '../../components/FieldHelp.vue';
 import { available, percent } from './format';
 import { meterModel } from './chart-model';
-import { t } from '../../i18n/index.ts';
+import { t, serverText } from '../../i18n/index.ts';
 const props = defineProps<{ snapshot: DashboardSnapshot }>();
 const rows = computed(() => {
   const host = available(props.snapshot.host);
@@ -23,7 +23,7 @@ const rows = computed(() => {
     <div class="dashboard-heading"><h3>{{ t('dashboard.usage.title') }}<FieldHelp><p>{{ t('dashboard.usage.help1') }}</p><p>{{ t('dashboard.usage.help2') }}</p></FieldHelp></h3></div>
     <ul class="meters">
       <li v-for="row in rows" :key="row.label">
-        <div class="meter-head"><span>{{ row.label }}</span><b class="num" :class="row.meter ? row.meter.level : 'unavailable'">{{ row.meter ? percent(row.meter.value) : row.reason }}</b></div>
+        <div class="meter-head"><span>{{ row.label }}</span><b class="num" :class="row.meter ? row.meter.level : 'unavailable'">{{ row.meter ? percent(row.meter.value) : serverText(row.reason) }}</b></div>
         <div class="meter-track" role="meter" :aria-label="row.label" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="row.meter?.fill">
           <i v-if="row.meter" :class="row.meter.level" :style="{ width: `${row.meter.fill}%` }" />
         </div>

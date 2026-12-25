@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { collectFacts, LOG_TAIL, MAX_DEVICE_PROBES, type FactSource } from './facts.ts';
 import { health, NOW } from './diagnosis.fixtures.ts';
+import { diagnose } from './engine.ts';
+import { RULES } from './rules.ts';
 import type { InstanceView } from '../instance/service.ts';
 
 const view = (id: string, running = true): InstanceView => ({ id, name: id, imageTag: '5.0.7', memLimit: 512, cpuLimit: 1, adminRoot: '/', ports: [], state: running ? 'running' : 'exited', running });
@@ -142,4 +144,17 @@ test('a corrupted buffer that still accepts writes is not also reported as a dis
 
   const plain = await collectFacts(source({ spool: async () => ({ ...metrics, corruption: null }) as never }), { visible: () => true });
   assert.equal(plain.facts.spool!.writeError, 'unknown', '没损坏也说不出原因时如实写 unknown');
+});
+
+test('容器缺失的实例不再探测健康和日志，直接说明容器不存在', async () => {
+  const asked: string[] = [];
+  const { facts, gaps } = await collectFacts(source({
+    instances: async () => [{ ...view('gone', false), state: 'missing' }],
+    health: async (id) => { asked.push(id); throw new Error('no such container'); },
+    logs: async (id) => { asked.push(id); throw new Error('no such container'); },
+  }), { visible: () => true });
+  assert.deepEqual(asked, []);
+  assert.ok(!gaps.some((gap) => /^(health|logs):/.test(gap.item)));
+  const report = diagnose(RULES, facts, { locale: 'zh-CN', now: NOW });
+  assert.ok(report.findings.some((finding) => finding.ruleId === 'instance-container-missing'), JSON.stringify(report.findings.map((finding) => finding.ruleId)));
 });

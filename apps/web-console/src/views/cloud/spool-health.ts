@@ -1,6 +1,6 @@
 import type { ReplayProgress, SpoolCorruption, SpoolMetrics } from '../../api/types.ts';
 import { summarizeReplay } from './outage-format.ts';
-import { t, type Key } from '../../i18n/index.ts';
+import { t, type Key, serverText } from '../../i18n/index.ts';
 
 const CORRUPTION_REASONS: Record<string, Key> = {
   'crc-mismatch': 'cloud.corruptionReason.crc-mismatch',
@@ -17,7 +17,7 @@ export function describeCorruption(corruption: SpoolCorruption | null | undefine
   return {
     fileName: `${String(corruption.segment).padStart(8, '0')}.seg`,
     offset: corruption.offset,
-    reason: reasonKey ? t(reasonKey) : corruption.reason,
+    reason: reasonKey ? t(reasonKey) : serverText(corruption.reason),
     segmentBytes: corruption.segmentBytes,
     detectedAt: corruption.detectedAt,
   };

@@ -2,7 +2,7 @@ import { TemplateError } from '../../types.ts';
 import type { TemplateRecipe } from '../types.ts';
 import { MAX_MODBUS_REGISTERS, modbusReadDurationMs } from '../modbus-read-plan.ts';
 import { modbusAcquisitionScript, MODBUS_ACQUISITION_INITIALIZE, MODBUS_ACQUISITION_FINALIZE } from '../modbus-acquisition.ts';
-import { modbusFraming, modbusFramingField, modbusTcpType } from '../modbus-framing.ts';
+import { MODBUS_SERIAL_DEFAULTS, modbusFraming, modbusFramingField, modbusTcpType } from '../modbus-framing.ts';
 import {
   identityFields,
   hostField,
@@ -155,6 +155,7 @@ export const modbusRecipe: TemplateRecipe = {
           type: 'modbus-client',
           name: 'Modbus 连接',
           clienttype: 'tcp',
+          ...MODBUS_SERIAL_DEFAULTS,
           bufferCommands: false,
           stateLogEnabled: false,
           queueLogEnabled: false,

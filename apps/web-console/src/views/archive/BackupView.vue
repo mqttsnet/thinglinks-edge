@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted } from 'vue';
-import { NButton, NCard, NSpin, NAlert, NSpace, NTag, NProgress, useMessage } from 'naive-ui';
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
+import { NButton, NCard, NSpin, NAlert, NSpace, NSwitch, NTag, NTimePicker, NInputNumber, NProgress, useMessage } from 'naive-ui';
 import { ApiError } from '../../api/client';
-import { backupApi, type BackupStatus } from '../../api/backup-api';
+import { backupApi, type BackupSchedule, type BackupStatus } from '../../api/backup-api';
 import type { BackupInspect } from '../../api/types';
 import RefreshButton from '../../components/RefreshButton.vue';
 import { backupProgress, backupRunning, backupStateLabel } from './backup-view-model';
@@ -10,11 +10,15 @@ import { formatTime, t } from '../../i18n/index.ts';
 import I18nText from '../../i18n/I18nText.ts';
 
 const message = useMessage();
+const INCLUDED = ['backup.recovery.includedDatabase', 'backup.recovery.includedInstances'] as const;
+const SEPARATE = ['backup.recovery.separateKey', 'backup.recovery.separateSpool', 'backup.recovery.separateDeployment', 'backup.recovery.separatePolicy'] as const;
+const STEPS = ['backup.recovery.stepCheck', 'backup.recovery.stepStop', 'backup.recovery.stepRestore', 'backup.recovery.stepVerify'] as const;
 const loading = ref(true), starting = ref(false), refreshing = ref(false);
 const info = ref<BackupInspect | null>(null), status = ref<BackupStatus | null>(null);
 const loadError = ref(''), statusError = ref('');
 const current = computed(() => status.value?.current), latest = computed(() => status.value?.latest);
 const busy = computed(() => starting.value || backupRunning(current.value?.state));
+const history = computed(() => status.value?.history ?? []);
 const progress = computed(() => current.value ? backupProgress(current.value) : null);
 let timer: ReturnType<typeof setTimeout> | undefined;
 let stopped = false, polling = false;
@@ -29,9 +33,9 @@ async function loadStatus() {
   catch (e) { if (!stopped) statusError.value = errorText(e); if (e instanceof ApiError && e.status === 401) stopped = true; }
   finally { polling = false; }
 }
-function schedule() {
+function schedulePoll() {
   clearTimeout(timer);
-  if (!stopped) timer = setTimeout(async () => { if (!document.hidden) await loadStatus(); schedule(); }, busy.value ? 1500 : 15000);
+  if (!stopped) timer = setTimeout(async () => { if (!document.hidden) await loadStatus(); schedulePoll(); }, busy.value ? 1500 : 15000);
 }
 async function refresh() {
   if (refreshing.value) return;
@@ -40,7 +44,7 @@ async function refresh() {
     const [preview] = await Promise.all([backupApi.preview(), loadStatus()]);
     if (!stopped) info.value = preview;
   } catch (e) { if (!stopped) loadError.value = errorText(e); }
-  finally { loading.value = false; refreshing.value = false; schedule(); }
+  finally { loading.value = false; refreshing.value = false; schedulePoll(); }
 }
 async function start() {
   if (busy.value) return;
@@ -50,7 +54,26 @@ async function start() {
     if (status.value) status.value = { ...status.value, current: job };
     await loadStatus(); message.success(t('backup.started'));
   } catch (e) { message.error(errorText(e)); }
-  finally { starting.value = false; schedule(); }
+  finally { starting.value = false; schedulePoll(); }
+}
+// ── 自动备份 ──
+const schedule = ref<BackupSchedule | null>(null);
+const savingSchedule = ref(false);
+/** 正在编辑时不被轮询结果覆盖 */
+const scheduleDirty = computed(() => Boolean(schedule.value && status.value && JSON.stringify(schedule.value) !== JSON.stringify(status.value.schedule)));
+watch(() => status.value?.schedule, (next, before) => {
+  if (next && (!schedule.value || JSON.stringify(schedule.value) === JSON.stringify(before))) schedule.value = { ...next };
+});
+async function saveSchedule() {
+  if (!schedule.value) return;
+  savingSchedule.value = true;
+  try {
+    const saved = await backupApi.saveSchedule(schedule.value);
+    schedule.value = { ...saved };
+    if (status.value) status.value = { ...status.value, schedule: saved };
+    message.success(t(saved.enabled ? 'backup.schedule.savedOn' : 'backup.schedule.savedOff'));
+  } catch (e) { message.error(errorText(e)); }
+  finally { savingSchedule.value = false; }
 }
 onMounted(refresh);
 onUnmounted(() => { stopped = true; clearTimeout(timer); });
@@ -93,7 +116,28 @@ onUnmounted(() => { stopped = true; clearTimeout(timer); });
             <p>SHA-256 <code class="digest">{{ latest.result.sha256 }}</code></p>
           </details>
         </template>
-        <p class="hint">{{ status?.scope.retention }}</p>
+        <template v-if="history.length > 1">
+          <h4>{{ t('backup.history.title') }}</h4>
+          <div v-for="job in history" :key="job.id" class="history-row">
+            <span>{{ localTime(job.completedAt) }}</span>
+            <NTag size="small" :bordered="false">{{ job.actor === 'system' ? t('backup.history.auto') : job.actor }}</NTag>
+            <span class="muted">{{ humanSize(job.result?.archiveBytes) }}</span>
+            <NButton size="tiny" tag="a" :href="backupApi.downloadUrl(job.id)" download>{{ t('common.download') }}</NButton>
+          </div>
+        </template>
+        <p class="hint">{{ t('backup.latest.retention') }}</p>
+      </NCard>
+      <NCard v-if="schedule" class="card" :bordered="false">
+        <div class="head"><h3>{{ t('backup.schedule.title') }}</h3>
+          <NSwitch v-model:value="schedule.enabled" :disabled="savingSchedule" :aria-label="t('backup.schedule.title')" /></div>
+        <div class="schedule">
+          <label><span class="lb">{{ t('backup.schedule.time') }}</span>
+            <NTimePicker v-model:formatted-value="schedule.time" value-format="HH:mm" format="HH:mm" :clearable="false" :disabled="savingSchedule || !schedule.enabled" /></label>
+          <label><span class="lb">{{ t('backup.schedule.keep') }}</span>
+            <NInputNumber v-model:value="schedule.keep" :min="1" :max="30" :precision="0" :disabled="savingSchedule" /></label>
+          <NButton type="primary" secondary :loading="savingSchedule" :disabled="!scheduleDirty || !schedule.keep" @click="saveSchedule">{{ t('common.save') }}</NButton>
+        </div>
+        <p class="hint">{{ t('backup.schedule.hint') }}</p>
       </NCard>
       <NCard class="card" :bordered="false">
         <div class="head"><h3>{{ t('backup.scope.title') }}</h3><NTag size="small" :bordered="false">{{ t('backup.scope.estimate') }}</NTag></div>
@@ -105,17 +149,17 @@ onUnmounted(() => { stopped = true; clearTimeout(timer); });
         </div>
         <p class="hint">{{ t('backup.scope.hint') }}</p>
         <NSpace v-if="info?.manifest.instances.length" :size="8" style="flex-wrap:wrap"><NTag v-for="instance in info.manifest.instances" :key="instance.id" :bordered="false" size="small">{{ instance.name }} · {{ instance.id }}</NTag></NSpace>
-        <NAlert type="warning" :bordered="false" style="margin-top:14px">{{ status?.scope.consistency }}</NAlert>
+        <NAlert type="warning" :bordered="false" style="margin-top:14px">{{ t('backup.scope.consistency') }}</NAlert>
       </NCard>
       <NCard class="card" :bordered="false">
         <h3>{{ t('backup.recovery.title') }}</h3>
         <div class="scope-grid">
-          <div><h4>{{ t('backup.recovery.included') }}</h4><ul><li v-for="item in status?.scope.included" :key="item">{{ item }}</li></ul></div>
-          <div><h4>{{ t('backup.recovery.separate') }}</h4><ul><li v-for="item in status?.scope.separate" :key="item">{{ item }}</li></ul></div>
+          <div><h4>{{ t('backup.recovery.included') }}</h4><ul><li v-for="key in INCLUDED" :key="key">{{ t(key) }}</li></ul></div>
+          <div><h4>{{ t('backup.recovery.separate') }}</h4><ul><li v-for="key in SEPARATE" :key="key">{{ t(key) }}</li></ul></div>
         </div>
         <NAlert type="info" :bordered="false">{{ t('backup.recovery.masterKey') }}</NAlert>
         <details class="detail"><summary>{{ t('backup.recovery.steps') }}</summary>
-          <ol class="steps"><li v-for="item in status?.scope.restore" :key="item">{{ item }}</li></ol>
+          <ol class="steps"><li v-for="key in STEPS" :key="key">{{ t(key) }}</li></ol>
           <p class="hint">{{ t('backup.recovery.stepsHint') }}</p>
           <pre class="cmd">docker compose run --rm --no-deps \
   --volume "/absolute/backup.tle-backup:/restore/input.tle-backup:ro" \
@@ -146,6 +190,10 @@ h2 { margin:0 0 4px; font-size:var(--fs-xl); } h3 { margin:0; font-size:var(--fs
 ul,.steps { padding-left:20px; } li { margin-bottom:6px; }
 .detail { margin-top:18px; padding:12px; border:1px solid var(--border); border-radius:var(--rs); }
 summary { cursor:pointer; font-weight:600; } .digest { overflow-wrap:anywhere; }
+.history-row { display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px; padding:8px 0; border-bottom:1px solid var(--border); font-size:var(--fs-sm); }
+.history-row .n-button { margin-left:auto; }
+.schedule { display:flex; align-items:flex-end; flex-wrap:wrap; gap:18px; }
+.schedule label { display:flex; flex-direction:column; gap:6px; width:160px; }
 .cmd { white-space:pre-wrap; overflow-wrap:anywhere; padding:12px; background:var(--grey100); border-radius:var(--rs); font-size:var(--fs-xs); }
 @media(max-width:600px) { .scope-grid { grid-template-columns:1fr; gap:0; } .bar { align-items:flex-start; flex-wrap:wrap; } }
 </style>

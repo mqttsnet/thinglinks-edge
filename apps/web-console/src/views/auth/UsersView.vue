@@ -410,7 +410,7 @@ function confirmResetTwoFactor(u: UserRecord) {
 .meta { font-size: var(--fs-xs); margin-left: auto; }
 .muted { color: var(--muted); }
 .ops { display: flex; align-items: center; gap: 8px; }
-.rolesel { width: 104px; }
+.rolesel { width: 136px; }
 .note { margin: 12px 0 0; font-size: var(--fs-xs); color: var(--muted); }
 
 .matrix { overflow-x: auto; }

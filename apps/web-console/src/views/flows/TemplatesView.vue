@@ -5,13 +5,13 @@ import { ApiError } from '../../api/client';
 import { can } from '../../api/permissions';
 import type { FlowTemplate } from '../../api/types';
 import { localTime } from '../../api/datetime';
-import { configurableTemplate, groupByCategory, isBuiltin } from './template-model';
+import { configurableTemplate, groupByCategory, isBuiltin, templateDescription, templateName } from './template-model';
 import { useTemplateLibrary } from './composables/useTemplateLibrary';
 import TemplateFilters from './components/TemplateFilters.vue';
 import TemplateEditDialog from './components/TemplateEditDialog.vue';
 import TemplateDeployDialog from './components/TemplateDeployDialog.vue';
 import RefreshButton from '../../components/RefreshButton.vue';
-import { t } from '../../i18n/index.ts';
+import { t, serverText } from '../../i18n/index.ts';
 const message = useMessage();
 const { templates, instances, loading, error, instanceError, filters, filtered, protocolOptions, refresh, remove, download } = useTemplateLibrary();
 const manage = computed(() => can('template:manage'));
@@ -60,14 +60,14 @@ onMounted(refresh);
           <div class="grid">
             <article v-for="template in group.items" :key="template.id" class="card">
               <header class="card-head">
-                <h4>{{ template.name }}</h4>
+                <h4>{{ templateName(template) }}</h4>
                 <NTag size="small" :type="isBuiltin(template) ? 'info' : 'default'" :bordered="false">{{ t(isBuiltin(template) ? 'templates.library.builtin' : 'templates.library.mine') }}</NTag>
               </header>
               <div v-if="template.protocols?.length || controlLabel(template)" class="tags">
                 <NTag v-for="protocol in template.protocols" :key="protocol" size="small" :bordered="false">{{ protocolLabel(protocol) }}</NTag>
                 <NTag v-if="controlLabel(template)" size="small" :bordered="false">{{ controlLabel(template) }}</NTag>
               </div>
-              <p v-if="template.description" class="description" :title="template.description">{{ template.description }}</p>
+              <p v-if="template.description" class="description" :title="templateDescription(template)">{{ templateDescription(template) }}</p>
               <div class="meta">
                 <span>{{ t('templates.common.counts', { nodes: template.nodeCount, tabs: template.tabCount }) }}</span>
                 <span v-if="isBuiltin(template)">{{ t('templates.library.version', { revision: template.revision ?? '—' }) }}</span>
@@ -75,7 +75,7 @@ onMounted(refresh);
                 <span v-if="template.requirements?.length">{{ t('templates.library.requirements', { count: template.requirements.length }) }}</span>
               </div>
               <NAlert v-if="template.warnings.length" type="warning" :bordered="false" class="notice">
-                {{ t('templates.library.credentialWarning', { warnings: template.warnings.join(t('templates.common.semicolon')) }) }}
+                {{ t('templates.library.credentialWarning', { warnings: template.warnings.map(serverText).join(t('templates.common.semicolon')) }) }}
               </NAlert>
               <footer class="card-foot">
                 <NButton size="small" type="primary" @click="deployer?.open(template)">{{ t(configurableTemplate(template) ? 'templates.library.configureAndDeploy' : 'templates.library.applyToInstance') }}</NButton>

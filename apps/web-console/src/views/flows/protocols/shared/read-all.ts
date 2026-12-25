@@ -9,7 +9,7 @@
  * 每次复读的点都是上一次的真子集，必然收敛；另设每批最多「点数 × 2」个任务的上限兜底。
  */
 import type { ProtocolReadPoint, ProtocolReadTask, SampleProtocol } from '../../../../api/types.ts';
-import { t } from '../../../../i18n/index.ts';
+import { t, serverText } from '../../../../i18n/index.ts';
 
 export interface ReadAllProgress {
   running: boolean; batch: number; total: number; retry: number;
@@ -58,7 +58,7 @@ export function createReadAll(options: {
       const task = await settle(await options.start(request));
       if (stopped) { end({ stopped: true }); return null; }
       if (!task) { end({ error: '' }); return null; }
-      if (task.state !== 'succeeded' || task.cleanup !== 'done' || !task.result?.points) { end({ error: task.error?.message || t('protocols.readAll.batchFailed') }); return null; }
+      if (task.state !== 'succeeded' || task.cleanup !== 'done' || !task.result?.points) { end({ error: serverText(task.error?.message) || t('protocols.readAll.batchFailed') }); return null; }
       for (const point of task.result.points) merged.set(key(point), point);
       blocks.push(...task.result.blocks ?? []);
       update({ points: [...merged.values()], blocks: [...blocks] });

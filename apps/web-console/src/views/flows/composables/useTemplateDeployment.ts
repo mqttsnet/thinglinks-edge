@@ -2,9 +2,9 @@ import { computed, ref, shallowRef, watch } from 'vue';
 import { api, ApiError } from '../../../api/client';
 import { can, canOperate } from '../../../api/permissions';
 import type { ApplyPreview, FlowTemplate, InstanceInventory, InstanceProtocolStatus, TemplateDeployMode, TemplateRequirement } from '../../../api/types';
-import { createPreviewGate, templateParameters, templateApplyOptions, sourceBuiltinId, previewAllowsDeploy, parameterEditingAllowed, effectiveTemplateParameters, type TemplateConfigurationSource } from '../template-model';
+import { createPreviewGate, templateParameters, templateApplyOptions, sourceBuiltinId, previewAllowsDeploy, parameterEditingAllowed, effectiveTemplateParameters, type TemplateConfigurationSource, templateName } from '../template-model';
 import { createDialogSessions } from '../dialog-session';
-import { t } from '../../../i18n/index.ts';
+import { t, serverText } from '../../../i18n/index.ts';
 
 const errorText = (error: unknown, fallback: string) => error instanceof ApiError ? error.message : fallback;
 
@@ -55,7 +55,7 @@ export function useTemplateDeployment(onSaved: () => void, onDeployed: (note: st
     target.value = template;
     instanceId.value = ''; mode.value = 'append'; configurationSource.value = 'parameters';
     parameters.value = templateParameters(template);
-    copyName.value = t('templates.deploy.copyNameDefault', { name: template.name });
+    copyName.value = t('templates.deploy.copyNameDefault', { name: templateName(template) });
     readiness.value = null; inventory.value = null; readinessError.value = ''; invalidate();
     visible.value = true;
   }
@@ -106,7 +106,7 @@ export function useTemplateDeployment(onSaved: () => void, onDeployed: (note: st
         { ...templateApplyOptions(target.value, mode.value, parameters.value, preview.value?.revision, configurationSource.value),
           ...(parametersEditable.value ? { trackAcquisition: true } : {}) });
       visible.value = false;
-      onDeployed(result.note || t('templates.deploy.deployed', { count: result.nodeCount }));
+      onDeployed(serverText(result.note) || t('templates.deploy.deployed', { count: result.nodeCount }));
     } catch (e) {
       preview.value = null;
       error.value = errorText(e, t('templates.deploy.deployFailed'));

@@ -13,6 +13,7 @@ import { loadConfig } from './core/config.ts';
 import { startEditorOriginServers } from './http/editor-origin-server.ts';
 import { openDb } from './core/db.ts';
 import { deriveKey } from './core/auth/crypto.ts';
+import { assertTerminal, resetAdmin } from './core/auth/reset-admin.ts';
 import { loadMasterKey } from './core/auth/master-key.ts';
 import { AgentTokenStore, agentTokenKey } from './core/agent/tokens.ts';
 import { PointAlarmService } from './core/alarms/service.ts';
@@ -32,7 +33,7 @@ import {
   RepositoryInstanceAdminRuntime,
   type InstanceAdminRuntime,
 } from './core/instance/admin-runtime.ts';
-import { reconcileInstanceNetworks } from './core/instance/network-reconcile.ts';
+import { reconcileInstanceNetworks, releaseInstanceNetworks } from './core/instance/network-reconcile.ts';
 import { buildServer, type ServerDeps } from './http/app.ts';
 import { Spool, type FullPolicy } from './core/spool/spool.ts';
 import { SpoolDrainer } from './core/spool/drainer.ts';
@@ -45,7 +46,7 @@ import { PresenceObservers } from './core/edge/presence-observers/index.ts';
 import { acquisitionHealth } from './core/health/acquisition.ts';
 import { PresenceObserverRuntime } from './core/edge/presence-observers/runtime.ts';
 import { FieldRegistry } from './core/edge/registry.ts';
-import { OutageLog } from './core/cloud/outage.ts';
+import { OutageLog, OutageTracker } from './core/cloud/outage.ts';
 import { runPreflight, renderReport, adaptDocker } from './core/preflight/run.ts';
 import { readHostStats } from './core/health/host-stats.ts';
 import { MetricsHistory, MetricsSampler } from './core/health/metrics-history.ts';
@@ -374,6 +375,28 @@ async function runRestore(argv: string[]): Promise<void> {
   console.log(`[restore] 实例 ${manifest.instances.length} 个：`
     + manifest.instances.map((i) => i.id).join(' '));
   console.log(RESTORE_NEXT_STEPS);
+}
+
+/**
+ * 重置管理员口令：`node dist/index.js reset-admin [用户名]`，默认 admin。容器在运行时也可以执行。
+ * 一次性口令只在终端显示一次，不写进任何文件和日志；输出不是终端时拒绝执行。
+ */
+async function runResetAdmin(argv: string[]): Promise<void> {
+  if (argv.length > 1 || argv[0]?.startsWith('-')) throw new Error('用法：node dist/index.js reset-admin [用户名]');
+  assertTerminal(process.stdout);
+  const username = argv[0] ?? 'admin';
+  const path = join(loadConfig().dataDir, 'edge.db');
+  if (!existsSync(path)) throw new Error(`找不到数据库 ${path}，请确认 EDGE_DATA_ROOT 指向实际的数据目录`);
+  const db = openDb(path);
+  try {
+    const result = resetAdmin(db, username);
+    process.stdout.write([
+      `[reset] 已重置 ${username}（角色 ${result.role}）`,
+      ...(result.hadTotp ? ['[reset] 该账号原来开着两步验证，已一并解绑，登录后需要重新绑定。'] : []),
+      `[reset] 一次性口令：${result.password}`,
+      '[reset] 登录后必须修改口令，已登录的浏览器需要重新登录。登录仍提示已锁定时，重启管理台或等锁定时间过去。',
+    ].join('\n') + '\n');
+  } finally { db.close(); }
 }
 
 /**
@@ -803,6 +826,15 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<{ 
   if (adopted) {
     console.log(`[outage] 接管重启前未结束的断网记录 #${adopted.id}（${adopted.startedAt} 起）`);
   }
+  const outageTracker = new OutageTracker({
+    log: outages,
+    pending: async () => (await spool.metrics()).pending,
+    onDone: (done) => {
+      console.log(`[outage] #${done.id} 已结束：断网 ${done.outageSec}s · `
+        + `补传 ${done.recoverySec}s · 峰值积压 ${done.peakPending} 条`
+        + (done.dropped > 0 ? ` · **丢弃 ${done.dropped} 条**` : ''));
+    },
+  });
   const cloudConfig = new CloudConfigRepo(db, key);
 
   /*
@@ -832,14 +864,13 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<{ 
        * 恢复后没有任何新数据能带动补传。
        */
       if (state === 'online') {
-        outages.restore();
-        void drainerRef?.trigger('link-online');
+        void outageTracker.online().then(() => drainerRef?.trigger('link-online'));
       }
       /*
        * 掉线即开一条记录。`begin` 自己会去重 —— 连接抖动会在几秒内
        * 掉线重连好几次，每次开一条会把列表刷成噪音。
        */
-      if (state === 'offline') outages.begin();
+      if (state === 'offline') outageTracker.offline();
       // 只记上线与掉线两个跃迁，connecting 每次重试都记会把审计刷爆
       if (state === 'online' || state === 'offline') {
         recordAudit(db, {
@@ -867,21 +898,8 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<{ 
       if (r.sent > 0) console.log(`[replay] 补传 ${r.sent} 条（触发：${r.trigger}）`);
       if (r.failed > 0) console.warn(`[replay] 补传中断，${r.failed} 条未送出，等下一轮`);
       outages.bump('replayed', r.sent);
-      /*
-       * 积压清零才算这次断网真正结束。放在补传回调里判而不是定时轮询：
-       * 只有补传动过之后 pending 才可能归零。
-       */
-      void spool.metrics().then((m) => {
-        outages.observePending(m.pending);
-        if (m.pending === 0) {
-          const done = outages.finish();
-          if (done) {
-            console.log(`[outage] #${done.id} 已补完：断网 ${done.outageSec}s · `
-              + `补传 ${done.recoverySec}s · 峰值积压 ${done.peakPending} 条`
-              + (done.dropped > 0 ? ` · **丢弃 ${done.dropped} 条**` : ''));
-          }
-        }
-      });
+      // 积压清零才算这次断网真正结束
+      void outageTracker.check();
     },
   });
   drainerRef = drainer;
@@ -894,7 +912,8 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<{ 
   const commandBridge = new CommandBridge({ db, cloud, identities: deviceIdentities });
   const presence = new PresenceSynchronizer({
     db, cloud, identities: deviceIdentities, listInstances: signal => service.list(signal),
-    onError: message => { cloud.recordPresenceError(message); console.warn(`[presence] ${message}`); },
+    onError: (message, repeated) => { cloud.recordPresenceError(message); if (!repeated) console.warn(`[presence] ${message}`); },
+    onRecovered: () => { cloud.clearPresenceError(); console.log('[presence] 子设备状态同步已恢复'); },
   });
   const observerRuntime = new PresenceObserverRuntime({
     observers: presenceObservers, registry: new FieldRegistry(db), presence,
@@ -947,6 +966,13 @@ export async function main(overrides: InternalManagerOverrides = {}): Promise<{ 
         npmRegistryUrl,
       });
       let editorServers: { close(): Promise<void> } | undefined;
+      // 放在最前面注册：onClose 按注册的倒序执行，其他组件都停下来之后才断开网络
+      app.addHook('onClose', async () => {
+        if (!managerContainer) return;
+        for (const result of await releaseInstanceNetworks(repo.list().map((i) => i.id), docker, 3_000)) {
+          if (!result.ok) console.warn(`[warn] 停止前未能退出实例 ${result.id} 的网络：${result.error}`);
+        }
+      });
       app.addHook('preClose', async () => { await editorServers?.close(); });
       app.addHook('preClose', async () => { await observerRuntime.close(); });
       app.addHook('preClose', async () => { await pointAlarms.close(); });
@@ -992,6 +1018,7 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/^.*\//,
   const [sub, ...rest] = process.argv.slice(2);
   const task = sub === 'restore' ? runRestore(rest)
     : sub === 'preflight' ? runPreflightCli(rest)
+    : sub === 'reset-admin' ? runResetAdmin(rest)
       : main().then((server) => { stopOnSignals(server); });
   task.catch((e) => {
     console.error('[fatal]', (e as Error).message);

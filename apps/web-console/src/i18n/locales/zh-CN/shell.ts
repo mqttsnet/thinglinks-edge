@@ -6,6 +6,8 @@ const shell = {
     save: '保存',
     back: '返回',
     gotIt: '知道了',
+    pageNotFound: '页面不存在，请检查地址',
+    goDashboard: '回到仪表盘',
     done: '完成',
     console: '控制台',
     unknownTime: '时间未知',
