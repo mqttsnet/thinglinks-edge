@@ -1,5 +1,5 @@
 import type { ApplyPreview, FlowTemplate, TemplateApplyOptions, TemplateCategory, TemplateDeployMode, TemplateParameter } from '../../api/types.ts';
-import { t, type Key } from '../../i18n/index.ts';
+import { t, type Key, serverText } from '../../i18n/index.ts';
 
 const categoryKeys: Record<TemplateCategory, Key> = {
   industrial: 'templates.category.industrial', network: 'templates.category.network',
@@ -30,6 +30,21 @@ export function groupByCategory(templates: FlowTemplate[]): TemplateGroup[] {
     .sort(([a], [b]) => rank(a) - rank(b))
     .map(([category, items]) => ({ category, label: categoryLabel(category), items }));
 }
+/** 模板参数的标签、说明和选项按当前语言显示；取值和键名不变 */
+export function localizedFields(fields: TemplateParameter[]): TemplateParameter[] {
+  return fields.map((field) => ({ ...field, label: serverText(field.label),
+    ...(field.description ? { description: serverText(field.description) } : {}),
+    ...(field.disabledReason ? { disabledReason: serverText(field.disabledReason) } : {}),
+    ...(field.options ? { options: field.options.map((option) => ({ ...option, label: serverText(option.label) })) } : {}),
+    ...(field.columns ? { columns: localizedFields(field.columns) } : {}) }));
+}
+/** 内置模板的名称和说明按当前语言显示；自己保存的模板保持原样 */
+export function templateName(template: FlowTemplate): string {
+  return isBuiltin(template) ? serverText(template.name) : template.name;
+}
+export function templateDescription(template: FlowTemplate): string {
+  return isBuiltin(template) ? serverText(template.description) : template.description;
+}
 export function isBuiltin(template: FlowTemplate): boolean {
   return template.origin === 'builtin' || template.id.startsWith('builtin:');
 }
@@ -40,7 +55,7 @@ export function filterTemplates(templates: FlowTemplate[], filters: TemplateFilt
     (!filters.source || (isBuiltin(template) ? 'builtin' : 'custom') === filters.source)
     && (!filters.category || (template.category ?? 'custom') === filters.category)
     && (!filters.protocol || template.protocols?.includes(filters.protocol))
-    && (!query || [template.name, template.description, ...(template.protocols ?? [])]
+    && (!query || [template.name, template.description, templateName(template), templateDescription(template), ...(template.protocols ?? [])]
       .join(' ').toLocaleLowerCase().includes(query)));
 }
 

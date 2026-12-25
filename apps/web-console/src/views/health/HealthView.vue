@@ -28,7 +28,7 @@ import RefreshButton from '../../components/RefreshButton.vue';
 import { createRefreshTask } from '../../api/refresh-task';
 import { acquisitionLabel, failingDevicesLabel, instanceUptimeLabel } from './health-status';
 import { can } from '../../api/permissions';
-import { t, type Key } from '../../i18n/index.ts';
+import { t, type Key, serverText } from '../../i18n/index.ts';
 import I18nText from '../../i18n/I18nText.ts';
 
 const router = useRouter();
@@ -359,7 +359,7 @@ const shares = computed(() => {
                 <div class="lname">{{ t('health.layer.app') }}</div>
                 <div class="r"><span class="lb">{{ t('health.layer.httpProbe') }}</span>
                   <span v-if="h.app.ok" class="ok num">{{ h.app.status }} · {{ h.app.latencyMs }}ms</span>
-                  <span v-else class="bad">{{ h.app.error ?? t('health.metric.unreachable') }}</span></div>
+                  <span v-else class="bad">{{ serverText(h.app.error) ?? t('health.metric.unreachable') }}</span></div>
               </div>
               <div class="layer">
                 <div class="lname">{{ t('health.layer.business') }}</div>
@@ -378,7 +378,7 @@ const shares = computed(() => {
                        @click="router.push({ name: 'field', query: { instance: h.id } })">{{ t('health.layer.viewDevices') }}</NButton>
             </div>
 
-            <div v-if="h.flow.lastError" class="err mono">{{ h.flow.lastError }}</div>
+            <div v-if="h.flow.lastError" class="err mono">{{ serverText(h.flow.lastError) }}</div>
           </NCard>
         </div>
       </template>

@@ -24,7 +24,7 @@ import type {
 import { filenameFrom } from './filename';
 import { fieldQuery } from './field-query';
 import type { ProductMetadata, ProductReleaseResult } from '../product/types';
-import { t } from '../i18n/index.ts';
+import { t, serverText } from '../i18n/index.ts';
 
 /**
  * 控制台挂载前缀，由 Manager 在 index.html 里注入。
@@ -72,7 +72,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 
   if (!res.ok) {
     const message = isJson && payload && typeof payload === 'object' && 'error' in payload
-      ? String((payload as { error: unknown }).error)
+      ? serverText(String((payload as { error: unknown }).error))
       : t('common.http.requestFailed', { status: res.status });
     throw new ApiError(res.status, message, payload);
   }

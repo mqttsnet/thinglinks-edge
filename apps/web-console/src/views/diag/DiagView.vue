@@ -18,7 +18,7 @@ import {
 import { api, ApiError } from '../../api/client';
 import type { DiagProbeResponse, DiagnosisFinding, DiagnosisReport, DiagnosisScope, EndpointProbe } from '../../api/types';
 import FieldHelp from '../../components/FieldHelp.vue';
-import { formatTime, locale, t } from '../../i18n/index.ts';
+import { formatTime, locale, t, serverText } from '../../i18n/index.ts';
 import I18nText from '../../i18n/I18nText.ts';
 
 const message = useMessage();
@@ -181,23 +181,23 @@ onMounted(() => {
               <div v-for="(f, index) in report.findings" :key="`${f.ruleId}-${index}`" class="finding" :class="f.severity">
                 <div class="ph">
                   <NTag size="small" :bordered="false" :type="severityType(f)">{{ t(`diag.auto.severity.${f.severity}`) }}</NTag>
-                  <span class="ftitle">{{ f.title }}</span>
+                  <span class="ftitle">{{ serverText(f.title) }}</span>
                   <span class="muted scope">{{ scopeText(f.scope) }} · {{ t(`diag.auto.confidence.${f.confidence}`) }}</span>
                 </div>
-                <p class="para"><span class="lb2">{{ t('diag.auto.cause') }}</span> {{ f.cause }}</p>
+                <p class="para"><span class="lb2">{{ t('diag.auto.cause') }}</span> {{ serverText(f.cause) }}</p>
                 <div v-if="f.evidence.length" class="para">
                   <span class="lb2">{{ t('diag.auto.evidence') }}</span>
                   <ul>
-                    <li v-for="(e, i) in f.evidence" :key="i">{{ e.text }}<pre v-if="e.excerpt" class="excerpt mono">{{ e.excerpt }}</pre></li>
+                    <li v-for="(e, i) in f.evidence" :key="i">{{ serverText(e.text) }}<pre v-if="e.excerpt" class="excerpt mono">{{ e.excerpt }}</pre></li>
                   </ul>
                 </div>
                 <div class="para">
                   <span class="lb2">{{ t('diag.auto.steps') }}</span>
-                  <ol><li v-for="(step, i) in f.steps" :key="i">{{ step }}</li></ol>
+                  <ol><li v-for="(step, i) in f.steps" :key="i">{{ serverText(step) }}</li></ol>
                 </div>
                 <p v-if="f.effects.length" class="hint">
                   {{ t('diag.auto.effects') }}
-                  <span v-for="(e, i) in f.effects" :key="i">{{ i ? t('common.listSeparator') : '' }}{{ t('diag.auto.effectItem', { title: e.title, scope: scopeText(e.scope) }) }}</span>
+                  <span v-for="(e, i) in f.effects" :key="i">{{ i ? t('common.listSeparator') : '' }}{{ t('diag.auto.effectItem', { title: serverText(e.title), scope: scopeText(e.scope) }) }}</span>
                 </p>
                 <p v-if="f.docs" class="hint mono">{{ t('diag.auto.docs', { path: f.docs }) }}</p>
               </div>
@@ -205,7 +205,7 @@ onMounted(() => {
           </template>
           <NAlert v-if="report.gaps.length" type="info" :bordered="false" style="margin-top:12px">
             {{ t('diag.auto.gaps') }}
-            <ul class="gaps"><li v-for="g in report.gaps" :key="g.item">{{ g.reason }}</li></ul>
+            <ul class="gaps"><li v-for="g in report.gaps" :key="g.item">{{ serverText(g.reason) }}</li></ul>
           </NAlert>
         </template>
         <p v-else-if="diagnosing" class="hint pad">{{ t('diag.auto.running') }}</p>
@@ -289,7 +289,7 @@ onMounted(() => {
                   {{ p.dns.addresses.join(t('common.listSeparator')) || t('diag.probe.noAddress') }}
                   <span class="muted">· {{ p.dns.elapsedMs }}ms</span>
                 </span>
-                <span v-else class="bad">{{ p.dns.error || t('diag.probe.resolveFailed') }}</span>
+                <span v-else class="bad">{{ serverText(p.dns.error) || t('diag.probe.resolveFailed') }}</span>
               </div>
               <div>
                 <span class="lb2">
@@ -305,13 +305,13 @@ onMounted(() => {
                   <span class="muted">· {{ p.tcp.elapsedMs }}ms</span>
                   <span v-if="p.tcp.remoteAddress" class="muted">· {{ t('diag.probe.remoteAddress', { address: p.tcp.remoteAddress }) }}</span>
                 </span>
-                <span v-else class="bad">{{ p.tcp.error || t('diag.probe.connectFailed') }}</span>
+                <span v-else class="bad">{{ serverText(p.tcp.error) || t('diag.probe.connectFailed') }}</span>
               </div>
             </div>
-            <p class="summary">{{ p.summary }}</p>
+            <p class="summary">{{ serverText(p.summary) }}</p>
           </div>
 
-          <NAlert type="info" :bordered="false" style="margin-top:4px">{{ result.note }}</NAlert>
+          <NAlert type="info" :bordered="false" style="margin-top:4px">{{ serverText(result.note) }}</NAlert>
         </div>
         <p v-else-if="!probing && !probeError && !nothingToProbe" class="hint pad">{{ t('diag.probe.noResult') }}</p>
       </NSpin>
@@ -359,7 +359,7 @@ onMounted(() => {
           <span class="lb2">{{ t('diag.clock.server') }}</span><span class="mono">{{ result.clock.server }}</span>
         </div>
       </div>
-      <p class="hint" style="margin-top:10px">{{ result.clock.note }}</p>
+      <p class="hint" style="margin-top:10px">{{ serverText(result.clock.note) }}</p>
     </NCard>
 
     <!-- 三、诊断包 -->

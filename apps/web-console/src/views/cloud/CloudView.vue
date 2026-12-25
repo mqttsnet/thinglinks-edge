@@ -31,7 +31,7 @@ import { summarizeOutage } from './outage-format.ts';
 import { describeCorruption, describeSpoolCapacity, summarizeSpoolReplay } from './spool-health.ts';
 import { tenantIdForForm, validateTenantForm } from './tenant-form.ts';
 import type { ReplayProgress, OutageRecord } from '../../api/types.ts';
-import { formatTime, t, type Key } from '../../i18n/index.ts';
+import { formatTime, t, type Key, serverText } from '../../i18n/index.ts';
 import I18nText from '../../i18n/I18nText.ts';
 
 const message = useMessage();
@@ -392,7 +392,7 @@ async function reconnect() {
     const r = await api.reconnectCloud();
     status.value = r.status;
     if (r.status.state === 'online') message.success(t('cloud.toast.reconnected'));
-    else message.warning(t('cloud.toast.reconnectUnsuccessful', { error: r.status.lastError || r.status.state }));
+    else message.warning(t('cloud.toast.reconnectUnsuccessful', { error: serverText(r.status.lastError) || r.status.state }));
   } catch (e) {
     message.error(e instanceof ApiError ? e.message : t('cloud.toast.reconnectFailed'));
   }
@@ -473,7 +473,7 @@ const dbTime = (v: string | undefined) => formatTime(v);
         </NAlert>
 
         <NAlert v-if="status?.lastError" type="warning" :bordered="false" style="margin-top:12px">
-          {{ t('cloud.status.lastError', { time: localTime(status.lastErrorAt), error: status.lastError }) }}
+          {{ t('cloud.status.lastError', { time: localTime(status.lastErrorAt), error: serverText(status.lastError) }) }}
         </NAlert>
 
         <NAlert v-if="corruption" type="error" :title="t('cloud.corruption.title')" :bordered="false" style="margin-top:12px">
@@ -520,7 +520,7 @@ const dbTime = (v: string | undefined) => formatTime(v);
               {{ t('cloud.presence.status', { desired: item.desiredStatus ?? t('cloud.presence.pending'), confirmed: item.confirmedStatus ?? t('cloud.presence.pending') }) }}
             </NTag>
             <span class="muted">{{ t('cloud.presence.stats', { sources: item.sources.length, observed: item.observed, failures: item.failures }) }}</span>
-            <span v-if="item.sourceConflict || item.lastError" class="error-text">{{ item.sourceConflict ? t('cloud.presence.conflict') : item.lastError }}</span>
+            <span v-if="item.sourceConflict || item.lastError" class="error-text">{{ item.sourceConflict ? t('cloud.presence.conflict') : serverText(item.lastError) }}</span>
           </div>
         </div>
         <p v-else class="hint">{{ t('cloud.presence.empty') }}</p>
@@ -619,7 +619,7 @@ const dbTime = (v: string | undefined) => formatTime(v);
           </p>
 
           <NAlert v-if="metrics.batch.lastError" type="warning" :bordered="false" style="margin-top:12px">
-            {{ t('cloud.metrics.lastError', { error: metrics.batch.lastError }) }}
+            {{ t('cloud.metrics.lastError', { error: serverText(metrics.batch.lastError) }) }}
           </NAlert>
         </template>
         <p v-else class="hint">{{ t('cloud.metrics.readFailed') }}</p>
@@ -638,7 +638,7 @@ const dbTime = (v: string | undefined) => formatTime(v);
               <div class="o-text" :class="`t-${summarizeOutage(o).tone}`">
                 {{ summarizeOutage(o).text }}
               </div>
-              <div v-if="o.note" class="sm muted">{{ o.note }}</div>
+              <div v-if="o.note" class="sm muted">{{ serverText(o.note) }}</div>
             </div>
             <div class="o-num sm muted">
               {{ t('cloud.outages.peak', { count: o.peakPending }) }}

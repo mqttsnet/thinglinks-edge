@@ -8,7 +8,7 @@ import { modbusReadConnection, previewRegisterPoints, sameReadConnection } from 
 
 import { paginateRows } from '../../components/table-pagination';
 import { MODBUS_READ_BATCH_SIZE } from './read-limits';
-import { t, type Key } from '../../../../i18n/index.ts';
+import { t, type Key, serverText } from '../../../../i18n/index.ts';
 
 const props = defineProps<{ instanceId: string; values: Record<string, unknown>; canRead: boolean; ready: boolean; disabled?: boolean }>();
 const emit = defineEmits<{ activeChange: [active: boolean]; verifiedChange: [verified: boolean]; 'update:values': [values: Record<string, unknown>] }>();
@@ -71,13 +71,13 @@ function reuseConnection() {
     <NAlert v-if="activeTask && !task" :type="activeTask.cleanup === 'done' ? 'info' : 'warning'" :bordered="false" class="notice"
       :title="activeTask.cleanup === 'done' ? t('protocols.modbus.read.otherDoneTitle') : t('protocols.modbus.read.otherPendingTitle')">
       {{ t(activeTask.cleanup === 'done' ? 'protocols.modbus.read.otherDone' : 'protocols.modbus.read.otherPending', { protocol: activeTask.protocol, state: t(labels[activeTask.state]) }) }}
-      <p v-if="activeTask.error">{{ activeTask.error.message }}</p>
+      <p v-if="activeTask.error">{{ serverText(activeTask.error.message) }}</p>
     </NAlert>
     <template v-if="task">
       <NAlert :type="task.state === 'succeeded' ? 'success' : task.state === 'failed' || task.state === 'cleanup-required' ? 'warning' : 'info'"
         :bordered="false" class="notice" :title="t(labels[task.state])" aria-live="polite">
         {{ t('protocols.modbus.read.taskSummary', { host: task.connection.host, port: task.connection.port, unitId: task.connection.unitId, start: task.connection.address, end: task.connection.address + task.connection.quantity - 1 }) }}
-        <p v-if="task.error">{{ task.error.message }}</p>
+        <p v-if="task.error">{{ serverText(task.error.message) }}</p>
         <p v-if="task.cleanup === 'failed'">{{ t('protocols.modbus.read.cleanupFailed') }}</p>
         <p v-else-if="task.cleanup === 'done'">{{ t('protocols.read.cleanedUp') }}</p>
       </NAlert>
@@ -98,7 +98,7 @@ function reuseConnection() {
         </div>
         <div v-if="mapped.length" class="sample-table" role="region" :aria-label="t('protocols.modbus.read.pointsLabel')" tabindex="0">
           <NTable size="small"><thead><tr><th>{{ t('protocols.common.column.propertyCode') }}</th><th>{{ t('protocols.modbus.read.column.decoded') }}</th><th>{{ t('protocols.common.column.convertedValue') }}</th></tr></thead>
-            <tbody><tr v-for="{ value: row, index } in visiblePoints.items" :key="index"><td>{{ row.serviceCode ? `${row.serviceCode} / ` : '' }}{{ row.property }}</td><td>{{ row.raw ?? '—' }}</td><td>{{ row.error || row.value }}</td></tr></tbody>
+            <tbody><tr v-for="{ value: row, index } in visiblePoints.items" :key="index"><td>{{ row.serviceCode ? `${row.serviceCode} / ` : '' }}{{ row.property }}</td><td>{{ row.raw ?? '—' }}</td><td>{{ serverText(row.error) || row.value }}</td></tr></tbody>
           </NTable>
         </div>
         <div v-if="visiblePoints.pageCount > 1" class="pagination">

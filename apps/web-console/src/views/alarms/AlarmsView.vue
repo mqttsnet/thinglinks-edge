@@ -20,7 +20,7 @@ import {
   type RuleKind, type RuleOperator, type Severity, type WebhookSettings,
 } from '../../api/alarms-api';
 import FieldHelp from '../../components/FieldHelp.vue';
-import { formatTime, t, type Key } from '../../i18n/index.ts';
+import { formatTime, t, type Key, serverText } from '../../i18n/index.ts';
 import { formatFieldValue } from '../edge/field-value.ts';
 import {
   DETECTORS, KINDS, OPERATORS, SENSITIVITIES, SEVERITIES, SUPPRESS_MINUTES, alarmDisplay, emptyRule, formOf, generateSecret, learningState, pointPath,
@@ -315,7 +315,7 @@ async function submitEnable() {
   try {
     const result = await alarmsApi.enableAnomaly(body);
     if (result.created.length) message.success(t('alarms.enable.result', { created: result.created.length, skipped: result.skipped.length }));
-    else message.warning(t('alarms.enable.nothing', { reasons: [...new Set(result.skipped.map((s) => s.reason))].join('；') || '—' }));
+    else message.warning(t('alarms.enable.nothing', { reasons: [...new Set(result.skipped.map((s) => serverText(s.reason)))].join(t('common.listSeparator')) || '—' }));
     showEnable.value = false;
     await loadActive();
   } catch (e) { failed(e); } finally { enabling.value = false; }
@@ -460,7 +460,7 @@ async function testHook() {
                   <small v-if="e.anomaly">{{ lookup(DETECTOR_KEYS, e.anomaly.detector) }}<template v-if="e.anomaly.expected"> · {{ t('alarms.learning.expected', { range: rangeText(e.anomaly.expected) }) }}</template></small>
                 </td>
                 <td>{{ e.actor || '—' }}</td>
-                <td :title="e.lastError">{{ lookup(DELIVERY_KEYS, e.webhook) }}</td>
+                <td :title="serverText(e.lastError)">{{ lookup(DELIVERY_KEYS, e.webhook) }}</td>
               </tr>
             </tbody>
           </table>
@@ -519,7 +519,7 @@ async function testHook() {
           <span>{{ t('alarms.webhook.pending', { count: webhook.pending }) }}</span>
           <span>{{ t('alarms.webhook.failed', { count: webhook.failed }) }}</span>
           <span v-if="webhook.lastDeliveredAt">{{ t('alarms.webhook.lastDelivered', { time: formatTime(webhook.lastDeliveredAt) }) }}</span>
-          <span v-if="webhook.lastError" class="err">{{ t('alarms.webhook.lastError', { error: webhook.lastError }) }}</span>
+          <span v-if="webhook.lastError" class="err">{{ t('alarms.webhook.lastError', { error: serverText(webhook.lastError) }) }}</span>
         </div>
         <NForm v-if="webhook" label-placement="top" size="small" class="hook-form" @submit.prevent="saveHook">
           <NFormItem :label="t('alarms.webhook.enabled')"><NSwitch v-model:value="hook.enabled" /></NFormItem>

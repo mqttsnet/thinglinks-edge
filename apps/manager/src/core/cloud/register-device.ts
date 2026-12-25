@@ -28,7 +28,7 @@ export class RegisterDeviceError extends Error {
 
 function rejection(statusDesc: string): string {
   if (/nodeId is exist/.test(statusDesc)) return '平台上已有这个标识，但不在当前网关下。换一个标识，或者在平台上核对那台设备';
-  if (/nodeId is invalid/.test(statusDesc)) return '设备标识的格式不符合平台要求，只能使用字母、数字、下划线和短横线';
+  if (/nodeId is invalid/.test(statusDesc)) return '设备标识的格式不符合平台要求：只能使用字母、数字和下划线，最长 64 个字符';
   if (/name is invalid/.test(statusDesc)) return '设备名称的格式不符合平台要求，请缩短或修改名称';
   if (/productIdentification/.test(statusDesc)) return '平台上没有这个产品，或者产品还没有发布版本';
   return '平台没有登记成功，请稍后重试，或在平台的日志里查看原因';

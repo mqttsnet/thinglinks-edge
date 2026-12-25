@@ -17,9 +17,9 @@
 
 ### 当前边界
 
-- 后端返回的错误信息、校验提示仍是中文。
-- 产品名称、标语、社区链接来自产品信息，不随界面语言变化。
-- 流程模板、协议组件的字段名称和说明来自模板目录，由模板作者决定语言。
+- 后端返回的模板说明、诊断结论和错误提示会按界面语言显示；没有译文的新提示显示中文原文。
+- 自己填写的内容（实例名称、设备名称、自建模板、自定义的产品信息）保持原样。
+- 部署后写进流程的节点名称和节点状态是中文：流程由所有使用者共用，不随某个浏览器的语言变化。
 - 审计筛选里的日期选择器按浏览器时区选取时间范围。
 
 ## 开发：添加和修改文案
@@ -68,11 +68,24 @@ import { t, formatTime, formatNumber } from '../../i18n/index.ts';
 
 代码注释、日志、发给后端的取值（枚举值、协议名、审计动作码）、测试数据、品牌和协议名（ThingLinks、Node-RED、MQTT、Modbus、OPC UA、S7）。
 
+### 后端返回的文字
+
+后端只返回中文，由控制台翻译。译文在 `locales/en-US/server/`，键是中文原文，运行时填入的值写成 `{0}`、`{1}`，填入的值本身是中文时也会继续翻译：
+
+```ts
+'{0}应为 {1}–{2} 的整数': '{0} must be an integer from {1} to {2}',
+```
+
+- 接口报错由 `api/client.ts` 统一翻译。页面直接显示后端字段时用 `serverText(value)`；用户自己填写的内容不要传进去。
+- 模板参数用 `template-model.ts` 的 `localizedFields()`、`templateName()`、`templateDescription()`。
+- 新增或修改后端提示后要同步译文，漏掉时 `server-text.coverage.test.ts` 会列出缺少的原文和所在文件。只写日志、不在页面显示的文件加到该测试的 `NOT_SHOWN`。
+- 译文只在英文界面按需加载，不增加中文界面的下载量。
+
 ### 添加一种语言
 
 1. 在 `core.ts` 的 `Locale` 和 `LOCALES` 里加上语言代码和显示名，并在 `detectLocale` 里加匹配规则。
 2. 复制 `locales/en-US/` 为新目录并翻译，类型检查会提示缺了哪些键。
-3. 在 `i18n/index.ts` 的词典表里登记，并在 `App.vue` 给 naive-ui 选对应的 `locale` / `dateLocale`。
+3. 在 `i18n/index.ts` 的词典表里登记，在 `loadServerTexts()` 里加载后端文字的译文，并在 `App.vue` 给 naive-ui 选对应的 `locale` / `dateLocale`。
 
 ## 术语表
 
@@ -96,7 +109,7 @@ import { t, formatTime, formatNumber } from '../../i18n/index.ts';
 | 已纳管 / 未纳管 | Managed / Unmanaged | |
 | 探测 | Scan | 扫描实例上的设备 |
 | 点位 / 点表 | Point / Point table | |
-| 采集 | Acquisition | 采集周期：poll interval |
+| 采集 | Acquisition | 采集周期：polling interval |
 | 试读 | Trial read | |
 | 寄存器 / 从站地址 | Register / Unit ID | Modbus |
 | 云平台 / 云连接 | Cloud platform / Cloud connection | |

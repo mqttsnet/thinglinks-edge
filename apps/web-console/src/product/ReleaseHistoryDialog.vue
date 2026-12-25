@@ -5,7 +5,7 @@ import { api } from '../api/client';
 import { useProduct } from './useProduct';
 import type { ProductReleaseResult } from './types';
 import ReleaseNotes from '../components/ReleaseNotes.vue';
-import { formatTime, t } from '../i18n/index.ts';
+import { formatTime, t, serverText } from '../i18n/index.ts';
 
 const props = defineProps<{ show: boolean; version: string; notes: string }>();
 const emit = defineEmits<{ 'update:show': [value: boolean] }>();
@@ -39,7 +39,7 @@ const date = (value: string) => formatTime(value, 'date', '');
     <div class="release-scroll" :aria-busy="busy">
       <NSpin v-if="busy" class="loading" size="small"><template #description>{{ t('about.releases.loading') }}</template></NSpin>
       <NAlert v-else-if="result?.state !== 'ready'" :type="result?.state === 'disabled' ? 'info' : 'warning'" :bordered="false">
-        {{ result?.message }}
+        {{ serverText(result?.message) }}
         <NButton v-if="result?.state === 'error'" size="small" class="retry" @click="load">{{ t('common.retry') }}</NButton>
       </NAlert>
       <NEmpty v-else-if="!result.releases.length" :description="t('about.releases.empty')" />

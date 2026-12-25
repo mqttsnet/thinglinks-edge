@@ -38,7 +38,7 @@ import RefreshButton from '../../components/RefreshButton.vue';
 import { createNodePageData } from './node-page-data';
 import { defaultVersion, versionChoices, type KnownVersions } from './approve-versions';
 import type { NodeSection } from './node-page-data';
-import { formatTime, t, type Key } from '../../i18n/index.ts';
+import { formatTime, t, type Key, serverText } from '../../i18n/index.ts';
 import I18nText from '../../i18n/I18nText.ts';
 
 const message = useMessage();
@@ -195,7 +195,7 @@ async function runSearch() {
   try {
     const r = await api.searchNodes(searchQ.value);
     searchEnabled.value = r.enabled;
-    searchReason.value = r.reason ?? '';
+    searchReason.value = serverText(r.reason) ?? '';
     searchHits.value = r.hits;
   } catch (e) {
     searchHits.value = [];
@@ -772,7 +772,7 @@ onUnmounted(() => {
             <div v-for="r in importReport" :key="r.file" class="rrow">
               <span :class="['dot', r.ok ? 'ok' : 'bad']" />
               <span class="mono rf">{{ r.file }}</span>
-              <span class="rd">{{ r.detail }}</span>
+              <span class="rd">{{ serverText(r.detail) }}</span>
             </div>
           </div>
         </NSpin>
@@ -878,7 +878,7 @@ onUnmounted(() => {
           </div>
 
           <NAlert v-if="!inv.ok" type="info" :bordered="false" class="warn">
-            <b>{{ t('nodes.inventory.unreadableTitle') }}</b>{{ inv.reason }}
+            <b>{{ t('nodes.inventory.unreadableTitle') }}</b>{{ serverText(inv.reason) }}
             <br>
             {{ t('nodes.inventory.unreadableNote') }}
           </NAlert>

@@ -4,7 +4,7 @@ import { RouterLink } from 'vue-router';
 import { NAlert, NButton, NTag } from 'naive-ui';
 import { can } from '../../../api/permissions';
 import type { InstanceInventory, InstanceProtocolStatus, TemplateRequirement } from '../../../api/types';
-import { t } from '../../../i18n/index.ts';
+import { t, serverText } from '../../../i18n/index.ts';
 import I18nText from '../../../i18n/I18nText.ts';
 const props = defineProps<{
   requirements: TemplateRequirement[]; inventory: InstanceInventory | null; readiness: InstanceProtocolStatus | null;
@@ -16,7 +16,7 @@ const rows = computed(() => props.requirements.map((requirement) => {
     .find((item) => item.module === requirement.module && item.version === requirement.version);
   const observed = props.inventory?.ok ? props.inventory.modules.find((item) => item.module === requirement.module) : undefined;
   const protocol = props.readiness?.protocols.find(item => item.status === 'available' && item.requirements.some(dep => dep.module === requirement.module));
-  const name = protocol?.name ?? t('templates.dependencies.uploadComponent');
+  const name = serverText(protocol?.name) ?? t('templates.dependencies.uploadComponent');
   return { requirement, name, status, installedVersion: status?.installedVersion ?? observed?.version,
     loaded: status ? status.installation === 'installed' && status.loaded : observed?.version === requirement.version
       && observed.enabled && observed.health === 'healthy' && requirement.nodeTypes.every((type) => observed.types.includes(type)),
@@ -31,7 +31,7 @@ const rows = computed(() => props.requirements.map((requirement) => {
       <NButton size="tiny" :loading="loading" :disabled="disabled" @click="emit('refresh')">{{ t('templates.dependencies.recheck') }}</NButton>
     </div>
     <NAlert v-if="error || readiness?.inspectionError" type="warning" :bordered="false">
-      {{ error || readiness?.inspectionError }}
+      {{ error || serverText(readiness?.inspectionError) }}
     </NAlert>
     <p v-if="!requirements.length" class="hint">{{ t('templates.dependencies.builtinOnly') }}</p>
     <div v-for="row in rows" :key="row.requirement.module" class="dependency-row">

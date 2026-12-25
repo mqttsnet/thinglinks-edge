@@ -4,7 +4,7 @@ import { NAlert, NButton, NEmpty, NFormItem, NModal, NSelect, NSpace, NSpin, use
 import { canOperate } from '../../../api/permissions';
 import { acquisitionApi, type AcquisitionSummary, type AcquisitionDetail, type AcquisitionPreview, type AcquisitionAction } from '../../../api/acquisition-api';
 import { canApplyAcquisition } from '../acquisition-model';
-import { createPreviewGate } from '../template-model';
+import { createPreviewGate, localizedFields } from '../template-model';
 import TemplateParameters from './TemplateParameters.vue';
 import CloudModelAssist from './CloudModelAssist.vue';
 import { useCloudModel } from '../composables/useCloudModel';
@@ -13,7 +13,7 @@ import { sourceBuiltinId } from '../template-model';
 import ModbusPointEditor from '../protocols/modbus/ModbusPointEditor.vue';
 import SparsePointImport from '../protocols/modbus/SparsePointImport.vue';
 import ParameterFields from './ParameterFields.vue';
-import { formatTime, t } from '../../../i18n/index.ts';
+import { formatTime, t, serverText } from '../../../i18n/index.ts';
 
 const emit = defineEmits<{ updated: [] }>();
 const message = useMessage();
@@ -28,7 +28,7 @@ const pointSchema = computed(() => fields.value.find(field => field.key === 'poi
 const cloudModel = useCloudModel(values, template, visible);
 const gate = createPreviewGate(), loadGate = createPreviewGate();
 const busy = computed(() => loading.value || checking.value || applying.value);
-const fields = computed(() => (template.value?.parameters ?? []).map(field => field.key === 'nodeId'
+const fields = computed(() => localizedFields(template.value?.parameters ?? []).map(field => field.key === 'nodeId'
   ? { ...field, disabledReason: t('templates.acquisition.nodeIdLocked') }
   : field.key === 'downlinkEnabled' ? { ...field, disabledReason: t('templates.acquisition.controlLocked') } : field));
 const allowed = computed(() => canOperate(instance.value) && Boolean(detail.value && !detail.value.conflict)
@@ -78,7 +78,7 @@ async function apply() {
   try {
     const result = await acquisitionApi.apply(instance.value, selected.value, action.value,
       action.value === 'update' ? values.value : undefined, preview.value.revision);
-    message.success(result.note, { duration: 8000 }); emit('updated');
+    message.success(serverText(result.note), { duration: 8000 }); emit('updated');
     action.value = 'update';
     await refresh();
   } catch (e) { invalidate(); error.value = text(e); }
@@ -104,7 +104,7 @@ defineExpose({ open });
       </NFormItem>
       <template v-if="detail">
         <p class="muted">{{ t('templates.acquisition.meta', { revision: detail.templateRevision, time: formatTime(detail.updatedAt) }) }}</p>
-        <NAlert v-if="detail.conflict" type="warning" :bordered="false" class="notice">{{ detail.conflict }}</NAlert>
+        <NAlert v-if="detail.conflict" type="warning" :bordered="false" class="notice">{{ serverText(detail.conflict) }}</NAlert>
         <NAlert v-else-if="!detail.canUpdate" type="warning" :bordered="false" class="notice">{{ t('templates.acquisition.cannotUpgrade') }}</NAlert>
         <NFormItem :label="t('templates.acquisition.action')"><NSelect v-model:value="action" :disabled="busy" :aria-label="t('templates.acquisition.actionAria')" :options="[
           { label: t('templates.acquisition.update'), value: 'update', disabled: !detail.canUpdate },
@@ -121,11 +121,11 @@ defineExpose({ open });
         <NAlert type="info" :bordered="false" class="notice">{{ t('templates.acquisition.scopeNote') }}</NAlert>
         <NButton :loading="checking" :disabled="busy || !allowed || cloudModel.loading.value || (action === 'update' && cloudModel.issues.value.length > 0)" @click="check">{{ t('templates.acquisition.preview') }}</NButton>
         <section v-if="preview" class="notice">
-          <NAlert :type="preview.deployable ? 'info' : 'error'" :bordered="false">{{ preview.note }}</NAlert>
+          <NAlert :type="preview.deployable ? 'info' : 'error'" :bordered="false">{{ serverText(preview.note) }}</NAlert>
           <p>{{ t('templates.acquisition.nodes', { from: preview.replacedNodeCount, to: preview.nodeCount, retained: preview.retainedNodeCount }) }}</p>
           <p v-if="!preview.changedFields.length" class="muted">{{ t('templates.acquisition.unchanged') }}</p>
           <details v-for="change in preview.changedFields" :key="change.field" class="change" open>
-            <summary>{{ change.label }}</summary><div class="comparison"><div>{{ t('templates.acquisition.before') }}<pre>{{ change.before }}</pre></div><div>{{ t('templates.acquisition.after') }}<pre>{{ change.after }}</pre></div></div>
+            <summary>{{ serverText(change.label) }}</summary><div class="comparison"><div>{{ t('templates.acquisition.before') }}<pre>{{ change.before }}</pre></div><div>{{ t('templates.acquisition.after') }}<pre>{{ change.after }}</pre></div></div>
           </details>
           <NButton type="primary" :loading="applying" :disabled="!eligible" @click="apply">{{ t(action === 'rollback' ? 'templates.acquisition.confirmRollback' : 'templates.acquisition.confirmUpdate') }}</NButton>
         </section>

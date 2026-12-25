@@ -14,7 +14,7 @@ import GithubIcon from '../product/GithubIcon.vue';
 import { useProduct } from '../product/useProduct';
 import { NAV_GROUPS, breadcrumbFor } from './navigation';
 import DisplayPreferences from './DisplayPreferences.vue';
-import { gatewayTimeZone, t } from '../i18n/index.ts';
+import { gatewayTimeZone, t, serverText } from '../i18n/index.ts';
 
 const router = useRouter();
 const route = useRoute();
@@ -149,7 +149,7 @@ async function signOut() {
         <ProductLogo :size="32" />
         <div class="name">
           <h1>{{ product?.name || t('common.console') }}</h1>
-          <span>{{ product?.tagline }}</span>
+          <span>{{ serverText(product?.tagline) }}</span>
         </div>
       </div>
 
@@ -177,7 +177,7 @@ async function signOut() {
         <span class="ver" :title="update?.outdated ? t('shell.newVersion', { version: update.latest ?? '' }) : ''">
           v{{ version || '—' }}<i v-if="update?.outdated" class="dot" />
         </span>
-        <a v-if="product?.communityUrl" :href="product.communityUrl" target="_blank" rel="noopener noreferrer">{{ product.communityName }} ↗</a>
+        <a v-if="product?.communityUrl" :href="product.communityUrl" target="_blank" rel="noopener noreferrer">{{ serverText(product.communityName) }} ↗</a>
       </div>
     </aside>
 
