@@ -4,6 +4,13 @@ import { generatePassword, hashPassword } from './crypto.ts';
 export interface ResetAdminResult { role: string; password: string; hadTotp: boolean }
 
 /**
+ * 一次性口令只能显示在终端上。输出接到文件、管道或日志采集时，口令会一直留在那里，所以重置之前就拒绝。
+ */
+export function assertTerminal(output: { isTTY?: boolean }): void {
+  if (!output.isTTY) throw new Error('请在终端里直接运行，不要加 -T，也不要把输出转到文件：一次性口令只显示在屏幕上。口令没有改动');
+}
+
+/**
  * 重置一个账号的口令，用在没有人能登录控制台的时候。
  *
  * 初始口令只在库里一个账号都没有时生效，所以忘记口令后改部署文件、删掉账号再重启都没有用。

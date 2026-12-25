@@ -13,7 +13,7 @@ import { loadConfig } from './core/config.ts';
 import { startEditorOriginServers } from './http/editor-origin-server.ts';
 import { openDb } from './core/db.ts';
 import { deriveKey } from './core/auth/crypto.ts';
-import { resetAdmin } from './core/auth/reset-admin.ts';
+import { assertTerminal, resetAdmin } from './core/auth/reset-admin.ts';
 import { loadMasterKey } from './core/auth/master-key.ts';
 import { AgentTokenStore, agentTokenKey } from './core/agent/tokens.ts';
 import { PointAlarmService } from './core/alarms/service.ts';
@@ -379,20 +379,23 @@ async function runRestore(argv: string[]): Promise<void> {
 
 /**
  * 重置管理员口令：`node dist/index.js reset-admin [用户名]`，默认 admin。容器在运行时也可以执行。
- * 一次性口令只在终端打印一次，不写进任何文件和日志。
+ * 一次性口令只在终端显示一次，不写进任何文件和日志；输出不是终端时拒绝执行。
  */
 async function runResetAdmin(argv: string[]): Promise<void> {
   if (argv.length > 1 || argv[0]?.startsWith('-')) throw new Error('用法：node dist/index.js reset-admin [用户名]');
+  assertTerminal(process.stdout);
   const username = argv[0] ?? 'admin';
   const path = join(loadConfig().dataDir, 'edge.db');
   if (!existsSync(path)) throw new Error(`找不到数据库 ${path}，请确认 EDGE_DATA_ROOT 指向实际的数据目录`);
   const db = openDb(path);
   try {
     const result = resetAdmin(db, username);
-    console.log(`[reset] 已重置 ${username}（角色 ${result.role}）`);
-    if (result.hadTotp) console.log('[reset] 该账号原来开着两步验证，已一并解绑，登录后需要重新绑定。');
-    console.log(`[reset] 一次性口令：${result.password}`);
-    console.log('[reset] 登录后必须修改口令，已登录的浏览器需要重新登录。登录仍提示已锁定时，重启管理台或等锁定时间过去。');
+    process.stdout.write([
+      `[reset] 已重置 ${username}（角色 ${result.role}）`,
+      ...(result.hadTotp ? ['[reset] 该账号原来开着两步验证，已一并解绑，登录后需要重新绑定。'] : []),
+      `[reset] 一次性口令：${result.password}`,
+      '[reset] 登录后必须修改口令，已登录的浏览器需要重新登录。登录仍提示已锁定时，重启管理台或等锁定时间过去。',
+    ].join('\n') + '\n');
   } finally { db.close(); }
 }
 

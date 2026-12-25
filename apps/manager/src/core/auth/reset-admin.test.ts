@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../db.ts';
 import { AuthService } from './service.ts';
-import { resetAdmin } from './reset-admin.ts';
+import { assertTerminal, resetAdmin } from './reset-admin.ts';
 
 async function login(service: AuthService, username: string, password: string) {
   const result = await service.login(username, password);
@@ -24,6 +24,12 @@ test('重置后旧口令和旧会话失效，新口令能登录并要求改密',
   const audit = db.prepare("SELECT detail FROM audit WHERE action = 'reset-password-cli'").get() as { detail: string };
   assert.ok(audit && !audit.detail.includes(result.password), '审计里不能有口令');
   db.close();
+});
+
+test('输出不是终端时拒绝，口令不会留在文件或日志里', () => {
+  assert.throws(() => assertTerminal({}), /终端/);
+  assert.throws(() => assertTerminal({ isTTY: false }), /终端/);
+  assert.doesNotThrow(() => assertTerminal({ isTTY: true }));
 });
 
 test('停用的账号会恢复，两步验证会解绑', () => {
