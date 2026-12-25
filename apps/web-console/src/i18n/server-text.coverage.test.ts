@@ -83,6 +83,14 @@ test('内置模板和协议目录转换后没有残留中文', () => {
   assert.deepEqual(PROTOCOL_COMPONENTS.map((protocol) => text(protocol.name)).filter((value) => CJK.test(value)), []);
 });
 
+test('部署检查的几段说明拼在一起时，每一段都有译文', () => {
+  const text = createServerText(dictionary);
+  const saved = '已登记可单独维护的采集配置，部署后可在现场设备中更新';
+  for (const note of ['检查通过，将保留现有流程并新增采集流程', '检查通过，将整体替换当前实例流程', '缺少节点：modbus-client，这些节点将无法运行']) {
+    for (const value of [note, `${note}。${saved}`, `已追加并部署。${note}。${saved}`, `已整体替换并部署。${note}。${saved}`]) assert.doesNotMatch(text(value), CJK, value);
+  }
+});
+
 test('切换语言后模板参数和错误提示跟着变，取值不变', async () => {
   const fields = [...(listBuiltinTemplates()[0]!.parameters ?? [])] as TemplateParameter[];
   assert.deepEqual(localizedFields(fields), fields);

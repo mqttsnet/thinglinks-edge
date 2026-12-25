@@ -649,7 +649,7 @@ export default {
   '直接提交的流程': 'Directly submitted flow',
   '需要 templateId 或 flows 之一': 'Either templateId or flows is required.',
   '当前模板没有可登记的采集参数档案': 'This template has no acquisition parameter record to register.',
-  '已登记可单独维护的采集配置，部署后可在现场设备中更新。': 'Registered an acquisition configuration that can be maintained on its own; after deployment it can be updated under Field devices.',
+  '{0}。已登记可单独维护的采集配置，部署后可在现场设备中更新': '{0} The acquisition settings are saved separately, so you can change them later under Field devices.',
   '{0}「{1}」：{2} 节点 / {3} 标签页{4}': '{0} "{1}": {2} nodes / {3} tabs{4}',
   '追加': 'Appended',
   '替换': 'Replaced',
